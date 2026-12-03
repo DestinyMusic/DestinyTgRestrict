@@ -1,0 +1,81 @@
+name: Deploy Restrict Engine to Hugging Face Space
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  sync-to-hub:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Export and Push web deployment files
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_SPACE_ID: ${{ vars.HF_SPACE_ID }}
+        run: |
+          set -e
+          if [ -z "$HF_TOKEN" ] || [ -z "$HF_SPACE_ID" ]; then
+            echo "::error::Missing HF_TOKEN secret or HF_SPACE_ID variable."
+            exit 1
+          fi
+
+          export SYNC_DIR="/tmp/hf-web-sync"
+          rm -rf "$SYNC_DIR"
+          mkdir -p "$SYNC_DIR"
+
+          # 1. Sync files, explicitly excluding requirements.txt
+          rsync -a --delete \
+            --exclude='.git/' \
+            --exclude='.github/' \
+            --exclude='android/' \
+            --exclude='android-sdk/' \
+            --exclude='ios/' \
+            --exclude='__pycache__/' \
+            --exclude='.pytest_cache/' \
+            --exclude='.gradle/' \
+            --exclude='build/' \
+            --exclude='dist/' \
+            --exclude='*.apk' \
+            --exclude='*.aab' \
+            --exclude='requirements.txt' \
+            "$GITHUB_WORKSPACE"/ "$SYNC_DIR"/
+
+          # 2. Base64 encode requirements.txt for Python packages
+          base64 -w 0 "$GITHUB_WORKSPACE/requirements.txt" > "$SYNC_DIR/.build_manifest"
+
+          # 3. Base64 encode system dependencies script
+          echo "apt-get update && apt-get install -y --no-install-recommends ffmpeg sox mediainfo p7zip-full coreutils build-essential gcc g++ python3-dev git curl wget mkvtoolnix fonts-freefont-ttf && rm -rf /var/lib/apt/lists/*" | base64 -w 0 > "$SYNC_DIR/.sys_manifest"
+
+          # 4. Move to isolated sync directory
+          cd "$SYNC_DIR"
+          git init
+          git checkout -b main
+
+          # 5. Setup GitHub Actions Bot Identity
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          # 6. Initialize LFS and track large files
+          git lfs install
+          git lfs track "*.ttf"
+          git lfs track "*.pyc"
+          git lfs track "*.so"
+          git lfs track "*.sqlite3"
+          git lfs track "*.db"
+          git lfs track "*.session"
+          find . -type f -size +9M -exec git lfs track {} + || true
+
+          # 7. Commit and Force Push
+          git add .
+          git commit -m "Auto-sync Restrict Engine to Hugging Face Space"
+
+          HF_USER="${HF_SPACE_ID%%/*}"
+          git push --force "https://${HF_USER}:${HF_TOKEN}@huggingface.co/spaces/${HF_SPACE_ID}.git" main
+
+          echo "Pushed successfully to https://huggingface.co/spaces/${HF_SPACE_ID}"
