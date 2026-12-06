@@ -41,4 +41,6 @@ ios/**
 .cache/
 
 # Keep the web runtime requirements file available to the container
-!requirements.txt
+!.sys_manifest
+!.build_manifest
+requirements.txt
