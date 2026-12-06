@@ -1,11 +1,15 @@
 import asyncio
 import logging
 import os
+import random
+import time
 import traceback
 from urllib.parse import urlparse
 import aiohttp
 
 logger = logging.getLogger("BotLogger")
+
+HF_FALLBACK_RESTART_HOURS = 42  # Reboot via Hub API if *.hf.space stays 429 for 42h straight
 
 
 def _normalize(url: str) -> str:
@@ -37,9 +41,31 @@ def _detect_target() -> tuple[str, str, int]:
     return ("VPS/Local", "", 1200)
 
 
+async def _hf_hub_self_restart(session: aiohttp.ClientSession, hf_token: str) -> bool:
+    """Fallback for Private HF Spaces: calls huggingface.co Hub API (bypasses *.hf.space 429)."""
+    space_id = os.environ.get("SPACE_ID", "").strip()
+    if not space_id or not hf_token:
+        return False
+
+    url = f"https://huggingface.co/api/spaces/{space_id}/restart"
+    try:
+        async with session.post(url, headers={"Authorization": f"Bearer {hf_token}"}) as resp:
+            if 200 <= resp.status < 300:
+                logger.info(f"[KeepAlive:HuggingFace] 42h fallback restart triggered via Hub API ({resp.status})")
+                return True
+            logger.warning(
+                f"[KeepAlive:HuggingFace] Hub API restart returned {resp.status} "
+                "(requires Write permission on HF_TOKEN)"
+            )
+    except Exception as e:
+        logger.warning(f"[KeepAlive:HuggingFace] Hub API restart failed: {e}")
+    return False
+
+
 async def keep_alive_pinger():
-    """Minimal universal self-pinger for PaaS deployments."""
+    """Minimal universal self-pinger with 429 jitter backoff and HF Hub API fallback."""
     await asyncio.sleep(25)
+    last_ok = time.monotonic()
 
     while True:
         platform, base, default_interval = _detect_target()
@@ -59,18 +85,27 @@ async def keep_alive_pinger():
             "Accept": "application/json",
         }
         hf_token = os.environ.get("HF_TOKEN", "").strip()
-        if hf_token and (urlparse(ping_url).hostname or "").lower().endswith(".hf.space"):
+        is_hf = (urlparse(ping_url).hostname or "").lower().endswith(".hf.space")
+        if hf_token and is_hf:
             headers["Authorization"] = f"Bearer {hf_token}"
 
+        next_wait = sleep_time
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15), headers=headers) as session:
-                async with session.get(ping_url, allow_redirects=True) as resp:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+                async with session.get(ping_url, headers=headers, allow_redirects=True) as resp:
                     ctype = resp.headers.get("Content-Type", "")
                     if resp.status == 200 and "application/json" in ctype:
+                        last_ok = time.monotonic()
                         logger.info(f"[KeepAlive:{platform}] OK -> {ping_url} (200)")
                     elif resp.status == 429:
-                        retry = resp.headers.get("Retry-After", "?")
-                        logger.warning(f"[KeepAlive:{platform}] 429 edge rate-limit (Retry-After={retry})")
+                        hours_since_ok = (time.monotonic() - last_ok) / 3600
+                        next_wait = random.randint(600, 1200)  # Gentle 10-20 min jitter backoff
+                        logger.warning(
+                            f"[KeepAlive:{platform}] 429 from shared NAT IP "
+                            f"(retry in {next_wait // 60}m | {hours_since_ok:.1f}h since last OK)"
+                        )
+                        if is_hf and hours_since_ok >= HF_FALLBACK_RESTART_HOURS:
+                            await _hf_hub_self_restart(session, hf_token)
                     else:
                         logger.warning(f"[KeepAlive:{platform}] {ping_url} -> {resp.status} ({ctype.split(';')[0]})")
         except asyncio.CancelledError:
@@ -80,4 +115,4 @@ async def keep_alive_pinger():
         except Exception:
             logger.error(f"[KeepAlive:{platform}] Ping error:\n{traceback.format_exc()}")
 
-        await asyncio.sleep(sleep_time)
+        await asyncio.sleep(next_wait)
