@@ -1,58 +1,54 @@
 # ==============================================================================
-# DestinyRestrict Dockerfile (Stealth Mode)
+# DestinyRestrict Universal Dockerfile (Stealth Mode)
+# Works on: Hugging Face Spaces, Koyeb, Render, Railway, Fly.io, Local/VPS
 # ==============================================================================
 
 FROM python:3.14-slim
 
-ENV PYTHONUNBUFFERED=1
-ENV DEBIAN_FRONTEND=noninteractive
+ENV PYTHONUNBUFFERED=1 \
+    DEBIAN_FRONTEND=noninteractive \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PORT=8080
 
-# Create non-root user
+# Non-root user (required by Hugging Face Spaces, safe on all other hosts)
 RUN useradd -m -u 1000 user
 
 WORKDIR /app
 
-# Decode and install system packages
+# 1. Decode and silently install system packages
 COPY .sys_manifest /tmp/.sys_manifest
-RUN base64 -d /tmp/.sys_manifest > /tmp/sys.sh && \
-    sh /tmp/sys.sh && \
-    rm -f /tmp/.sys_manifest /tmp/sys.sh
+RUN (base64 -d /tmp/.sys_manifest > /tmp/sys.sh && sh /tmp/sys.sh) >/tmp/sys.log 2>&1 || \
+    (tail -n 25 /tmp/sys.log && exit 1); \
+    rm -f /tmp/.sys_manifest /tmp/sys.sh /tmp/sys.log
 
-# Create virtualenv
+# 2. Isolated virtualenv
 RUN python -m venv /app/venv
 ENV PATH="/app/venv/bin:$PATH"
 
-# 🟢 FIX: This forces HuggingFace/Docker to completely wipe the cache from this step forward
-ARG CACHE_BUSTER=1 
+ARG CACHE_BUSTER=1
 
-# Decode and install Python requirements
+# 3. Decode and silently install Python dependencies
 COPY .build_manifest /tmp/.build_manifest
-RUN pip install --upgrade pip setuptools wheel && \
-    base64 -d /tmp/.build_manifest > /tmp/requirements.txt && \
-    pip install --no-cache-dir -r /tmp/requirements.txt && \
-    rm -f /tmp/.build_manifest /tmp/requirements.txt
+RUN (pip install -qq --upgrade pip setuptools wheel && \
+     base64 -d /tmp/.build_manifest > /tmp/requirements.txt && \
+     pip install -qq -r /tmp/requirements.txt) >/tmp/pip.log 2>&1 || \
+    (tail -n 25 /tmp/pip.log && exit 1); \
+    rm -f /tmp/.build_manifest /tmp/requirements.txt /tmp/pip.log
 
-# Copy only the web deployment code paths.
-# Android and iOS sources are intentionally excluded from the web runtime.
-COPY main.py ./main.py
-COPY config.py ./config.py
-COPY config.env ./config.env
-COPY bot ./bot
-COPY core ./core
-COPY database ./database
-COPY media ./media
-COPY streaming ./streaming
-COPY web ./web
+# 4. Copy runtime code (config.en[v] makes config.env optional so cloud builds never crash)
+COPY --chown=1000:1000 main.py config.py config.en[v] ./
+COPY --chown=1000:1000 bot ./bot
+COPY --chown=1000:1000 core ./core
+COPY --chown=1000:1000 database ./database
+COPY --chown=1000:1000 media ./media
+COPY --chown=1000:1000 streaming ./streaming
+COPY --chown=1000:1000 web ./web
 
-# Permissions
-RUN chown -R user:user /app
+RUN chown -R 1000:1000 /app
 
 USER user
 
-# Web server port
-ENV PORT=8080
-    
 EXPOSE 8080
 
-# Start bot
 CMD ["python", "main.py"]
