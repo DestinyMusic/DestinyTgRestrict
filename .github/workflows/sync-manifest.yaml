@@ -1,0 +1,22 @@
+name: Sync Build Manifest
+on:
+  push:
+    branches: [main]
+    paths: ["requirements.txt"]
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Encode requirements.txt to .build_manifest
+        run: |
+          base64 -w 0 requirements.txt > .build_manifest
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -f .build_manifest
+          git diff --cached --quiet || (git commit -m "chore: sync .build_manifest [skip ci]" && git push)
+          
