@@ -619,6 +619,11 @@ async def main():
 
     # Start the web health check
     asyncio.create_task(start_koyeb_health_check())
+
+    # Start keep-alive self-pinger
+    from core.pinger import keep_alive_pinger
+    pinger_task = asyncio.create_task(keep_alive_pinger())
+    logger.info("💓 Keep-Alive Pinger Started")
     
     # ==========================================
     # --- 🟢 WATCHER CATCH-UP ENGINE ---
@@ -724,7 +729,13 @@ async def main():
         await asyncio.gather(*resuming_tasks)
 
     await idle()
-    
+
+    pinger_task.cancel()
+    try:
+        await pinger_task
+    except asyncio.CancelledError:
+        pass
+
     await app.stop()
     for uid, client in USER_CLIENTS.items():
         try: await client.stop()
