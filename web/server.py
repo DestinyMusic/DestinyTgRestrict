@@ -342,6 +342,9 @@ HTML_DASHBOARD = (BASE_DIR / "web" / "templates" / "dashboard.html").read_text(e
 async def _dashboard_ui_handler(request):
     return web.Response(text=HTML_DASHBOARD, content_type='text/html', status=200)
 
+async def _health_handler(request):
+    return web.json_response({"status": "ok", "uptime": int(time.time() - BOT_START_TIME)})
+
 async def _api_login_handler(request):
     try:
         data = await request.json()
@@ -3293,7 +3296,7 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
     
     # Core & Dashboard
     app_web.router.add_get("/", _dashboard_ui_handler)
-    app_web.router.add_get("/health", _dashboard_ui_handler)
+    app_web.router.add_get("/health", _health_handler)
     app_web.router.add_get("/manifest.json", _manifest_handler)
     app_web.router.add_get("/sw.js", _sw_handler)
     
