@@ -5,6 +5,9 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   sync-to-hub:
     runs-on: ubuntu-latest
@@ -52,12 +55,22 @@ jobs:
           # 3. Base64 encode system dependencies script
           echo "apt-get update && apt-get install -y --no-install-recommends ffmpeg sox mediainfo p7zip-full coreutils build-essential gcc g++ python3-dev git curl wget mkvtoolnix fonts-freefont-ttf && rm -rf /var/lib/apt/lists/*" | base64 -w 0 > "$SYNC_DIR/.sys_manifest"
 
-          # 4. Move to isolated sync directory
+          # 4. Sync both manifests back to GitHub only if they changed (keeps Koyeb/Render updated)
+          cp "$SYNC_DIR/.build_manifest" "$GITHUB_WORKSPACE/.build_manifest"
+          cp "$SYNC_DIR/.sys_manifest" "$GITHUB_WORKSPACE/.sys_manifest"
+          cd "$GITHUB_WORKSPACE"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -f .build_manifest .sys_manifest
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: sync stealth manifests"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+
+          # 5. Move to isolated sync directory and push to Hugging Face
           cd "$SYNC_DIR"
           git init
           git checkout -b main
-
-          # 5. Setup GitHub Actions Bot Identity
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
