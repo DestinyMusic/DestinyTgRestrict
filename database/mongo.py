@@ -365,5 +365,28 @@ class Database:
             {"_id": "cookies_manager"},
             {"$unset": {site_name: ""}}
         )
+
+    async def get_app_branding(self):
+        """Fetches saved custom app name and logo settings from MongoDB."""
+        doc = await self.db.config.find_one({"_id": "app_branding"}) or {}
+        return {
+            "app_name": (doc.get("app_name") or "").strip(),
+            "logo_style": (doc.get("logo_style") or "portal").strip().lower(),
+            "logo_url": (doc.get("logo_url") or "").strip(),
+        }
+
+    async def set_app_branding(self, app_name="", logo_style="portal", logo_url=""):
+        """Saves custom app name and logo settings to MongoDB."""
+        await self.db.config.update_one(
+            {"_id": "app_branding"},
+            {
+                "$set": {
+                    "app_name": (app_name or "").strip()[:40],
+                    "logo_style": (logo_style or "portal").strip().lower(),
+                    "logo_url": (logo_url or "").strip(),
+                }
+            },
+            upsert=True,
+        )
         
 db = Database(DB_URI, DB_NAME)
