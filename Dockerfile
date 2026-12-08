@@ -50,6 +50,7 @@ RUN pip install --upgrade pip setuptools wheel && \
 COPY main.py ./main.py
 COPY config.py ./config.py
 COPY config.env ./config.env
+COPY update.py ./update.py
 COPY bot ./bot
 COPY core ./core
 COPY database ./database
