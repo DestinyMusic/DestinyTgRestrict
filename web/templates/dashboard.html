@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <meta name="referrer" content="no-referrer"> <!-- Bypasses TMDB Hotlink Protection -->
-    <title>Destiny TG Forwarder</title>
+    <title>Destiny TG Portal</title>
     
     <!-- Anime/Modern Aesthetics Font -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -15,13 +15,14 @@
     <script src="https://unpkg.com/globe.gl"></script>
     
     <!-- PWA Web App Meta Tags -->
-    <link rel="manifest" href="/manifest.json">
+    <link id="pwa-manifest" rel="manifest" href="/manifest.json">
+    <link id="app-favicon" rel="icon" type="image/svg+xml" href="/logo.svg?style=portal">
     <meta name="theme-color" content="#000000">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <meta name="apple-mobile-web-app-title" content="TG Portal">
-    <link rel="apple-touch-icon" href="https://cdn-icons-png.flaticon.com/512/2111/2111646.png">
+    <meta id="app-apple-title" name="apple-mobile-web-app-title" content="Destiny TG Portal">
+    <link id="app-apple-icon" rel="apple-touch-icon" href="/logo.svg?style=portal">
     <style>
         :root { 
             --liquid-width: 85%; /* Scaled up dynamically for TVs & Tablets */
@@ -842,8 +843,10 @@
 
     <div id="login-view">
         <div class="login-card">
-            <div class="login-logo">▶</div>
-            <div class="login-title">Destiny TG Forwarder</div>
+            <div class="login-logo" id="login-brand-logo" style="background: none; overflow: hidden; padding: 0;">
+                <img src="/logo.svg?style=portal" alt="Logo" style="width: 100%; height: 100%; object-fit: cover; border-radius: 50%;">
+            </div>
+            <div class="login-title" id="login-brand-title">Destiny TG Portal</div>
             <div class="login-subtitle">Enter your Telegram ID & Web Password</div>
             <form onsubmit="handleLogin(event)">
                 <div class="input-group">
@@ -866,8 +869,13 @@
         <div class="navbar">
             <div class="nav-brand">
                 <div class="icon-btn" onclick="toggleSidebar()" style="border:none;">☰</div>
-                <div class="nav-brand-icon">▶</div>
-                <span id="nav-title">Home</span>
+                <div class="nav-brand-icon" id="nav-brand-logo" style="background: none; overflow: hidden; padding: 0;">
+                    <img src="/logo.svg?style=portal" alt="Logo" style="width: 100%; height: 100%; object-fit: cover; border-radius: 12px;">
+                </div>
+                <div style="display: flex; flex-direction: column; line-height: 1.15;">
+                    <span id="nav-brand-name" style="font-size: 10px; color: var(--accent); letter-spacing: 1.2px;">Destiny TG Portal</span>
+                    <span id="nav-title">Home</span>
+                </div>
             </div>
             <div class="nav-controls">
                 <div class="icon-btn" onclick="toggleProfile()">👤</div>
@@ -1969,6 +1977,51 @@
             </div>
 
             <div id="view-settings" class="view-section">
+
+                <div class="section-title">App Branding (Custom Name & Logo)</div>
+                <div class="card" style="margin-bottom: 20px;">
+                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">Custom App Name</h3>
+                    <p style="font-size: 12px; color: var(--subtext); margin-bottom: 12px;">Override the default <b>Destiny TG Portal</b> name across the title, login screen, navbar, and PWA app install.</p>
+                    <div class="input-group" style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 20px;">
+                        <input type="text" id="brand-name-input" placeholder="Destiny TG Portal" maxlength="40" style="flex: 2; min-width: 180px;">
+                        <button type="button" class="primary-btn" style="width: auto; padding: 0 20px;" onclick="saveAppBranding()">Save</button>
+                        <button type="button" class="btn-cancel" style="flex: 0; padding: 0 16px;" onclick="resetAppBranding()">Reset</button>
+                    </div>
+
+                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">App Logo Themes</h3>
+                    <p style="font-size: 12px; color: var(--subtext); margin-bottom: 12px;">Pick a themed logo icon or paste your own image URL below.</p>
+                    <div id="brand-logo-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(95px, 1fr)); gap: 10px; margin-bottom: 18px;">
+                        <button type="button" class="theme-btn" data-logo="portal" onclick="selectAppLogo('portal')" style="flex-direction: column; padding: 10px;">
+                            <img src="/logo.svg?style=portal" style="width: 42px; height: 42px; border-radius: 10px;"><span>Portal Blue</span>
+                        </button>
+                        <button type="button" class="theme-btn" data-logo="crimson" onclick="selectAppLogo('crimson')" style="flex-direction: column; padding: 10px;">
+                            <img src="/logo.svg?style=crimson" style="width: 42px; height: 42px; border-radius: 10px;"><span>Crimson</span>
+                        </button>
+                        <button type="button" class="theme-btn" data-logo="gold" onclick="selectAppLogo('gold')" style="flex-direction: column; padding: 10px;">
+                            <img src="/logo.svg?style=gold" style="width: 42px; height: 42px; border-radius: 10px;"><span>Royal Gold</span>
+                        </button>
+                        <button type="button" class="theme-btn" data-logo="emerald" onclick="selectAppLogo('emerald')" style="flex-direction: column; padding: 10px;">
+                            <img src="/logo.svg?style=emerald" style="width: 42px; height: 42px; border-radius: 10px;"><span>Emerald</span>
+                        </button>
+                        <button type="button" class="theme-btn" data-logo="violet" onclick="selectAppLogo('violet')" style="flex-direction: column; padding: 10px;">
+                            <img src="/logo.svg?style=violet" style="width: 42px; height: 42px; border-radius: 10px;"><span>Violet</span>
+                        </button>
+                        <button type="button" class="theme-btn" data-logo="sakura" onclick="selectAppLogo('sakura')" style="flex-direction: column; padding: 10px;">
+                            <img src="/logo.svg?style=sakura" style="width: 42px; height: 42px; border-radius: 10px;"><span>Sakura</span>
+                        </button>
+                        <button type="button" class="theme-btn" data-logo="cyber" onclick="selectAppLogo('cyber')" style="flex-direction: column; padding: 10px;">
+                            <img src="/logo.svg?style=cyber" style="width: 42px; height: 42px; border-radius: 10px;"><span>Cyber</span>
+                        </button>
+                        <button type="button" class="theme-btn" data-logo="amoled" onclick="selectAppLogo('amoled')" style="flex-direction: column; padding: 10px;">
+                            <img src="/logo.svg?style=amoled" style="width: 42px; height: 42px; border-radius: 10px;"><span>AMOLED</span>
+                        </button>
+                    </div>
+
+                    <div class="input-group" style="margin-bottom: 0;">
+                        <label>Custom Logo Image URL (Optional — overrides preset above)</label>
+                        <input type="url" id="brand-logo-url-input" placeholder="https://example.com/my-logo.png" onchange="saveAppBranding()">
+                    </div>
+                </div>
                 
                 <div class="section-title">Interface Settings</div>
                 <div class="card" style="margin-bottom: 20px;">
@@ -2444,6 +2497,7 @@
                     document.getElementById('app-view').style.display = 'block';
                     document.getElementById('profile-id').innerText = "ID: " + uid;
                     fetchStats();
+                    await syncAppBrandingFromServer();
                 } else {
                     alert("Login Failed: " + data.message);
                 }
@@ -2859,6 +2913,120 @@
 
         const savedStyle = localStorage.getItem('app_style') || 'default';
         setStyle(savedStyle);
+
+        const DEFAULT_APP_NAME = 'Destiny TG Portal';
+
+        function applyAppBranding() {
+            const customName = (localStorage.getItem('custom_app_name') || '').trim() || DEFAULT_APP_NAME;
+            const logoStyle = localStorage.getItem('custom_app_logo_style') || 'portal';
+            const customLogoUrl = (localStorage.getItem('custom_app_logo_url') || '').trim();
+            const activeLogoSrc = customLogoUrl.startsWith('http') ? customLogoUrl : `/logo.svg?style=${encodeURIComponent(logoStyle)}`;
+
+            document.title = customName;
+            const loginTitle = document.getElementById('login-brand-title');
+            if (loginTitle) loginTitle.innerText = customName;
+            const navBrand = document.getElementById('nav-brand-name');
+            if (navBrand) navBrand.innerText = customName;
+            const appleTitle = document.getElementById('app-apple-title');
+            if (appleTitle) appleTitle.setAttribute('content', customName);
+
+            document.querySelectorAll('#login-brand-logo img, #nav-brand-logo img').forEach(img => {
+                img.src = activeLogoSrc;
+            });
+            const fav = document.getElementById('app-favicon');
+            if (fav) fav.href = activeLogoSrc;
+            const appleIcon = document.getElementById('app-apple-icon');
+            if (appleIcon) appleIcon.href = activeLogoSrc;
+
+            const manifestParams = new URLSearchParams({ name: customName, style: logoStyle });
+            if (customLogoUrl.startsWith('http')) manifestParams.set('icon', customLogoUrl);
+            const manifestLink = document.getElementById('pwa-manifest');
+            if (manifestLink) manifestLink.href = `/manifest.json?${manifestParams.toString()}`;
+
+            const nameInput = document.getElementById('brand-name-input');
+            if (nameInput) nameInput.value = localStorage.getItem('custom_app_name') || '';
+            const urlInput = document.getElementById('brand-logo-url-input');
+            if (urlInput) urlInput.value = customLogoUrl;
+
+            document.querySelectorAll('#brand-logo-grid .theme-btn').forEach(btn => {
+                btn.classList.toggle('active', !customLogoUrl && btn.dataset.logo === logoStyle);
+            });
+        }
+
+        async function syncAppBrandingFromServer() {
+            if (!currentUser) return;
+            try {
+                const res = await fetch(`/api/settings/branding?user_id=${encodeURIComponent(currentUser)}`, {
+                    cache: 'no-store'
+                });
+                const data = await res.json();
+                if (!res.ok || data.status !== 'success') return;
+
+                if (data.app_name) localStorage.setItem('custom_app_name', data.app_name);
+                else localStorage.removeItem('custom_app_name');
+
+                if (data.logo_style) localStorage.setItem('custom_app_logo_style', data.logo_style);
+                else localStorage.removeItem('custom_app_logo_style');
+
+                if (data.logo_url) localStorage.setItem('custom_app_logo_url', data.logo_url);
+                else localStorage.removeItem('custom_app_logo_url');
+
+                applyAppBranding();
+            } catch (_) {}
+        }
+
+        async function persistAppBrandingToServer(appName, logoStyle, logoUrl) {
+            if (!currentUser) return;
+            try {
+                await fetch('/api/settings/branding', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        user_id: currentUser,
+                        app_name: appName,
+                        logo_style: logoStyle,
+                        logo_url: logoUrl
+                    })
+                });
+            } catch (_) {}
+        }
+
+        async function selectAppLogo(style) {
+            localStorage.setItem('custom_app_logo_style', style);
+            localStorage.removeItem('custom_app_logo_url');
+            applyAppBranding();
+            const nameVal = (localStorage.getItem('custom_app_name') || '').trim();
+            await persistAppBrandingToServer(nameVal, style, '');
+        }
+
+        async function saveAppBranding() {
+            const nameVal = (document.getElementById('brand-name-input')?.value || '').trim();
+            const urlVal = (document.getElementById('brand-logo-url-input')?.value || '').trim();
+            const styleVal = localStorage.getItem('custom_app_logo_style') || 'portal';
+
+            if (nameVal) localStorage.setItem('custom_app_name', nameVal);
+            else localStorage.removeItem('custom_app_name');
+
+            if (urlVal) localStorage.setItem('custom_app_logo_url', urlVal);
+            else localStorage.removeItem('custom_app_logo_url');
+
+            applyAppBranding();
+            await persistAppBrandingToServer(nameVal, styleVal, urlVal);
+            alert('✅ Branding saved to MongoDB & applied! (Re-install PWA to update your home screen icon/name.)');
+        }
+
+        async function resetAppBranding() {
+            localStorage.removeItem('custom_app_name');
+            localStorage.removeItem('custom_app_logo_style');
+            localStorage.removeItem('custom_app_logo_url');
+            applyAppBranding();
+            await persistAppBrandingToServer('', 'portal', '');
+        }
+
+        applyAppBranding();
+        if (currentUser) {
+            syncAppBrandingFromServer();
+        }
 
         /* --- 📲 PWA INSTALLATION ENGINE --- */
         let deferredPwaPrompt = null;
