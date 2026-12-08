@@ -2,16 +2,43 @@
 # --- DATABASE ---
 # ==============================================================================
 
+from pymongo import ReadPreference
+
 class Database:
     def __init__(self, uri, database_name):
-        self._client = motor.motor_asyncio.AsyncIOMotorClient(
-            uri,
-            serverSelectionTimeoutMS=5000,
-            connectTimeoutMS=5000,
-            maxPoolSize=50
-        )
+        client_kwargs = {
+            "serverSelectionTimeoutMS": 30000,
+            "connectTimeoutMS": 20000,
+            "socketTimeoutMS": 30000,
+            "retryWrites": True,
+            "retryReads": True,
+            "readPreference": "primaryPreferred",
+            "maxPoolSize": 50,
+        }
+        if uri.startswith("mongodb+srv://") or "tls=true" in uri.lower() or "ssl=true" in uri.lower():
+            try:
+                import certifi
+                client_kwargs["tlsCAFile"] = certifi.where()
+            except ImportError:
+                pass
+
+        self._client = motor.motor_asyncio.AsyncIOMotorClient(uri, **client_kwargs)
         self.db = self._client[database_name]
         self.col = self.db.users
+        self._access_cache = None
+        self._access_cache_time = 0
+
+    async def ensure_connected(self, retries=5, delay=3):
+        """Waits for replica-set discovery/failover before startup queries run."""
+        for attempt in range(1, retries + 1):
+            try:
+                await self.db.command("ping", read_preference=ReadPreference.PRIMARY_PREFERRED)
+                return True
+            except Exception as e:
+                logger.warning(f"MongoDB not ready (attempt {attempt}/{retries}): {e}")
+                if attempt < retries:
+                    await asyncio.sleep(delay * attempt)
+        return False
 
     def new_user(self, id, name):
         return dict(
@@ -244,20 +271,6 @@ class Database:
 
     async def get_all_active_tasks(self):
         return self.db.active_tasks.find({})
-
-    def __init__(self, uri, database_name):
-        self._client = motor.motor_asyncio.AsyncIOMotorClient(
-            uri,
-            serverSelectionTimeoutMS=5000,
-            connectTimeoutMS=5000,
-            maxPoolSize=50
-        )
-        self.db = self._client[database_name]
-        self.col = self.db.users
-        
-        # 🟢 Added Memory Cache Variables
-        self._access_cache = None
-        self._access_cache_time = 0
 
     async def get_access_control(self):
         now = time.time()
