@@ -41,17 +41,26 @@ async def send_start(client: Client, message: Message):
             else:
                 CACHED_WEB_URL = raw_url
         else:
-            # 🟢 ORACLE / VPS PUBLIC IP DETECTOR
-            try:
-                import urllib.request
-                # Fetches the VPS Public IP and caches it forever so it's instantly ready
-                public_ip = urllib.request.urlopen('https://api.ipify.org', timeout=3).read().decode('utf8')
-                CACHED_WEB_URL = f"http://{public_ip}:{PORT}"
-            except Exception as e:
-                logger.warning(f"Could not detect public IP automatically: {e}")
+            is_local_phone = (
+                os.path.exists("/data/data/com.termux")
+                or "ANDROID_ROOT" in os.environ
+                or "PROOT_TMP_DIR" in os.environ
+                or os.environ.get("LOCAL_MODE", "").lower() in {"1", "true", "yes"}
+            )
+            if is_local_phone:
                 CACHED_WEB_URL = f"http://127.0.0.1:{PORT}"
+            else:
+                # 🟢 ORACLE / VPS PUBLIC IP DETECTOR
+                try:
+                    import urllib.request
+                    public_ip = urllib.request.urlopen('https://api.ipify.org', timeout=3).read().decode('utf8')
+                    CACHED_WEB_URL = f"http://{public_ip}:{PORT}"
+                except Exception as e:
+                    logger.warning(f"Could not detect public IP automatically: {e}")
+                    CACHED_WEB_URL = f"http://127.0.0.1:{PORT}"
 
     web_url = CACHED_WEB_URL
+    is_local_url = "127.0.0.1" in web_url or "localhost" in web_url
 
     welcome_text = (
         f"<b>👋 Hi {message.from_user.mention}, I am the Restricted Content Bot.</b>\n\n"
@@ -65,13 +74,13 @@ async def send_start(client: Client, message: Message):
         "</blockquote>\n\n"
         f"<b>🌐 Web Dashboard:</b>\n"
         f"Control the bot, add tasks, and monitor active downloads directly from your browser:\n"
-        f"🔗 <code>{web_url}</code>"
+        f"🔗 {web_url}"
     )
-    
-    buttons = [
-        [InlineKeyboardButton("🌐 Open Web Dashboard", url=web_url)],
-        [InlineKeyboardButton("❣️ Developer", url="https://t.me/DestinyM66"), InlineKeyboardButton('🔍 Support', url='https://t.me/DestinyM66')]
-    ]
+
+    buttons = []
+    if not is_local_url:
+        buttons.append([InlineKeyboardButton("🌐 Open Web Dashboard", url=web_url)])
+    buttons.append([InlineKeyboardButton("❣️ Developer", url="https://t.me/DestinyM66"), InlineKeyboardButton('🔍 Support', url='https://t.me/DestinyM66')])
 
     try:
         await client.send_video(
@@ -651,6 +660,145 @@ async def login_handler(bot: Client, message: Message):
         if client_auth and client_auth.is_connected:
             try: await client_auth.disconnect()
             except: pass
+
+# ==============================================================================
+# --- ADMIN AUTO-UPDATE & RESTART COMMANDS (/update & /restart) ---
+# ==============================================================================
+import sys
+import json
+from update import run_git_update, get_current_commit, get_upstream_config
+
+async def _trigger_clean_restart():
+    """Closes web server socket cleanly and replaces the running Python process."""
+    await asyncio.sleep(1.2)
+    try:
+        from web.server import WEB_RUNNER
+        if WEB_RUNNER:
+            await WEB_RUNNER.cleanup()
+    except Exception:
+        pass
+    os.execl(sys.executable, sys.executable, *sys.argv)
+
+
+@app.on_message(filters.command(["update", "restart"]) & (filters.private | filters.group))
+async def admin_update_restart_cmd(client: Client, message: Message):
+    user_id = message.from_user.id if message.from_user else 0
+    if not await db.is_user_admin(user_id):
+        return await message.reply("⛔ **Admin Only:** You are not authorized to run this command.")
+
+    cmd_name = message.command[0].lower()
+    cur_sha, cur_msg = get_current_commit()
+    repo, _, branch = get_upstream_config()
+
+    if cmd_name == "restart":
+        buttons = [
+            [
+                InlineKeyboardButton("✅ Yes, Restart Now", callback_data="sys_upd:restart_only"),
+                InlineKeyboardButton("❌ Cancel", callback_data="sys_upd:cancel"),
+            ]
+        ]
+        return await message.reply(
+            f"🔄 **Confirm Server Restart**\n\n"
+            f"📌 **Current Build:** `{cur_sha}` — *{cur_msg or 'N/A'}*\n\n"
+            f"All active downloads will pause and auto-resume after reboot. Proceed?",
+            reply_markup=InlineKeyboardMarkup(buttons),
+            quote=True,
+        )
+
+    buttons = [
+        [
+            InlineKeyboardButton("✅ Yes (Update & Restart)", callback_data="sys_upd:yes"),
+            InlineKeyboardButton("🔄 No (Restart Only)", callback_data="sys_upd:no"),
+        ],
+        [
+            InlineKeyboardButton("❌ Cancel", callback_data="sys_upd:cancel"),
+        ],
+    ]
+    await message.reply(
+        f"🚀 **System Update & Restart**\n\n"
+        f"📦 **Repo:** `{repo or 'Not Configured'}` (`{branch}`)\n"
+        f"📌 **Current Commit:** `{cur_sha}` — *{cur_msg or 'N/A'}*\n\n"
+        f"• **Yes:** Pull latest code from GitHub & restart\n"
+        f"• **No:** Skip update & just restart the server\n"
+        f"• **Cancel:** Abort",
+        reply_markup=InlineKeyboardMarkup(buttons),
+        quote=True,
+    )
+
+
+@app.on_callback_query(filters.regex(r"^sys_upd:(yes|no|restart_only|cancel)$"))
+async def admin_update_callback(client: Client, query):
+    user_id = query.from_user.id
+    if not await db.is_user_admin(user_id):
+        return await query.answer("⛔ Admins only!", show_alert=True)
+
+    action = query.data.split(":", 1)[1]
+
+    if action == "cancel":
+        await query.answer("Cancelled.")
+        try:
+            await query.message.edit_text("❌ **Update / Restart Cancelled.**")
+        except Exception:
+            pass
+        return
+
+    if action in ("no", "restart_only"):
+        await query.answer("Restarting...")
+        cur_sha, _ = get_current_commit()
+        try:
+            sent = await query.message.edit_text("🔄 **Restarting server without pulling updates...**\n*(Please wait ~5 seconds)*")
+            with open(".restart_msg.json", "w", encoding="utf-8") as f:
+                json.dump({
+                    "chat_id": sent.chat.id,
+                    "msg_id": sent.id,
+                    "text": f"✅ **Server Restarted Successfully!**\n📌 **Commit:** `{cur_sha}` *(No update pulled)*",
+                    "broadcast_text": f"🔄 **Bot Restarted & Back Online!**\n📌 **Version:** `{cur_sha}`\n\nAll active watchers and tasks have been resumed."
+                }, f)
+        except Exception:
+            pass
+        asyncio.create_task(_trigger_clean_restart())
+        return
+
+    # action == "yes"
+    await query.answer("Checking for updates...")
+    try:
+        sent = await query.message.edit_text("⏳ **Checking upstream repository for new commits...**")
+    except Exception:
+        sent = query.message
+
+    ok, up_to_date, summary, old_sha, new_sha, changelog = await asyncio.to_thread(run_git_update)
+
+    if not ok:
+        try:
+            await sent.edit_text(f"❌ **Update Failed!**\n\n`{summary}`")
+        except Exception:
+            pass
+        return
+
+    if up_to_date:
+        try:
+            await sent.edit_text(f"✅ **{summary}**\n\nNo new commits found. Server was not restarted.")
+        except Exception:
+            pass
+        return
+
+    log_block = f"\n\n📝 **Changes:**\n```\n{changelog[:800]}\n```" if changelog else ""
+    final_done_text = f"✅ **Updated & Restarted Successfully!**\n\n📦 **{summary}**{log_block}"
+
+    try:
+        await sent.edit_text(f"🔄 **{summary}**\n\nRestarting server now... *(~5 seconds)*")
+        with open(".restart_msg.json", "w", encoding="utf-8") as f:
+            json.dump({
+                "chat_id": sent.chat.id,
+                "msg_id": sent.id,
+                "text": final_done_text,
+                "broadcast_text": f"🚀 **Bot Updated & Restarted!**\n📦 **{summary}**\n\nThe bot is back online and ready to use."
+            }, f)
+    except Exception:
+        pass
+
+    asyncio.create_task(_trigger_clean_restart())
+
 
 # ==============================================================================
 # --- CORE: receive links / start tasks / processing / cancel checks ---
@@ -1748,4 +1896,141 @@ async def finalize_watcher_setup(client, message, data, delay, user_id=None):
             )
     except Exception:
         pass
+
+
+# ==============================================================================
+# --- ADMIN AUTO-UPDATE & RESTART COMMANDS (/update & /restart) ---
+# ==============================================================================
+import sys
+import json
+from update import run_git_update, get_current_commit, get_upstream_config
+
+async def _trigger_clean_restart():
+    """Closes web server socket cleanly and replaces the running Python process."""
+    await asyncio.sleep(1.2)
+    try:
+        from web.server import WEB_RUNNER
+        if WEB_RUNNER:
+            await WEB_RUNNER.cleanup()
+    except Exception:
+        pass
+    os.execl(sys.executable, sys.executable, *sys.argv)
+
+
+@app.on_message(filters.command(["update", "restart"]) & (filters.private | filters.group))
+async def admin_update_restart_cmd(client: Client, message: Message):
+    user_id = message.from_user.id if message.from_user else 0
+    if not await db.is_user_admin(user_id):
+        return await message.reply("⛔ **Admin Only:** You are not authorized to run this command.")
+
+    cmd_name = message.command[0].lower()
+    cur_sha, cur_msg = get_current_commit()
+    repo, _, branch = get_upstream_config()
+
+    if cmd_name == "restart":
+        buttons = [
+            [
+                InlineKeyboardButton("✅ Yes, Restart Now", callback_data="sys_upd:restart_only"),
+                InlineKeyboardButton("❌ Cancel", callback_data="sys_upd:cancel"),
+            ]
+        ]
+        return await message.reply(
+            f"🔄 **Confirm Server Restart**\n\n"
+            f"📌 **Current Build:** `{cur_sha}` — *{cur_msg or 'N/A'}*\n\n"
+            f"All active downloads will pause and auto-resume after reboot. Proceed?",
+            reply_markup=InlineKeyboardMarkup(buttons),
+            quote=True,
+        )
+
+    buttons = [
+        [
+            InlineKeyboardButton("✅ Yes (Update & Restart)", callback_data="sys_upd:yes"),
+            InlineKeyboardButton("🔄 No (Restart Only)", callback_data="sys_upd:no"),
+        ],
+        [
+            InlineKeyboardButton("❌ Cancel", callback_data="sys_upd:cancel"),
+        ],
+    ]
+    await message.reply(
+        f"🚀 **System Update & Restart**\n\n"
+        f"📦 **Repo:** `{repo or 'Not Configured'}` (`{branch}`)\n"
+        f"📌 **Current Commit:** `{cur_sha}` — *{cur_msg or 'N/A'}*\n\n"
+        f"• **Yes:** Pull latest code from GitHub & restart\n"
+        f"• **No:** Skip update & just restart the server\n"
+        f"• **Cancel:** Abort",
+        reply_markup=InlineKeyboardMarkup(buttons),
+        quote=True,
+    )
+
+
+@app.on_callback_query(filters.regex(r"^sys_upd:(yes|no|restart_only|cancel)$"))
+async def admin_update_callback(client: Client, query):
+    user_id = query.from_user.id
+    if not await db.is_user_admin(user_id):
+        return await query.answer("⛔ Admins only!", show_alert=True)
+
+    action = query.data.split(":", 1)[1]
+
+    if action == "cancel":
+        await query.answer("Cancelled.")
+        try:
+            await query.message.edit_text("❌ **Update / Restart Cancelled.**")
+        except Exception:
+            pass
+        return
+
+    if action in ("no", "restart_only"):
+        await query.answer("Restarting...")
+        cur_sha, _ = get_current_commit()
+        try:
+            sent = await query.message.edit_text("🔄 **Restarting server without pulling updates...**\n*(Please wait ~5 seconds)*")
+            with open(".restart_msg.json", "w", encoding="utf-8") as f:
+                json.dump({
+                    "chat_id": sent.chat.id,
+                    "msg_id": sent.id,
+                    "text": f"✅ **Server Restarted Successfully!**\n📌 **Commit:** `{cur_sha}` *(No update pulled)*"
+                }, f)
+        except Exception:
+            pass
+        asyncio.create_task(_trigger_clean_restart())
+        return
+
+    # action == "yes"
+    await query.answer("Checking for updates...")
+    try:
+        sent = await query.message.edit_text("⏳ **Checking upstream repository for new commits...**")
+    except Exception:
+        sent = query.message
+
+    ok, up_to_date, summary, old_sha, new_sha, changelog = await asyncio.to_thread(run_git_update)
+
+    if not ok:
+        try:
+            await sent.edit_text(f"❌ **Update Failed!**\n\n`{summary}`")
+        except Exception:
+            pass
+        return
+
+    if up_to_date:
+        try:
+            await sent.edit_text(f"✅ **{summary}**\n\nNo new commits found. Server was not restarted.")
+        except Exception:
+            pass
+        return
+
+    log_block = f"\n\n📝 **Changes:**\n```\n{changelog[:800]}\n```" if changelog else ""
+    final_done_text = f"✅ **Updated & Restarted Successfully!**\n\n📦 **{summary}**{log_block}"
+
+    try:
+        await sent.edit_text(f"🔄 **{summary}**\n\nRestarting server now... *(~5 seconds)*")
+        with open(".restart_msg.json", "w", encoding="utf-8") as f:
+            json.dump({
+                "chat_id": sent.chat.id,
+                "msg_id": sent.id,
+                "text": final_done_text
+            }, f)
+    except Exception:
+        pass
+
+    asyncio.create_task(_trigger_clean_restart())
     
