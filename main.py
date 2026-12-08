@@ -5,6 +5,7 @@ import time
 import asyncio
 import json
 import uvloop
+import update  # Runs auto-update on boot if AUTO_UPDATE=true
 
 # --- 1. EVENT LOOP INITIALIZATION (FOR PYROFORK/WZGRAM) ---
 uvloop.install()
@@ -262,7 +263,7 @@ REACTIONS = [
 ALL_COMMANDS = [
     "start", "help", "login", "logout", "dl", "watch", "unwatch", 
     "watchers", "cancel", "broadcast", "botstats", "status", 
-    "log", "pixel", "sos", "mediainfo", "mi", "chats", "speedtest", "spectrogram", "spec"
+    "log", "pixel", "sos", "mediainfo", "mi", "chats", "speedtest", "update", "restart", "spectrogram", "spec"
 ]
 
 @app.on_message(filters.command(ALL_COMMANDS), group=-1)
@@ -511,8 +512,56 @@ async def main():
     app.add_handler(MessageHandler(user_watcher_handler, is_watched_chat))
 
     await app.start()
-    logger.info("🤖 Bot Started") 
+    logger.info("🤖 Bot Started")
 
+    db_ready = await db.ensure_connected()
+    if not db_ready:
+        logger.error("❌ MongoDB unreachable at startup. Continuing without DB bootstrap.")
+
+    if os.path.exists(".restart_msg.json"):
+        try:
+            import json
+            with open(".restart_msg.json", "r", encoding="utf-8") as f:
+                r_data = json.load(f)
+            os.remove(".restart_msg.json")
+
+            if r_data.get("chat_id") and r_data.get("msg_id") and r_data.get("text"):
+                try:
+                    await app.edit_message_text(
+                        chat_id=r_data["chat_id"],
+                        message_id=r_data["msg_id"],
+                        text=r_data["text"]
+                    )
+                except Exception:
+                    pass
+
+            b_text = r_data.get("broadcast_text")
+            if b_text:
+                async def _notify_all_users_restart(msg_text):
+                    try:
+                        cursor = await db.get_all_users()
+                        async for u in cursor:
+                            uid = int(u.get("id", 0))
+                            if uid <= 0:
+                                continue
+                            try:
+                                await app.send_message(chat_id=uid, text=msg_text)
+                                await asyncio.sleep(0.15)
+                            except FloodWait as fw:
+                                await asyncio.sleep(fw.value + 1)
+                                try:
+                                    await app.send_message(chat_id=uid, text=msg_text)
+                                except Exception:
+                                    pass
+                            except Exception:
+                                pass
+                    except Exception as be:
+                        logger.warning(f"Restart broadcast error: {be}")
+
+                asyncio.create_task(_notify_all_users_restart(b_text))
+        except Exception:
+            pass
+            
     # 🟢 Auto-Restore saved Netscape cookies from MongoDB onto the local filesystem
     logger.info("🍪 Restoring Per-Site Cookies from Database...")
     try:
@@ -553,7 +602,9 @@ async def main():
             BotCommand("sos", "⚙️ Deep System Statistics"),
             BotCommand("mediainfo", "🔍 Technical File MetaData"),
             BotCommand("speedtest", "🚀 Test Server Speed"),
-            BotCommand("spectrogram", "📉 Audio Spectrogram")
+            BotCommand("spectrogram", "📉 Audio Spectrogram"),
+            BotCommand("update", "⏳ Pull latest updates & restart (Admin)"),
+            BotCommand("restart", "🚦 Restart bot server (Admin)")
         ]
 
         await app.set_bot_commands(public_commands, scope=BotCommandScopeDefault())
@@ -577,15 +628,19 @@ async def main():
     logger.info("🔄 Loading User Sessions & Active Watchers...")
     
     active_watcher_users = set()
-    cursor = await db.get_all_watchers()
-    async for w in cursor:
-        active_watcher_users.add(w['user_id'])
-        GLOBAL_WATCHER_SOURCES.add(w['source_id'])
+    if db_ready:
+        try:
+            cursor = await db.get_all_watchers()
+            async for w in cursor:
+                active_watcher_users.add(w['user_id'])
+                GLOBAL_WATCHER_SOURCES.add(w['source_id'])
 
-    # 🟢 FIX: Also load ALL logged-in user sessions from DB so DL & Web UI work immediately on boot!
-    async for u_doc in db.col.find({"session": {"$exists": True, "$ne": None}}):
-        if u_doc.get("id") and u_doc.get("session"):
-            active_watcher_users.add(int(u_doc["id"]))
+            # 🟢 FIX: Also load ALL logged-in user sessions from DB so DL & Web UI work immediately on boot!
+            async for u_doc in db.col.find({"session": {"$exists": True, "$ne": None}}):
+                if u_doc.get("id") and u_doc.get("session"):
+                    active_watcher_users.add(int(u_doc["id"]))
+        except Exception as e:
+            logger.error(f"Failed to load watchers/sessions from DB: {e}")
 
     async def _init_single_watcher(user_id):
         user_session = await db.get_session(user_id)
@@ -615,7 +670,11 @@ async def main():
     logger.info(f"🔥 Total Live Listeners: {len(USER_CLIENTS)}")
 
     # Initialize per-user worker bots on startup
-    await init_worker_bots()
+    if db_ready:
+        try:
+            await init_worker_bots()
+        except Exception as e:
+            logger.error(f"Failed to initialize worker bots from DB: {e}")
 
     # Start the web health check
     asyncio.create_task(start_koyeb_health_check())
@@ -623,112 +682,146 @@ async def main():
     # ==========================================
     # --- 🟢 WATCHER CATCH-UP ENGINE ---
     # ==========================================
-    logger.info("🔄 Checking Watchers for missed messages (Catch-Up Engine)...")
-    watcher_cursor = await db.get_all_watchers()
-    async for w in watcher_cursor:
-        wid = str(w["_id"])
-        source_id = w["source_id"]
-        source_thread = w.get("source_thread")
-        last_processed = int(w.get("last_msg_id", 0) or 0)
-        owner_id = w["user_id"]
-
-        owner_client = USER_CLIENTS.get(owner_id)
-        fetcher = owner_client if (owner_client and owner_client.is_connected) else app
-
-        # Always start the worker, even when history is temporarily unavailable.
-        await start_watcher_worker(wid)
-
-        if last_processed <= 0:
-            continue
-
+    if db_ready:
+        logger.info("🔄 Checking Watchers for missed messages (Catch-Up Engine)...")
         try:
-            # 🟢 FIX: Safely resolve the peer BEFORE fetching history to prevent PEER_ID_INVALID
-            await resolve_and_cache_peer(fetcher, source_id)
-            
-            # IMPORTANT: do not manufacture every integer message ID. Telegram
-            # message IDs can have gaps (deleted messages, service messages, etc.).
-            # Queue actual messages returned by history, oldest first.
-            missed = []
-            async for m in fetcher.get_chat_history(source_id):
-                if not m or m.empty:
+            watcher_cursor = await db.get_all_watchers()
+            async for w in watcher_cursor:
+                wid = str(w["_id"])
+                source_id = w["source_id"]
+                source_thread = w.get("source_thread")
+                last_processed = int(w.get("last_msg_id", 0) or 0)
+                owner_id = w["user_id"]
+
+                owner_client = USER_CLIENTS.get(owner_id)
+                fetcher = owner_client if (owner_client and owner_client.is_connected) else app
+
+                # Always start the worker, even when history is temporarily unavailable.
+                await start_watcher_worker(wid)
+
+                if last_processed <= 0:
                     continue
-                if m.id <= last_processed:
-                    break
-                missed.append(m.id)
 
-            if missed:
-                missed.reverse()
-                logger.info(
-                    f"⚡ Watcher {wid} found {len(missed)} actual missed messages "
-                    f"after ID {last_processed}. Queueing chronologically..."
-                )
-                for missing_id in missed:
-                    await WATCHER_QUEUES[wid].put(int(missing_id))
+                try:
+                    # 🟢 FIX: Safely resolve the peer BEFORE fetching history to prevent PEER_ID_INVALID
+                    await resolve_and_cache_peer(fetcher, source_id)
+                    
+                    # IMPORTANT: do not manufacture every integer message ID. Telegram
+                    # message IDs can have gaps (deleted messages, service messages, etc.).
+                    # Queue actual messages returned by history, oldest first.
+                    missed = []
+                    async for m in fetcher.get_chat_history(source_id):
+                        if not m or m.empty:
+                            continue
+                        if m.id <= last_processed:
+                            break
+                        missed.append(m.id)
 
+                    if missed:
+                        missed.reverse()
+                        logger.info(
+                            f"⚡ Watcher {wid} found {len(missed)} actual missed messages "
+                            f"after ID {last_processed}. Queueing chronologically..."
+                        )
+                        for missing_id in missed:
+                            await WATCHER_QUEUES[wid].put(int(missing_id))
+
+                except Exception as e:
+                    logger.warning(f"Could not fetch history for Watcher Catch-up {wid}: {e}")
         except Exception as e:
-            logger.warning(f"Could not fetch history for Watcher Catch-up {wid}: {e}")
+            logger.error(f"Watcher Catch-Up Engine skipped due to DB error: {e}")
 
     # ==========================================
     # --- 🟢 BATCH AUTO-RESUME ENGINE ---
     # ==========================================
-    logger.info("🔄 Checking database for interrupted batch tasks...")
-    pending_tasks = await db.get_all_active_tasks()
-    
-    async def _resume_single_task(task):
-        t_user_id = task["user_id"]
-        t_uuid = task["task_uuid"]
-        
-        log_msg = (
-            f"♻️ **AUTO-RESUME ACTIVATED!**\n"
-            f"🤖 **User ID:** `{t_user_id}`\n"
-            f"📁 **Source:** `{task.get('source_title', 'Unknown')}`\n"
-            f"🎯 **Destination:** `{task.get('dest_title', 'Unknown')}`\n"
-            f"▶️ **Resuming From ID:** `{task['current_msg_id']}`"
-        )
-        
-        await send_log(log_msg)
+    if db_ready:
+        logger.info("🔄 Checking database for interrupted batch tasks...")
         try:
-            await app.send_message(t_user_id, log_msg)
-        except Exception:
-            pass
+            pending_tasks = await db.get_all_active_tasks()
             
-        asyncio.create_task(
-            process_links_logic(
-                client=app,
-                message=None,
-                text=task["link"],
-                dest_chat_id=task["dest_chat_id"],
-                dest_thread_id=task["dest_thread_id"],
-                dest_title=task["dest_title"],
-                delay=task["delay"],
-                acc_user_id=t_user_id,
-                task_uuid=t_uuid,
-                is_restricted=task["is_restricted"],
-                allowed_types=task["allowed_types"],
-                resume_from_id=task["current_msg_id"],
-                saved_source_title=task.get("source_title"),
-                include_keywords=task.get("include_keywords", []),
-                exclude_keywords=task.get("exclude_keywords", []),
-                cleanup_keywords=task.get("cleanup_keywords", []), # 🟢 ADDED THIS
-                thumb_file_id=task.get("thumb_file_id"),
-                thumb_b64=task.get("thumb_b64"),
-            )
-        )
-        logger.info(f"▶️ Auto-Resumed task {t_uuid} for User {t_user_id}")
+            async def _resume_single_task(task):
+                t_user_id = task["user_id"]
+                t_uuid = task["task_uuid"]
+                
+                log_msg = (
+                    f"♻️ **AUTO-RESUME ACTIVATED!**\n"
+                    f"🤖 **User ID:** `{t_user_id}`\n"
+                    f"📁 **Source:** `{task.get('source_title', 'Unknown')}`\n"
+                    f"🎯 **Destination:** `{task.get('dest_title', 'Unknown')}`\n"
+                    f"▶️ **Resuming From ID:** `{task['current_msg_id']}`"
+                )
+                
+                await send_log(log_msg)
+                try:
+                    await app.send_message(t_user_id, log_msg)
+                except Exception:
+                    pass
+                    
+                asyncio.create_task(
+                    process_links_logic(
+                        client=app,
+                        message=None,
+                        text=task["link"],
+                        dest_chat_id=task["dest_chat_id"],
+                        dest_thread_id=task["dest_thread_id"],
+                        dest_title=task["dest_title"],
+                        delay=task["delay"],
+                        acc_user_id=t_user_id,
+                        task_uuid=t_uuid,
+                        is_restricted=task["is_restricted"],
+                        allowed_types=task["allowed_types"],
+                        resume_from_id=task["current_msg_id"],
+                        saved_source_title=task.get("source_title"),
+                        include_keywords=task.get("include_keywords", []),
+                        exclude_keywords=task.get("exclude_keywords", []),
+                        cleanup_keywords=task.get("cleanup_keywords", []), # 🟢 ADDED THIS
+                        thumb_file_id=task.get("thumb_file_id"),
+                        thumb_b64=task.get("thumb_b64"),
+                    )
+                )
+                logger.info(f"▶️ Auto-Resumed task {t_uuid} for User {t_user_id}")
 
-    resuming_tasks = []
-    async for task in pending_tasks:
-        resuming_tasks.append(_resume_single_task(task))
-        
-    if resuming_tasks:
-        await asyncio.gather(*resuming_tasks)
+            resuming_tasks = []
+            async for task in pending_tasks:
+                resuming_tasks.append(_resume_single_task(task))
+                
+            if resuming_tasks:
+                await asyncio.gather(*resuming_tasks)
+        except Exception as e:
+            logger.error(f"Batch Auto-Resume Engine skipped due to DB error: {e}")
 
     await idle()
-    
-    await app.stop()
-    for uid, client in USER_CLIENTS.items():
-        try: await client.stop()
-        except: pass
+
+    logger.info("🛑 Shutting down clients and web server...")
+    try:
+        if WEB_RUNNER:
+            await WEB_RUNNER.cleanup()
+    except Exception:
+        pass
+
+    for pool in (USER_TASK_BOTS, USER_STREAM_BOTS):
+        for bots in pool.values():
+            for b in bots:
+                try:
+                    await b.stop()
+                except Exception:
+                    pass
+
+    for uid, client in list(USER_CLIENTS.items()):
+        try:
+            await client.stop()
+        except Exception:
+            pass
+
+    try:
+        await app.stop()
+    except Exception:
+        pass
+
+    try:
+        db._client.close()
+    except Exception:
+        pass
         
 if __name__ == "__main__":
     try:
