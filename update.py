@@ -120,10 +120,9 @@ def run_git_update(repo_override=None, branch_override=None):
             with open(fname, "rb") as f:
                 backup_files[fname] = f.read()
 
-    if Path(".git").exists():
-        shutil.rmtree(".git", ignore_errors=True)
+    if not Path(".git").exists():
+        srun(["git", "init", "-q"], capture_output=True, text=True, env=git_env)
 
-    srun(["git", "init", "-q"], capture_output=True, text=True, env=git_env)
     exclude_path = Path(".git/info/exclude")
     exclude_path.parent.mkdir(parents=True, exist_ok=True)
     exclude_path.write_text(
@@ -132,29 +131,29 @@ def run_git_update(repo_override=None, branch_override=None):
         encoding="utf-8",
     )
 
-    setup_cmds = [
-        ["git", "config", "user.email", "bot@destiny.local"],
-        ["git", "config", "user.name", "DestinyUpdater"],
-        ["git", "add", "."],
-        ["git", "commit", "-sm", "local_snapshot", "-q"],
-        ["git", "remote", "add", "origin", auth_repo],
-        ["git", "fetch", "--depth=1", "origin", branch, "-q"],
+    srun(["git", "config", "core.fsync", "none"], capture_output=True, text=True, env=git_env)
+    if srun(["git", "remote", "set-url", "origin", auth_repo], capture_output=True, text=True, env=git_env).returncode != 0:
+        srun(["git", "remote", "add", "origin", auth_repo], capture_output=True, text=True, env=git_env)
+
+    fetch_timeout = int(os.environ.get("GIT_FETCH_TIMEOUT", "300"))
+    fetch_cmd = [
+        "git", "-c", "core.fsync=none", "-c", "http.version=HTTP/1.1",
+        "fetch", "--depth=1", "--no-tags", "origin", branch, "-q",
     ]
 
-    for cmd in setup_cmds:
-        try:
-            proc = srun(cmd, capture_output=True, text=True, env=git_env, timeout=120)
-        except TimeoutExpired:
-            for fname, content in backup_files.items():
-                with open(fname, "wb") as f:
-                    f.write(content)
-            return False, False, "Git fetch timed out (120s). Try again on a stronger connection.", old_short, old_short, ""
+    try:
+        proc = srun(fetch_cmd, capture_output=True, text=True, env=git_env, timeout=fetch_timeout)
+    except TimeoutExpired:
+        for fname, content in backup_files.items():
+            with open(fname, "wb") as f:
+                f.write(content)
+        return False, False, f"Git fetch timed out ({fetch_timeout}s). Try again on a stronger connection.", old_short, old_short, ""
 
-        if proc.returncode != 0 and cmd[1] == "fetch":
-            for fname, content in backup_files.items():
-                with open(fname, "wb") as f:
-                    f.write(content)
-            return False, False, f"Git fetch failed: {proc.stderr.strip()}", old_short, old_short, ""
+    if proc.returncode != 0:
+        for fname, content in backup_files.items():
+            with open(fname, "wb") as f:
+                f.write(content)
+        return False, False, f"Git fetch failed: {proc.stderr.strip()}", old_short, old_short, ""
 
     changelog = ""
     if old_short != "unknown":
