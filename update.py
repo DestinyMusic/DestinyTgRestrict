@@ -126,7 +126,11 @@ def run_git_update(repo_override=None, branch_override=None):
     srun(["git", "init", "-q"], capture_output=True, text=True, env=git_env)
     exclude_path = Path(".git/info/exclude")
     exclude_path.parent.mkdir(parents=True, exist_ok=True)
-    exclude_path.write_text("config.env\n.env\n.last_commit_sha\n*.session\n*.session-journal\n*.txt\n", encoding="utf-8")
+    exclude_path.write_text(
+        "config.env\n.env\n.last_commit_sha\n.restart_msg.json\n"
+        "*.session\n*.session*\n*.log\n*.txt\nvenv/\n__pycache__/\ndownloads_*/\n",
+        encoding="utf-8",
+    )
 
     setup_cmds = [
         ["git", "config", "user.email", "bot@destiny.local"],
