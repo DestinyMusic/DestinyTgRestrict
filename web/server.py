@@ -36,6 +36,7 @@ API_SUCCESS_LOG_PATHS = {
     "/api/tg/verify", "/api/tg/verify_2fa", "/api/tg/logout",
     "/api/settings/tokens", "/api/stream/kill", "/api/editor_cancel",
     "/api/admin/users/add", "/api/admin/users/remove",
+    "/api/admin/update", "/api/admin/update/config", "/api/admin/restart",
     "/api/cookies/upload", "/api/cookies/delete", "/api/topics", "/api/chats",
 }
 
@@ -67,7 +68,7 @@ async def ensure_user_client(user_id):
          session_string=session_str, 
          api_id=api_id, 
          api_hash=api_hash, 
-         workers=100, 
+         workers=8, 
          ipv6=False,
          device_model="DestinyTgRestrict",
          app_version="DestinyTgRestrict 1.0",
@@ -269,9 +270,9 @@ async def _web_auth_middleware(request, handler):
     if not request.path.startswith("/api/") or request.path in PUBLIC_AUTH_PATHS:
         return await handler(request)
 
-    # 🟢 FIX: Allow internal server loopback requests (FFprobe / FFmpeg) to bypass authentication
-    if request.remote in {"127.0.0.1", "::1"} or request.headers.get("X-Internal-Loopback") == "true":
-        # We must still inject a dummy user_id so the downstream handlers don't crash
+    # 🟢 FIX: Only bypass auth for internal FFprobe/FFmpeg stream requests without a browser cookie
+    is_loopback = request.remote in {"127.0.0.1", "::1"} or request.headers.get("X-Internal-Loopback") == "true"
+    if is_loopback and request.path in STREAM_AUTH_PATHS and not request.cookies.get(WEB_AUTH_COOKIE):
         request["authenticated_user_id"] = int(request.query.get("user_id", 0))
         request["web_auth_token"] = "loopback"
         request["web_session_id"] = "loopback"
@@ -1935,6 +1936,8 @@ async def init_worker_bots(user_id=None):
             user_ids_to_init.append(u["id"])
             
     for uid in user_ids_to_init:
+        if not uid or int(uid) <= 0:
+            continue
         # Stop existing Stream Bots
         for c in USER_STREAM_BOTS.get(uid, []):
             try: await c.stop()
@@ -3281,6 +3284,8 @@ async def _api_cookies_delete(request):
 
     return web.json_response({"status": "success"})
 
+WEB_RUNNER = None
+
 async def start_koyeb_health_check(host: str = "0.0.0.0"):
     if web is None: return
     global PORT
@@ -3407,9 +3412,105 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
         await db.remove_user_access(target)
         return web.json_response({"status": "success", "message": f"User {target} removed!"})
 
+    async def _api_admin_update_status(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        from update import get_current_commit, get_upstream_config
+        sha, msg = get_current_commit()
+        repo, _, branch = get_upstream_config()
+        return web.json_response({
+            "status": "success",
+            "commit": sha,
+            "commit_msg": msg,
+            "upstream_repo": repo or "",
+            "upstream_branch": branch or "main",
+        })
+
+    async def _api_admin_update_config(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        data = await request.json()
+        repo = str(data.get("upstream_repo", "")).strip()
+        branch = str(data.get("upstream_branch", "main")).strip() or "main"
+        token = str(data.get("upstream_token", "")).strip()
+        update_fields = {"upstream_repo": repo, "upstream_branch": branch}
+        if token:
+            update_fields["upstream_token"] = token
+        await db.db.config.update_one(
+            {"_id": "app_settings"},
+            {"$set": update_fields},
+            upsert=True,
+        )
+        return web.json_response({"status": "success", "message": "Upstream repository settings saved to MongoDB."})
+
+    async def _schedule_web_restart():
+        await asyncio.sleep(1.2)
+        try:
+            if WEB_RUNNER:
+                await WEB_RUNNER.cleanup()
+        except Exception:
+            pass
+        import sys
+        os.execl(sys.executable, sys.executable, *sys.argv)
+
+    async def _api_admin_update_run(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        data = await request.json() if request.can_read_body else {}
+        auto_restart = bool(data.get("restart", True))
+        from update import run_git_update
+        ok, up_to_date, summary, old_sha, new_sha, changelog = await asyncio.to_thread(run_git_update)
+        if not ok:
+            return web.json_response({"status": "error", "message": summary}, status=400)
+        if up_to_date:
+            return web.json_response({
+                "status": "success",
+                "up_to_date": True,
+                "message": summary,
+                "old_commit": old_sha,
+                "new_commit": new_sha,
+                "changelog": "",
+                "restarting": False,
+            })
+        if auto_restart:
+            with open(".restart_msg.json", "w", encoding="utf-8") as f:
+                json.dump({
+                    "broadcast_text": f"🚀 **Bot Updated & Restarted!**\n📦 **{summary}**\n\nThe bot is back online and ready to use."
+                }, f)
+            asyncio.create_task(_schedule_web_restart())
+        return web.json_response({
+            "status": "success",
+            "up_to_date": False,
+            "message": summary,
+            "old_commit": old_sha,
+            "new_commit": new_sha,
+            "changelog": changelog,
+            "restarting": auto_restart,
+        })
+
+    async def _api_admin_restart(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        from update import get_current_commit
+        cur_sha, _ = get_current_commit()
+        with open(".restart_msg.json", "w", encoding="utf-8") as f:
+            json.dump({
+                "broadcast_text": f"🔄 **Bot Restarted & Back Online!**\n📌 **Version:** `{cur_sha}`\n\nAll active watchers and tasks have been resumed."
+            }, f)
+        asyncio.create_task(_schedule_web_restart())
+        return web.json_response({"status": "success", "message": "Server restarting..."})
+
     app_web.router.add_get("/api/admin/users", _api_admin_get_users)
     app_web.router.add_post("/api/admin/users/add", _api_admin_add_user)
     app_web.router.add_post("/api/admin/users/remove", _api_admin_remove_user)
+    app_web.router.add_get("/api/admin/update/status", _api_admin_update_status)
+    app_web.router.add_post("/api/admin/update/config", _api_admin_update_config)
+    app_web.router.add_post("/api/admin/update", _api_admin_update_run)
+    app_web.router.add_post("/api/admin/restart", _api_admin_restart)
 
     # Stop Media Task API
     async def _api_kill_stream(request):
@@ -3434,8 +3535,10 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
 
     app_web.router.add_post("/api/stream/kill", _api_kill_stream)
         
+    global WEB_RUNNER
     # 🟢 FIX: 'access_log=None' officially kills the terminal web spam!
     runner = web.AppRunner(app_web, access_log=None) 
+    WEB_RUNNER = runner
     await runner.setup()
     
     # 👇 CHANGE EXACTLY THIS LINE: Replace 'host' with '"0.0.0.0"'
