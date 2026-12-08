@@ -68,6 +68,7 @@ async def ensure_user_client(user_id):
          session_string=session_str, 
          api_id=api_id, 
          api_hash=api_hash, 
+         in_memory=True,
          workers=8, 
          ipv6=False,
          device_model="DestinyTgRestrict",
@@ -2048,7 +2049,7 @@ async def init_worker_bots(user_id=None):
         for idx, token in enumerate(stream_tokens, start=1):
             try:
                 # 🟢 FIX: Increased workers to 100 to stop queue drops
-                bot_client = Client(f"stream_bot_{uid}_{idx}", api_id=API_ID, api_hash=API_HASH, bot_token=token.strip(), workers=100, no_updates=True, ipv6=False)
+                bot_client = Client(f"stream_bot_{uid}_{idx}", api_id=API_ID, api_hash=API_HASH, bot_token=token.strip(), in_memory=True, workers=100, no_updates=True, ipv6=False)
                 await bot_client.start()
                 USER_STREAM_BOTS[uid].append(bot_client)
                 logger.info(f"🚀 Stream Bot {idx} active for user {uid}")
@@ -2059,7 +2060,7 @@ async def init_worker_bots(user_id=None):
         for idx, token in enumerate(task_tokens, start=1):
             try:
                 # 🟢 FIX: Increased workers to 100 to stop queue drops
-                bot_client = Client(f"task_bot_{uid}_{idx}", api_id=API_ID, api_hash=API_HASH, bot_token=token.strip(), workers=100, no_updates=True, ipv6=False)
+                bot_client = Client(f"task_bot_{uid}_{idx}", api_id=API_ID, api_hash=API_HASH, bot_token=token.strip(), in_memory=True, workers=100, no_updates=True, ipv6=False)
                 await bot_client.start()
                 USER_TASK_BOTS[uid].append(bot_client)
                 logger.info(f"🚀 Task Bot {idx} active for user {uid}")
@@ -3539,7 +3540,31 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
                 await WEB_RUNNER.cleanup()
         except Exception:
             pass
-        import sys
+
+        # Cleanly close Pyrogram clients so SQLite session files aren't corrupted on exec
+        clients_to_stop = []
+        if "app" in globals() and app:
+            clients_to_stop.append(app)
+        for c in list(USER_CLIENTS.values()):
+            clients_to_stop.append(c)
+        for pool in list(USER_STREAM_BOTS.values()) + list(USER_TASK_BOTS.values()):
+            clients_to_stop.extend(pool)
+
+        for c in clients_to_stop:
+            try:
+                if getattr(c, "is_connected", False):
+                    await asyncio.wait_for(c.stop(), timeout=3)
+            except Exception:
+                pass
+
+        # Remove stale/corrupt SQLite session files (bot tokens & user sessions live in env/MongoDB)
+        import glob, sys
+        for sess_file in glob.glob("*.session*"):
+            try:
+                os.remove(sess_file)
+            except Exception:
+                pass
+
         os.execl(sys.executable, sys.executable, *sys.argv)
 
     async def _api_admin_update_run(request):
