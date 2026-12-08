@@ -240,6 +240,7 @@ app = Client(
     api_id=API_ID,
     api_hash=API_HASH,
     bot_token=BOT_TOKEN,
+    in_memory=True,
     workers=bot_workers,
     sleep_threshold=120, 
     ipv6=False,
@@ -511,7 +512,24 @@ async def main():
     # Attach the listener to the main bot so it functions without a User Session!
     app.add_handler(MessageHandler(user_watcher_handler, is_watched_chat))
 
-    await app.start()
+    import glob, sqlite3
+    try:
+        await app.start()
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e).lower() or "database" in str(e).lower():
+            logger.warning(f"⚠️ Corrupt SQLite session ({e}). Clearing stale .session* files and retrying...")
+            try:
+                await app.storage.close()
+            except Exception:
+                pass
+            for sess_file in glob.glob("*.session*"):
+                try:
+                    os.remove(sess_file)
+                except Exception:
+                    pass
+            await app.start()
+        else:
+            raise
     logger.info("🤖 Bot Started")
 
     db_ready = await db.ensure_connected()
