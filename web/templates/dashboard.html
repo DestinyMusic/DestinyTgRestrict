@@ -1652,9 +1652,14 @@
                         </h2>
                         <span style="font-size: 12px; color: var(--subtext); font-weight: 600;">Hardware vitals, total lifetime bandwidth, and emergency controls.</span>
                     </div>
-                    <button onclick="loadSosStats()" class="btn" style="padding: 10px 18px; border-radius: 12px; background: rgba(255,255,255,0.08); color: #fff; font-weight: 700; font-size: 12px; border: 1px solid var(--card-border); cursor: pointer;">
-                        🔄 Refresh Metrics
-                    </button>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button onclick="loadSosStats()" class="btn" style="padding: 10px 18px; border-radius: 12px; background: rgba(255,255,255,0.08); color: #fff; font-weight: 700; font-size: 12px; border: 1px solid var(--card-border); cursor: pointer;">
+                            🔄 Refresh Metrics
+                        </button>
+                        <button onclick="triggerWebRestart()" class="btn" style="padding: 10px 18px; border-radius: 12px; background: rgba(245,158,11,0.2); color: #fbbf24; font-weight: 800; font-size: 12px; border: 1px solid rgba(245,158,11,0.45); cursor: pointer;">
+                            ⚡ Restart Server
+                        </button>
+                    </div>
                 </div>
 
                 <div class="card" style="margin-bottom: 20px; border-color: rgba(56, 189, 248, 0.4); background: color-mix(in srgb, var(--card) var(--glass-bg, 85%), transparent);">
@@ -1906,6 +1911,39 @@
                         
             <div id="view-admin" class="view-section">
                 <div class="section-title">👑 Admin Control Panel</div>
+
+                <!-- 🚀 SYSTEM UPDATE & RESTART CARD -->
+                <div class="card" style="margin-bottom: 20px; border-color: rgba(56, 189, 248, 0.45);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
+                        <h3 style="margin: 0; font-size: 16px; color: #fff;">🚀 System Auto-Update & Server Restart</h3>
+                        <span id="upd-current-commit" style="background: rgba(56,189,248,0.15); color: #38bdf8; border: 1px solid rgba(56,189,248,0.35); padding: 4px 10px; border-radius: 8px; font-size: 11px; font-weight: 800; font-family: monospace;">Commit: loading...</span>
+                    </div>
+                    <p style="font-size: 12px; color: var(--subtext); margin-bottom: 15px;">Configure your GitHub upstream repository, pull the latest commits, or restart the bot process cleanly.</p>
+
+                    <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 10px; margin-bottom: 12px;">
+                        <div class="input-group" style="margin-bottom: 0;">
+                            <label>Upstream Repo URL</label>
+                            <input type="text" id="upd-repo-url" placeholder="https://github.com/username/DestinyTgRestrict">
+                        </div>
+                        <div class="input-group" style="margin-bottom: 0;">
+                            <label>Branch</label>
+                            <input type="text" id="upd-repo-branch" placeholder="main" value="main">
+                        </div>
+                    </div>
+                    <div class="input-group" style="margin-bottom: 12px;">
+                        <label>GitHub Token (Optional — Required for Private Repos)</label>
+                        <input type="password" id="upd-repo-token" placeholder="ghp_xxxxxxxxxxxx (Leave blank if already saved or public)">
+                    </div>
+
+                    <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px;">
+                        <button class="primary-btn" style="flex: 1; min-width: 140px; padding: 12px; font-size: 12px; background: rgba(56,189,248,0.2); color: #38bdf8; border: 1px solid rgba(56,189,248,0.4);" onclick="saveUpstreamConfig()">💾 Save Repo Config</button>
+                        <button id="btn-web-update" class="primary-btn" style="flex: 1; min-width: 160px; padding: 12px; font-size: 12px; background: linear-gradient(135deg, #10b981, #059669);" onclick="triggerWebUpdate()">🚀 Update & Restart</button>
+                        <button id="btn-web-restart" class="primary-btn" style="flex: 1; min-width: 140px; padding: 12px; font-size: 12px; background: linear-gradient(135deg, #f59e0b, #d97706);" onclick="triggerWebRestart()">🔄 Restart Only</button>
+                    </div>
+
+                    <div id="upd-status-banner" style="display: none; margin-top: 14px; padding: 12px 14px; border-radius: 12px; background: rgba(0,0,0,0.4); border: 1px solid var(--card-border); font-size: 12px; color: #fff; white-space: pre-wrap; font-family: monospace;"></div>
+                </div>
+
                 <div class="card" style="margin-bottom: 20px;">
                     <h3 style="margin-top: 0; font-size: 16px; color: #fff;">Authorized Users</h3>
                     <p style="font-size: 12px; color: #94a3b8; margin-bottom: 15px;">Add Telegram User IDs to grant them access to the Bot and Web UI. Below listed users only can access, Everyone else is blocked. Admins and Sudos are always allowed.</p>
@@ -2490,7 +2528,7 @@
                     startTelegramQR();
                 }
             }
-            if (viewId === 'admin') loadAdminUsers();
+            if (viewId === 'admin') { loadAdminUsers(); loadUpdateStatus(); }
             if (viewId === 'globe') setTimeout(initWorldGlobe, 300); // 🟢 Boot Globe when tab opens
         }
         
@@ -3136,6 +3174,104 @@
                     loadAdminUsers();
                 } else { alert("Error: " + data.message); }
             } catch (e) { alert("Network error."); }
+        }
+
+        async function loadUpdateStatus() {
+            try {
+                const res = await fetch(`/api/admin/update/status?user_id=${currentUser}`);
+                const data = await res.json();
+                if (data.status === 'success') {
+                    const badge = document.getElementById('upd-current-commit');
+                    if (badge) badge.innerText = `Commit: ${data.commit}${data.commit_msg ? ' • ' + data.commit_msg.slice(0, 35) : ''}`;
+                    if (data.upstream_repo) document.getElementById('upd-repo-url').value = data.upstream_repo;
+                    if (data.upstream_branch) document.getElementById('upd-repo-branch').value = data.upstream_branch;
+                }
+            } catch (_) {}
+        }
+
+        async function saveUpstreamConfig() {
+            const upstream_repo = document.getElementById('upd-repo-url').value.trim();
+            const upstream_branch = document.getElementById('upd-repo-branch').value.trim() || 'main';
+            const upstream_token = document.getElementById('upd-repo-token').value.trim();
+            try {
+                const res = await fetch('/api/admin/update/config', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({user_id: currentUser, upstream_repo, upstream_branch, upstream_token})
+                });
+                const data = await res.json();
+                document.getElementById('upd-repo-token').value = '';
+                alert(data.message || 'Saved!');
+            } catch (e) { alert('Network error saving repo config.'); }
+        }
+
+        function _waitAndReloadServer(bannerEl, msgText) {
+            if (bannerEl) {
+                bannerEl.style.display = 'block';
+                bannerEl.innerText = msgText + '\n⏳ Waiting for server to come back online...';
+            }
+            const poll = setInterval(async () => {
+                try {
+                    const ping = await fetch('/health', { cache: 'no-store' });
+                    if (ping.ok) {
+                        clearInterval(poll);
+                        if (bannerEl) bannerEl.innerText = '✅ Server is back online! Reloading dashboard...';
+                        setTimeout(() => location.reload(), 800);
+                    }
+                } catch (_) {}
+            }, 2000);
+        }
+
+        async function triggerWebUpdate() {
+            if (!confirm('Pull the latest code from GitHub and restart the server?')) return;
+            const btn = document.getElementById('btn-web-update');
+            const banner = document.getElementById('upd-status-banner');
+            if (btn) { btn.disabled = true; btn.innerText = '⏳ Updating...'; }
+            if (banner) { banner.style.display = 'block'; banner.innerText = '⏳ Fetching latest commits from upstream...'; }
+
+            try {
+                const res = await fetch('/api/admin/update', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({user_id: currentUser, restart: true})
+                });
+                const data = await res.json();
+                if (data.status === 'success') {
+                    if (data.up_to_date) {
+                        if (banner) {
+                            banner.style.display = 'block';
+                            banner.innerText = `✅ ${data.message}\nNo new commits found — server was not restarted.`;
+                        }
+                        if (btn) { btn.disabled = false; btn.innerText = '🚀 Update & Restart'; }
+                    } else {
+                        const logPart = data.changelog ? `\n\nChanges:\n${data.changelog}` : '';
+                        _waitAndReloadServer(banner, `✅ ${data.message}${logPart}`);
+                    }
+                } else {
+                    if (banner) banner.innerText = `❌ Update Failed:\n${data.message}`;
+                    if (btn) { btn.disabled = false; btn.innerText = '🚀 Update & Restart'; }
+                }
+            } catch (e) {
+                _waitAndReloadServer(banner, '🔄 Update triggered — server is restarting...');
+            }
+        }
+
+        async function triggerWebRestart() {
+            if (!confirm('Restart the server now? Active tasks will auto-resume after reboot.')) return;
+            const banner = document.getElementById('upd-status-banner');
+            try {
+                await fetch('/api/admin/restart', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({user_id: currentUser})
+                });
+            } catch (_) {}
+            if (banner) {
+                _waitAndReloadServer(banner, '🔄 Restart command sent.');
+            } else {
+                alert('Server is restarting! The page will reload in ~5 seconds.');
+                setTimeout(() => location.reload(), 5500);
+            }
         }
 
         async function loadWorkerTokens() {
