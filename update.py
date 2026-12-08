@@ -123,6 +123,13 @@ def run_git_update(repo_override=None, branch_override=None):
     if not Path(".git").exists():
         srun(["git", "init", "-q"], capture_output=True, text=True, env=git_env)
 
+    # Clear any stale Git lock files left behind by a timed-out or crashed run
+    for lock_file in Path(".git").rglob("*.lock"):
+        try:
+            lock_file.unlink()
+        except Exception:
+            pass
+
     exclude_path = Path(".git/info/exclude")
     exclude_path.parent.mkdir(parents=True, exist_ok=True)
     exclude_path.write_text(
