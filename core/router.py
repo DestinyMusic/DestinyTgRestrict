@@ -707,24 +707,27 @@ async def _execute_restricted_download_upload(client, acc, chatid, msgid, dest_c
 
     task_info = ACTIVE_PROCESSES.get(user_id, {}).get(task_uuid, {})
     cleanup_tags = task_info.get("cleanup_keywords", [])
-    original_filename = "unknown_file"
-    if msg.caption:
-        # 🟢 FIX: Use the first line of the beautiful caption to name the file, avoiding Telegram truncation
-        base_name = msg.caption.split('\n')[0].strip()
-        ext = ""
-        if msg.document and msg.document.file_name: ext = os.path.splitext(msg.document.file_name)[1]
-        elif msg.video and msg.video.file_name: ext = os.path.splitext(msg.video.file_name)[1]
-        elif msg.audio and msg.audio.file_name: ext = os.path.splitext(msg.audio.file_name)[1]
-        elif msg_type == "Photo": ext = ".jpg"
-        elif msg_type == "Voice": ext = ".ogg"
-        
-        original_filename = base_name + ext if not base_name.lower().endswith(ext.lower()) else base_name
-    else:
-        if msg.document and msg.document.file_name: original_filename = msg.document.file_name
-        elif msg.video and msg.video.file_name: original_filename = msg.video.file_name
-        elif msg.audio and msg.audio.file_name: original_filename = msg.audio.file_name
-        elif msg_type == "Photo": original_filename = f"{msgid}.jpg"
-        elif msg_type == "Voice": original_filename = f"{msgid}.ogg"
+    original_filename = None
+    if msg.document and msg.document.file_name:
+        original_filename = msg.document.file_name
+    elif msg.video and msg.video.file_name:
+        original_filename = msg.video.file_name
+    elif msg.audio and msg.audio.file_name:
+        original_filename = msg.audio.file_name
+    elif msg_type == "Photo":
+        original_filename = f"{msgid}.jpg"
+    elif msg_type == "Voice":
+        original_filename = f"{msgid}.ogg"
+
+    if not original_filename:
+        import re
+        ext = ".mp4" if msg_type == "Video" else ".mp3" if msg_type == "Audio" else ".dat"
+        first_line = (msg.caption or "").split("\n")[0].strip()
+        is_promo_or_url = bool(re.search(r"(https?://|t\.me/|telegram\.me/|@\w+)", first_line, re.I))
+        if first_line and not is_promo_or_url:
+            original_filename = first_line if first_line.lower().endswith(ext) else first_line + ext
+        else:
+            original_filename = f"{msgid}{ext}"
 
     # Clean the filename using global CLEANUP_TAGS + per-task cleanup_keywords
     clean_orig_name = clean_media_text(original_filename, custom_tags=cleanup_tags)
@@ -777,7 +780,9 @@ async def _execute_restricted_download_upload(client, acc, chatid, msgid, dest_c
                 return False
             try:
                 msg_fresh = await fetcher.get_messages(chatid, msgid)
-                if msg_fresh.empty: return False
+                if not msg_fresh or msg_fresh.empty:
+                    _set_task_result_reason(user_id, task_uuid, "source message missing or deleted")
+                    return False
                 
                 file_size = 0
                 if msg_fresh.document: file_size = msg_fresh.document.file_size
@@ -793,6 +798,9 @@ async def _execute_restricted_download_upload(client, acc, chatid, msgid, dest_c
                         async with USER_DOWNLOAD_SEMAPHORES[user_id]:
                             file_path = await fetcher.download_media(msg_fresh, file_name=str(file_path_to_save), progress=progress, progress_args=["down", task_uuid])
                         
+                        if not file_path or not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
+                            raise RuntimeError("Pyrogram download_media returned empty/missing file")
+
                         await process_internal_metadata(file_path, cleanup_tags) # 🟢 NEW
                         
                         try:
@@ -880,6 +888,9 @@ async def _execute_restricted_download_upload(client, acc, chatid, msgid, dest_c
                         async with USER_DOWNLOAD_SEMAPHORES[user_id]:
                             file_path = await fetcher.download_media(msg_fresh, file_name=str(file_path_to_save), progress=progress, progress_args=["down", task_uuid])
                         
+                        if not file_path or not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
+                            raise RuntimeError("Pyrogram download_media returned empty/missing file")
+
                         await process_internal_metadata(file_path, cleanup_tags) # 🟢 NEW
                         
                         try:
@@ -908,7 +919,8 @@ async def _execute_restricted_download_upload(client, acc, chatid, msgid, dest_c
                         parts = await split_file_python(file_path, chunk_size=split_limit)
                         
                         if task_uuid and f"{task_uuid}:up" in PROGRESS: del PROGRESS[f"{task_uuid}:up"]
-                    
+
+                    upload_client = get_dynamic_upload_client(client, acc, user_id, task_uuid, index)
                     async with USER_SEMAPHORES[user_id]:
                         async with SERVER_UPLOAD_LIMIT:
                             for part in parts:
@@ -951,20 +963,20 @@ async def _execute_restricted_download_upload(client, acc, chatid, msgid, dest_c
                     except Exception: pass
                     return True 
                 else:
-                    try:
-                        if USER_DOWNLOAD_SEMAPHORES[user_id].locked():
-                            try:
-                                if status_message: await status_message.edit_text(f"⏳ **Queued...**\nWaiting for active download to finish...")
-                            except FloodWait: pass
-                        async with USER_DOWNLOAD_SEMAPHORES[user_id]:
-                            file_path = await asyncio.wait_for(
-                                fetcher.download_media(msg_fresh, file_name=str(file_path_to_save), progress=progress, progress_args=["down", task_uuid]),
-                                timeout=1200
-                            )
-                        
-                        await process_internal_metadata(file_path, cleanup_tags) # 🟢 NEW
-                    except asyncio.TimeoutError:
-                        return False
+                    if USER_DOWNLOAD_SEMAPHORES[user_id].locked():
+                        try:
+                            if status_message: await status_message.edit_text(f"⏳ **Queued...**\nWaiting for active download to finish...")
+                        except FloodWait: pass
+                    async with USER_DOWNLOAD_SEMAPHORES[user_id]:
+                        file_path = await asyncio.wait_for(
+                            fetcher.download_media(msg_fresh, file_name=str(file_path_to_save), progress=progress, progress_args=["down", task_uuid]),
+                            timeout=1200
+                        )
+
+                    if not file_path or not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
+                        raise RuntimeError("Pyrogram download_media returned empty/missing file")
+
+                    await process_internal_metadata(file_path, cleanup_tags) # 🟢 NEW
                 
                 try:
                     if ph_path == "REMOVE":
