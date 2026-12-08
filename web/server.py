@@ -1557,30 +1557,114 @@ async def _api_sos_handler(request):
         "workers_online": worker_bots_count
     })
 
-PWA_MANIFEST = {
-    "name": "Destiny TG Forwarder",
-    "short_name": "TG Portal",
-    "start_url": "/",
-    "display": "standalone",
-    "background_color": "#000000",
-    "theme_color": "#000000",
-    "orientation": "portrait-primary",
-    "icons": [
-        {
-            "src": "https://cdn-icons-png.flaticon.com/512/2111/2111646.png",
-            "sizes": "192x192",
-            "type": "image/png"
-        },
-        {
-            "src": "https://cdn-icons-png.flaticon.com/512/2111/2111646.png",
-            "sizes": "512x512",
-            "type": "image/png"
-        }
-    ]
+APP_LOGO_THEMES = {
+    "portal":  ("#0f172a", "#38bdf8", "#818cf8", "#ffffff"),  # Default Blue Portal
+    "crimson": ("#1a0508", "#ef4444", "#f97316", "#fff1f2"),  # Crimson Blade
+    "gold":    ("#140b03", "#fbbf24", "#f59e0b", "#fffbeb"),  # Royal Gold
+    "emerald": ("#041a12", "#10b981", "#2dd4bf", "#ecfdf5"),  # Emerald Matrix
+    "violet":  ("#120724", "#8b5cf6", "#d946ef", "#f5f3ff"),  # Domain Violet
+    "sakura":  ("#1f0816", "#f472b6", "#fb7185", "#fdf2f8"),  # Sakura Neon
+    "cyber":   ("#020617", "#06b6d4", "#ec4899", "#f8fafc"),  # Cyber Glitch
+    "amoled":  ("#000000", "#334155", "#94a3b8", "#ffffff"),  # Minimal AMOLED
 }
 
+async def _logo_svg_handler(request):
+    style = request.query.get("style", "portal").strip().lower()
+    bg, c1, c2, fg = APP_LOGO_THEMES.get(style, APP_LOGO_THEMES["portal"])
+    svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="{c1}"/>
+      <stop offset="100%" stop-color="{c2}"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="115" fill="{bg}"/>
+  <rect x="20" y="20" width="472" height="472" rx="98" fill="none" stroke="url(#g)" stroke-width="14" opacity="0.85"/>
+  <circle cx="256" cy="256" r="150" fill="url(#g)" opacity="0.18"/>
+  <path d="M138 252 L366 154 C378 149 389 159 384 172 L338 358 C334 373 317 379 305 370 L238 318 L200 354 C192 361 180 356 180 345 L184 288 L314 196 L176 268 L138 256 Z" fill="{fg}"/>
+</svg>'''
+    return web.Response(
+        text=svg,
+        content_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
 async def _manifest_handler(request):
-    return web.json_response(PWA_MANIFEST)
+    saved = {}
+    try:
+        saved = await db.get_app_branding()
+    except Exception:
+        saved = {}
+
+    app_name = (
+        request.query.get("name")
+        or saved.get("app_name")
+        or "Destiny TG Portal"
+    ).strip()[:40] or "Destiny TG Portal"
+
+    logo_style = (
+        request.query.get("style")
+        or saved.get("logo_style")
+        or "portal"
+    ).strip().lower()
+
+    custom_icon = (
+        request.query.get("icon")
+        or saved.get("logo_url")
+        or ""
+    ).strip()
+
+    if custom_icon.startswith(("http://", "https://")):
+        icon_src = custom_icon
+        icon_type = "image/png"
+    else:
+        if logo_style not in APP_LOGO_THEMES:
+            logo_style = "portal"
+        icon_src = f"/logo.svg?style={logo_style}"
+        icon_type = "image/svg+xml"
+
+    manifest = {
+        "name": app_name,
+        "short_name": app_name[:18],
+        "start_url": "/",
+        "display": "standalone",
+        "background_color": "#000000",
+        "theme_color": "#000000",
+        "orientation": "portrait-primary",
+        "icons": [
+            {"src": icon_src, "sizes": "192x192", "type": icon_type, "purpose": "any maskable"},
+            {"src": icon_src, "sizes": "512x512", "type": icon_type, "purpose": "any maskable"},
+        ],
+    }
+    return web.json_response(manifest)
+
+
+async def _api_get_branding(request):
+    branding = await db.get_app_branding()
+    return web.json_response({"status": "success", **branding})
+
+
+async def _api_save_branding(request):
+    data = await request.json() if request.can_read_body else {}
+    app_name = str(data.get("app_name") or "").strip()[:40]
+    logo_style = str(data.get("logo_style") or "portal").strip().lower()
+    logo_url = str(data.get("logo_url") or "").strip()
+
+    if logo_style not in APP_LOGO_THEMES:
+        logo_style = "portal"
+    if logo_url and not logo_url.startswith(("http://", "https://")):
+        return web.json_response(
+            {"status": "error", "message": "Custom logo URL must start with http:// or https://."},
+            status=400,
+        )
+
+    await db.set_app_branding(app_name=app_name, logo_style=logo_style, logo_url=logo_url)
+    return web.json_response({
+        "status": "success",
+        "app_name": app_name,
+        "logo_style": logo_style,
+        "logo_url": logo_url,
+    })
 
 async def _sw_handler(request):
     sw_code = "self.addEventListener('fetch', function(e) {});"
@@ -3300,6 +3384,7 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
     app_web.router.add_get("/", _dashboard_ui_handler)
     app_web.router.add_get("/health", _dashboard_ui_handler)
     app_web.router.add_get("/manifest.json", _manifest_handler)
+    app_web.router.add_get("/logo.svg", _logo_svg_handler)
     app_web.router.add_get("/sw.js", _sw_handler)
     
     # Stats & Logs
@@ -3319,6 +3404,8 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
     app_web.router.add_post("/api/auth/password", _api_password_handler)
     app_web.router.add_get("/api/settings/tokens", _api_get_worker_tokens)
     app_web.router.add_post("/api/settings/tokens", _api_save_worker_tokens)
+    app_web.router.add_get("/api/settings/branding", _api_get_branding)
+    app_web.router.add_post("/api/settings/branding", _api_save_branding)
     
     # Telegram Connect
     app_web.router.add_post("/api/tg_qr/start", _api_tg_qr_start)
@@ -3545,6 +3632,6 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
     site = web.TCPSite(runner, "0.0.0.0", PORT)
     
     await site.start()
-    logger.info(f"🌐 Full-Stack Destiny TG Forwarder started on port {PORT}...")
+    logger.info(f"🌐 Full-Stack Destiny TG Portal started on port {PORT}...")
 
 # ==============================================================================
