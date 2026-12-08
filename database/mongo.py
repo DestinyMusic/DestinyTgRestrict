@@ -10,6 +10,7 @@ class Database:
             "serverSelectionTimeoutMS": 30000,
             "connectTimeoutMS": 20000,
             "socketTimeoutMS": 30000,
+            "maxIdleTimeMS": 45000,
             "retryWrites": True,
             "retryReads": True,
             "readPreference": "primaryPreferred",
@@ -277,8 +278,16 @@ class Database:
         # 🟢 Return memory cache if less than 60 seconds old
         if self._access_cache and (now - self._access_cache_time) < 60:
             return self._access_cache
-            
-        doc = await self.db.config.find_one({"_id": "access_control"}) or {}
+
+        try:
+            doc = await self.db.config.find_one({"_id": "access_control"}) or {}
+        except Exception as e:
+            logger.warning(f"⚠️ MongoDB access_control refresh failed ({e}); using fallback cache.")
+            if self._access_cache:
+                self._access_cache_time = now - 45  # Retry in 15s instead of stalling every message
+                return self._access_cache
+            return (list(ADMINS), list(SUDOS), [], [])
+
         revoked = doc.get("revoked_users", [])
         approved = doc.get("approved_users", [])
         dyn_admins = doc.get("dynamic_admins", [])
