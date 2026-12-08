@@ -548,8 +548,8 @@ async def check_link_restriction(user_id, link, is_watcher=False):
             return log_result(is_prot)
 
         # Deleted sample message fallback for Watchers & Batch Ranges
-        if is_watcher or is_range:
-            is_prot = bool(getattr(chat_obj, "has_protected_content", False)) if chat_obj else False
+        if (is_watcher or is_range) and chat_obj is not None:
+            is_prot = bool(getattr(chat_obj, "has_protected_content", False))
             return log_result(is_prot)
 
         if err:
