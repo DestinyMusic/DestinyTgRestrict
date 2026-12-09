@@ -50,6 +50,42 @@ from pyrogram import Client, enums, raw
 from pyrogram.handlers import MessageHandler, RawUpdateHandler
 from pyrogram.errors import SessionPasswordNeeded, PasswordHashInvalid, PeerIdInvalid, FloodWait
 
+import importlib.metadata
+
+def get_tg_client_meta(device_name="Destiny TG Portal"):
+    """Returns consistent device_model and auto-detected Telegram library + version."""
+    detected = None
+    try:
+        dist_map = importlib.metadata.packages_distributions()
+        for mod in ("pyrogram", "telethon"):
+            dists = dist_map.get(mod)
+            if dists:
+                dist_name = dists[0]
+                detected = f"{dist_name} {importlib.metadata.version(dist_name)}"
+                break
+    except Exception:
+        pass
+
+    if not detected:
+        for pkg in ("wzgram", "kurigram", "pyrofork", "pyrotgfork", "hydrogram", "pyrogram", "telethon"):
+            try:
+                detected = f"{pkg} {importlib.metadata.version(pkg)}"
+                break
+            except importlib.metadata.PackageNotFoundError:
+                continue
+
+    if not detected:
+        import pyrogram
+        detected = f"pyrogram {getattr(pyrogram, '__version__', 'unknown')}"
+
+    return {
+        "device_model": device_name,
+        "app_version": detected,
+        "system_version": f"{platform.system()} {platform.release()}",
+    }
+
+builtins.get_tg_client_meta = get_tg_client_meta
+
 async def ensure_user_client(user_id):
     """Helper to wake up a user session dynamically."""
     uclient = USER_CLIENTS.get(user_id)
@@ -63,16 +99,15 @@ async def ensure_user_client(user_id):
     api_id = await db.get_api_id(user_id) or API_ID
     api_hash = await db.get_api_hash(user_id) or API_HASH
 
-    identity = await _build_tg_identity()
     uclient = Client(
-         f"User_{user_id}", 
-         session_string=session_str, 
-         api_id=api_id, 
-         api_hash=api_hash, 
-         in_memory=True,
-         workers=8, 
-         ipv6=False,
-         **identity,
+        f"User_{user_id}",
+        session_string=session_str,
+        api_id=api_id,
+        api_hash=api_hash,
+        in_memory=True,
+        workers=8,
+        ipv6=False,
+        **get_tg_client_meta(),
     )
     
     if "user_watcher_handler" in globals() and "is_watched_chat" in globals():
@@ -341,12 +376,7 @@ async def _web_auth_middleware(request, handler):
 
 HTML_DASHBOARD = (BASE_DIR / "web" / "templates" / "dashboard.html").read_text(encoding="utf-8")
 async def _dashboard_ui_handler(request):
-    return web.Response(
-        text=HTML_DASHBOARD,
-        content_type='text/html',
-        status=200,
-        headers={"Accept-CH": "Sec-CH-UA-Model, Sec-CH-UA-Platform, Sec-CH-UA-Platform-Version"},
-    )
+    return web.Response(text=HTML_DASHBOARD, content_type='text/html', status=200)
 
 async def _api_login_handler(request):
     try:
@@ -966,7 +996,7 @@ async def _api_add_watcher(request):
                 u_api = await db.get_api_id(user_id) or API_ID
                 u_hash = await db.get_api_hash(user_id) or API_HASH
                 # 🟢 FIX: Increased workers to 100
-                new_client = Client(f"User_{user_id}", session_string=user_session, api_id=u_api, api_hash=u_hash, workers=100, ipv6=False)
+                new_client = Client(f"User_{user_id}", session_string=user_session, api_id=u_api, api_hash=u_hash, in_memory=True, workers=100, ipv6=False, **get_tg_client_meta())
                 new_client.add_handler(MessageHandler(user_watcher_handler, is_watched_chat))
                 await new_client.start()
                 USER_CLIENTS[user_id] = new_client
@@ -1053,69 +1083,6 @@ WEB_AUTH_CACHE = {}
 # --- FIXED: TELEGRAM QR & OTP LOGIN ENGINE ---
 # ==============================================================================
 
-async def _build_tg_identity(request=None, client_device="", client_platform=""):
-    """Builds Telegram Devices screen metadata: 'Destiny TG Portal (<Device>)'."""
-    import pyrogram as _pyro_meta
-    wz_ver = getattr(_pyro_meta, "__version__", "3.1.7")
-
-    app_name = "Destiny TG Portal"
-    try:
-        branding = await db.get_app_branding()
-        if branding.get("app_name"):
-            app_name = branding["app_name"]
-    except Exception:
-        pass
-
-    device = str(client_device or "").strip().strip('"')
-    os_name = str(client_platform or "").strip().strip('"')
-
-    if request is not None:
-        if not device:
-            device = request.headers.get("Sec-CH-UA-Model", "").strip().strip('"')
-        if not os_name:
-            os_name = request.headers.get("Sec-CH-UA-Platform", "").strip().strip('"')
-
-        ua = request.headers.get("User-Agent", "")
-        if not device:
-            if "iPad" in ua:
-                device = "iPad"
-            elif "iPhone" in ua:
-                device = "iPhone"
-            elif "Android" in ua:
-                m = re.search(r"Android [^;]+;\s*([^;\)]+)", ua)
-                parsed_model = m.group(1).strip() if m else ""
-                device = parsed_model if (parsed_model and parsed_model != "K") else "Android"
-            elif "Windows" in ua:
-                device = "Windows PC"
-            elif "Macintosh" in ua:
-                device = "Mac"
-            elif "Linux" in ua:
-                device = "Linux"
-            else:
-                device = "Web"
-
-        if not os_name:
-            if "Android" in ua:
-                os_name = "Android"
-            elif "iPhone" in ua or "iPad" in ua:
-                os_name = "iOS"
-            elif "Windows" in ua:
-                os_name = "Windows"
-            elif "Macintosh" in ua:
-                os_name = "macOS"
-            else:
-                os_name = "Linux"
-
-    device = device or "Server"
-    os_name = os_name or "Linux"
-
-    return {
-        "device_model": f"{app_name} ({device})",
-        "app_version": f"1.0, wzgram {wz_ver}",
-        "system_version": os_name,
-    }
-
-
 async def _cleanup_user_qr_sessions(user_id):
     """Disconnects any previous QR login client for this user to avoid leaking sockets."""
     for old_key, old_data in list(TG_QR_LOGIN_SESSIONS.items()):
@@ -1158,18 +1125,6 @@ async def _api_tg_qr_start(request):
         user_id = request["authenticated_user_id"]
         await _cleanup_user_qr_sessions(user_id)
 
-        body = {}
-        if request.content_type == "application/json" and request.can_read_body:
-            try:
-                body = await request.json()
-            except Exception:
-                body = {}
-        identity = await _build_tg_identity(
-            request,
-            client_device=body.get("device_model", ""),
-            client_platform=body.get("device_platform", ""),
-        )
-
         qr_key = uuid.uuid4().hex
         temp_client = Client(
             f"qr_{qr_key[:8]}",
@@ -1178,7 +1133,7 @@ async def _api_tg_qr_start(request):
             in_memory=True,
             no_updates=True,
             ipv6=False,
-            **identity,
+            **get_tg_client_meta(),
         )
         await temp_client.connect()
 
@@ -1321,20 +1276,15 @@ async def _api_tg_send_code(request):
     data = await request.json()
     uid = int(data.get("user_id"))
     phone = data.get("phone")
-    identity = await _build_tg_identity(
-        request,
-        client_device=data.get("device_model", ""),
-        client_platform=data.get("device_platform", ""),
-    )
     
     client = Client(
-        f"web_auth_{uid}_{uuid.uuid4().hex[:8]}", 
-        in_memory=True, 
-        api_id=API_ID, 
+        f"web_auth_{uid}_{uuid.uuid4().hex[:8]}",
+        in_memory=True,
+        api_id=API_ID,
         api_hash=API_HASH,
-        no_updates=True, 
+        no_updates=True,
         ipv6=False,
-        **identity,
+        **get_tg_client_meta(),
     )
     await client.connect()
     try:
@@ -1794,15 +1744,14 @@ async def _api_topics_handler(request):
             api_id = await db.get_api_id(uid) or API_ID
             api_hash = await db.get_api_hash(uid) or API_HASH
             uclient = Client(
-                 f"User_{uid}", 
-                 session_string=session_str, 
-                 api_id=api_id, 
-                 api_hash=api_hash, 
-                 workers=100, 
-                 ipv6=False,
-                 device_model="DestinyTgRestrict",
-                 app_version="DestinyTgRestrict 1.0",
-                 system_version="Linux"
+                f"User_{uid}",
+                session_string=session_str,
+                api_id=api_id,
+                api_hash=api_hash,
+                in_memory=True,
+                workers=100,
+                ipv6=False,
+                **get_tg_client_meta(),
             )
             uclient.add_handler(MessageHandler(user_watcher_handler, is_watched_chat))
             await uclient.start()
@@ -1865,7 +1814,7 @@ async def _api_chat_details_handler(request):
         try:
             api_id = await db.get_api_id(uid) or API_ID
             api_hash = await db.get_api_hash(uid) or API_HASH
-            uclient = Client(f"User_{uid}", session_string=session_str, api_id=api_id, api_hash=api_hash, in_memory=True, workers=100, ipv6=False)
+            uclient = Client(f"User_{uid}", session_string=session_str, api_id=api_id, api_hash=api_hash, in_memory=True, workers=100, ipv6=False, **get_tg_client_meta())
             uclient.add_handler(MessageHandler(user_watcher_handler, is_watched_chat))
             await uclient.start()
             USER_CLIENTS[uid] = uclient
@@ -1968,7 +1917,7 @@ async def _api_mediainfo_web_handler(request):
                 try:
                     api_id = await db.get_api_id(uid) or API_ID
                     api_hash = await db.get_api_hash(uid) or API_HASH
-                    uclient = Client(f"User_{uid}", session_string=session_str, api_id=api_id, api_hash=api_hash, in_memory=True, workers=100, ipv6=False)
+                    uclient = Client(f"User_{uid}", session_string=session_str, api_id=api_id, api_hash=api_hash, in_memory=True, workers=100, ipv6=False, **get_tg_client_meta())
                     uclient.add_handler(MessageHandler(user_watcher_handler, is_watched_chat))
                     await uclient.start()
                     USER_CLIENTS[uid] = uclient
