@@ -2769,8 +2769,26 @@
             document.getElementById('qr-display-box').style.display = 'none';
             document.getElementById('qr-2fa-box').style.display = 'none';
             
+            async function getBrowserDeviceInfo() {
+                try {
+                    if (navigator.userAgentData?.getHighEntropyValues) {
+                        const info = await navigator.userAgentData.getHighEntropyValues(['model', 'platform']);
+                        return {
+                            device_model: (info.model || '').trim(),
+                            device_platform: (info.platform || navigator.userAgentData.platform || '').trim()
+                        };
+                    }
+                } catch (_) {}
+                return { device_model: '', device_platform: '' };
+            }
+
             try {
-                const res = await fetch('/api/tg_qr/start', { method: 'POST' });
+                const devInfo = await getBrowserDeviceInfo();
+                const res = await fetch('/api/tg_qr/start', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(devInfo)
+                });
                 const data = await res.json();
                 
                 const isConnectedNow = document.getElementById('tg-status')?.innerText.includes('Active');
@@ -3735,7 +3753,21 @@
 
         async function tgSendCode() {
             const phone = document.getElementById('tg-phone').value;
-            const res = await fetch('/api/tg/send_code', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({user_id: currentUser, phone: phone}) });
+            let devInfo = { device_model: '', device_platform: '' };
+            try {
+                if (navigator.userAgentData?.getHighEntropyValues) {
+                    const info = await navigator.userAgentData.getHighEntropyValues(['model', 'platform']);
+                    devInfo = {
+                        device_model: (info.model || '').trim(),
+                        device_platform: (info.platform || navigator.userAgentData.platform || '').trim()
+                    };
+                }
+            } catch (_) {}
+            const res = await fetch('/api/tg/send_code', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({user_id: currentUser, phone: phone, ...devInfo})
+            });
             const data = await res.json();
             if (data.status === 'success') {
                 document.getElementById('tg-login-step1').style.display = 'none';
