@@ -232,13 +232,6 @@ def get_transmission_kwargs(workers: int = 8, is_bot: bool = False) -> dict:
 
     return {"max_concurrent_transmissions": val}
 
-# 🟢 Set global default session identity for all Pyrogram/WZGram clients
-import pyrogram as _pyro_meta
-WZGRAM_VER = getattr(_pyro_meta, "__version__", "3.1.7")
-Client.DEVICE_MODEL = "Destiny TG Portal (Server)"
-Client.APP_VERSION = f"1.0, wzgram {WZGRAM_VER}"
-Client.SYSTEM_VERSION = f"{platform.system()} {platform.release()}"
-
 # 🟢 FIX: Scale Pyrogram workers down drastically if server lacks RAM
 bot_workers = min(32, (_cpu_cores * 4) if _total_ram_gb < 1.0 else (_cpu_cores * 8))
 
