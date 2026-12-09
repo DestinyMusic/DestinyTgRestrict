@@ -1049,170 +1049,195 @@ WEB_AUTH_CACHE = {}
 # --- FIXED: TELEGRAM QR & OTP LOGIN ENGINE ---
 # ==============================================================================
 
+async def _cleanup_user_qr_sessions(user_id):
+    """Disconnects any previous QR login client for this user to avoid leaking sockets."""
+    for old_key, old_data in list(TG_QR_LOGIN_SESSIONS.items()):
+        if old_data.get("user_id") == user_id:
+            TG_QR_LOGIN_SESSIONS.pop(old_key, None)
+            try:
+                await old_data["client"].disconnect()
+            except Exception:
+                pass
+
+
+async def _finalize_qr_login(qr_key, user_id, temp_client, auth_user=None):
+    """Exports and saves the authenticated QR session to MongoDB."""
+    if auth_user is not None:
+        if callable(getattr(temp_client.storage, "user_id", None)):
+            await temp_client.storage.user_id(auth_user.id)
+        if callable(getattr(temp_client.storage, "is_bot", None)):
+            await temp_client.storage.is_bot(False)
+
+    session_str = await temp_client.export_session_string()
+    await db.set_session(user_id, session_str)
+    await db.set_api_id(user_id, API_ID)
+    await db.set_api_hash(user_id, API_HASH)
+
+    TG_QR_LOGIN_SESSIONS.pop(qr_key, None)
+    try:
+        await temp_client.disconnect()
+    except Exception:
+        pass
+
+    try:
+        await ensure_user_client(user_id)
+    except Exception as e:
+        logger.warning(f"QR post-login wake-up warning for {user_id}: {e}")
+
+
 async def _api_tg_qr_start(request):
+    temp_client = None
     try:
         user_id = request["authenticated_user_id"]
+        await _cleanup_user_qr_sessions(user_id)
+
         qr_key = uuid.uuid4().hex
-        
         temp_client = Client(
             f"qr_{qr_key[:8]}",
             api_id=API_ID,
             api_hash=API_HASH,
             in_memory=True,
+            no_updates=True,
             ipv6=False,
             device_model="DestinyTgRestrict",
             app_version="DestinyTgRestrict 1.0",
             system_version="Linux"
         )
         await temp_client.connect()
-        
-        scanned_event = asyncio.Event()
 
-        async def _on_raw_update(client, update, users, chats):
-            if isinstance(update, raw.types.UpdateLoginToken):
-                scanned_event.set()
+        res = await temp_client.invoke(
+            raw.functions.auth.ExportLoginToken(
+                api_id=int(API_ID),
+                api_hash=str(API_HASH),
+                except_ids=[]
+            )
+        )
 
-        temp_client.add_handler(RawUpdateHandler(_on_raw_update))
-        await temp_client.dispatcher.start()
-        
-        res = await temp_client.invoke(raw.functions.auth.ExportLoginToken(api_id=API_ID, api_hash=API_HASH, except_ids=[]))
-        
         if isinstance(res, raw.types.auth.LoginToken):
             b64_tok = base64.urlsafe_b64encode(res.token).decode("utf-8").rstrip("=")
             tg_qr_url = f"tg://login?token={b64_tok}"
-            
+
             TG_QR_LOGIN_SESSIONS[qr_key] = {
-                "user_id": user_id, 
-                "client": temp_client, 
-                "expires": res.expires, 
-                "scanned_event": scanned_event
+                "user_id": user_id,
+                "client": temp_client,
+                "expires": res.expires,
+                "state": "pending",
+                "lock": asyncio.Lock(),
             }
-            
+
             return web.json_response({
-                "status": "success", 
-                "qr_key": qr_key, 
+                "status": "success",
+                "qr_key": qr_key,
                 "qr_url": tg_qr_url,
                 "expires_in": max(15, int(res.expires - time.time()))
             })
-        else:
-            await temp_client.disconnect()
-            return web.json_response({"status": "error", "message": "Failed to generate QR token"}, status=500)
+
+        await temp_client.disconnect()
+        return web.json_response({"status": "error", "message": "Failed to generate QR token"}, status=500)
     except Exception as e:
+        if temp_client:
+            try:
+                await temp_client.disconnect()
+            except Exception:
+                pass
         return web.json_response({"status": "error", "message": str(e)}, status=500)
+
 
 async def _api_tg_qr_check(request):
     qr_key = request.query.get("qr_key", "").strip()
     session_data = TG_QR_LOGIN_SESSIONS.get(qr_key)
-    if not session_data:
+    if not session_data or session_data["user_id"] != request["authenticated_user_id"]:
         return web.json_response({"status": "expired", "message": "Session expired"})
-        
-    temp_client = session_data["client"]
-    user_id = session_data["user_id"]
-    
-    if not session_data["scanned_event"].is_set():
-        return web.json_response({"status": "pending"})
-        
-    try:
-        res = await temp_client.invoke(raw.functions.auth.ExportLoginToken(api_id=API_ID, api_hash=API_HASH, except_ids=[]))
-        
-        # Case 1: Account is on current DC without 2FA
-        if isinstance(res, raw.types.auth.LoginTokenSuccess):
-            auth_user = res.authorization.user
-            if callable(getattr(temp_client.storage, "user_id", None)):
-                await temp_client.storage.user_id(auth_user.id)
-            if callable(getattr(temp_client.storage, "is_bot", None)):
-                await temp_client.storage.is_bot(False)
 
-            session_str = await temp_client.export_session_string()
-            await db.set_session(user_id, session_str)
-            await db.set_api_id(user_id, API_ID)
-            await db.set_api_hash(user_id, API_HASH)
-            await temp_client.disconnect()
-            TG_QR_LOGIN_SESSIONS.pop(qr_key, None)
-            return web.json_response({"status": "authorized", "message": "Telegram session connected successfully!"})
-            
-        # Case 2: Account is on a different DC -> Auto-Migrate!
-        elif isinstance(res, raw.types.auth.LoginTokenMigrateTo):
-            target_dc = res.dc_id
-            transfer_token = res.token
-            await temp_client.disconnect()
-            
-            migrated_client = Client(
-                f"qr_dc{target_dc}_{qr_key[:8]}", 
-                api_id=API_ID, 
-                api_hash=API_HASH, 
-                in_memory=True, 
-                ipv6=False,
-                device_model="DestinyTgRestrict",
-                app_version="DestinyTgRestrict 1.0",
-                system_version="Linux"
-            )
-            if callable(getattr(migrated_client.storage, "dc_id", None)):
-                await migrated_client.storage.dc_id(target_dc)
-            else:
-                migrated_client.storage.dc_id = target_dc
-                
-            await migrated_client.connect()
-            session_data["client"] = migrated_client
-            
-            try:
-                import_res = await migrated_client.invoke(raw.functions.auth.ImportLoginToken(token=transfer_token))
-                if isinstance(import_res, raw.types.auth.LoginTokenSuccess):
-                    auth_user = import_res.authorization.user
-                    if callable(getattr(migrated_client.storage, "user_id", None)):
-                        await migrated_client.storage.user_id(auth_user.id)
-                    if callable(getattr(migrated_client.storage, "is_bot", None)):
-                        await migrated_client.storage.is_bot(False)
-
-                    session_str = await migrated_client.export_session_string()
-                    await db.set_session(user_id, session_str)
-                    await db.set_api_id(user_id, API_ID)
-                    await db.set_api_hash(user_id, API_HASH)
-                    await migrated_client.disconnect()
-                    TG_QR_LOGIN_SESSIONS.pop(qr_key, None)
-                    return web.json_response({"status": "authorized", "message": "Telegram session connected successfully!"})
-            except Exception as import_err:
-                err_text = str(import_err).lower()
-                if "session_password_needed" in err_text or isinstance(import_err, SessionPasswordNeeded):
-                    return web.json_response({"status": "2fa_required", "message": "Two-Step Verification password required."})
-                return web.json_response({"status": "error", "message": str(import_err)})
-
-        return web.json_response({"status": "pending"})
-    except Exception as e:
-        err_text = str(e).lower()
-        if "session_password_needed" in err_text or isinstance(e, SessionPasswordNeeded):
+    async with session_data["lock"]:
+        if session_data.get("state") == "2fa_required":
             return web.json_response({"status": "2fa_required", "message": "Two-Step Verification password required."})
-        return web.json_response({"status": "pending"})
+
+        temp_client = session_data["client"]
+        user_id = session_data["user_id"]
+
+        try:
+            res = await temp_client.invoke(
+                raw.functions.auth.ExportLoginToken(
+                    api_id=int(API_ID),
+                    api_hash=str(API_HASH),
+                    except_ids=[]
+                )
+            )
+
+            # Still waiting for user to scan the QR
+            if isinstance(res, raw.types.auth.LoginToken):
+                return web.json_response({"status": "pending"})
+
+            # Case 1: Account is on current DC without 2FA
+            if isinstance(res, raw.types.auth.LoginTokenSuccess):
+                await _finalize_qr_login(qr_key, user_id, temp_client, res.authorization.user)
+                return web.json_response({"status": "authorized", "message": "Telegram session connected successfully!"})
+
+            # Case 2: Account is on another DC (e.g. DC 5) -> Migrate in-place!
+            if isinstance(res, raw.types.auth.LoginTokenMigrateTo):
+                from pyrogram.session import Auth, Session
+
+                target_dc = res.dc_id
+                transfer_token = res.token
+                test_mode = await temp_client.storage.test_mode()
+
+                await temp_client.session.stop()
+                await temp_client.storage.dc_id(target_dc)
+                new_auth_key = await Auth(temp_client, target_dc, test_mode).create()
+                await temp_client.storage.auth_key(new_auth_key)
+                temp_client.session = Session(temp_client, target_dc, new_auth_key, test_mode)
+                await temp_client.session.start()
+
+                try:
+                    import_res = await temp_client.invoke(
+                        raw.functions.auth.ImportLoginToken(token=transfer_token)
+                    )
+                    if isinstance(import_res, raw.types.auth.LoginTokenSuccess):
+                        await _finalize_qr_login(qr_key, user_id, temp_client, import_res.authorization.user)
+                        return web.json_response({"status": "authorized", "message": "Telegram session connected successfully!"})
+                    return web.json_response({"status": "pending"})
+                except Exception as import_err:
+                    err_text = str(import_err).lower()
+                    if "session_password_needed" in err_text or isinstance(import_err, SessionPasswordNeeded):
+                        session_data["state"] = "2fa_required"
+                        return web.json_response({"status": "2fa_required", "message": "Two-Step Verification password required."})
+                    logger.warning(f"QR ImportLoginToken error for {user_id} (DC {target_dc}): {import_err}")
+                    return web.json_response({"status": "error", "message": str(import_err)})
+
+            return web.json_response({"status": "pending"})
+        except Exception as e:
+            err_text = str(e).lower()
+            if "session_password_needed" in err_text or isinstance(e, SessionPasswordNeeded):
+                session_data["state"] = "2fa_required"
+                return web.json_response({"status": "2fa_required", "message": "Two-Step Verification password required."})
+            if "auth_token_expired" in err_text:
+                await _cleanup_user_qr_sessions(user_id)
+                return web.json_response({"status": "expired", "message": "QR code expired."})
+            logger.warning(f"QR check error for {user_id}: {e}")
+            return web.json_response({"status": "error", "message": str(e)})
+
 
 async def _api_tg_qr_verify_2fa(request):
     data = await request.json()
     qr_key = data.get("qr_key", "").strip()
     pwd = data.get("password", "")
-    
+
     session_data = TG_QR_LOGIN_SESSIONS.get(qr_key)
-    if not session_data:
+    if not session_data or session_data["user_id"] != request["authenticated_user_id"]:
         return web.json_response({"status": "error", "message": "QR login session expired. Please generate a new QR code."})
-        
+
     temp_client = session_data["client"]
     user_id = session_data["user_id"]
-    
+
     try:
-        await temp_client.check_password(pwd)
-        
-        session_str = await temp_client.export_session_string()
-        await temp_client.disconnect()
-        TG_QR_LOGIN_SESSIONS.pop(qr_key, None)
-        
-        await db.set_session(user_id, session_str)
-        await db.set_api_id(user_id, API_ID)
-        await db.set_api_hash(user_id, API_HASH)
-        
-        await ensure_user_client(user_id) 
-        
+        me = await temp_client.check_password(pwd)
+        await _finalize_qr_login(qr_key, user_id, temp_client, me)
         return web.json_response({"status": "success", "message": "Logged in successfully!"})
     except (PasswordHashInvalid, SessionPasswordNeeded):
         return web.json_response({"status": "error", "message": "Incorrect 2FA password! Please try again."})
     except Exception as e:
+        logger.warning(f"QR 2FA verify error for {user_id}: {e}")
         return web.json_response({"status": "error", "message": str(e)})
 
 async def _api_tg_send_code(request):
@@ -1760,7 +1785,7 @@ async def _api_chat_details_handler(request):
         try:
             api_id = await db.get_api_id(uid) or API_ID
             api_hash = await db.get_api_hash(uid) or API_HASH
-            uclient = Client(f"User_{uid}", session_string=session_str, api_id=api_id, api_hash=api_hash, workers=100, ipv6=False)
+            uclient = Client(f"User_{uid}", session_string=session_str, api_id=api_id, api_hash=api_hash, in_memory=True, workers=100, ipv6=False)
             uclient.add_handler(MessageHandler(user_watcher_handler, is_watched_chat))
             await uclient.start()
             USER_CLIENTS[uid] = uclient
@@ -1863,7 +1888,7 @@ async def _api_mediainfo_web_handler(request):
                 try:
                     api_id = await db.get_api_id(uid) or API_ID
                     api_hash = await db.get_api_hash(uid) or API_HASH
-                    uclient = Client(f"User_{uid}", session_string=session_str, api_id=api_id, api_hash=api_hash, workers=100, ipv6=False)
+                    uclient = Client(f"User_{uid}", session_string=session_str, api_id=api_id, api_hash=api_hash, in_memory=True, workers=100, ipv6=False)
                     uclient.add_handler(MessageHandler(user_watcher_handler, is_watched_chat))
                     await uclient.start()
                     USER_CLIENTS[uid] = uclient
