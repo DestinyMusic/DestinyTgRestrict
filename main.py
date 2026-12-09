@@ -532,6 +532,8 @@ async def main():
             raise
     logger.info("🤖 Bot Started")
 
+    asyncio.create_task(start_koyeb_health_check())
+
     db_ready = await db.ensure_connected()
     if not db_ready:
         logger.error("❌ MongoDB unreachable at startup. Continuing without DB bootstrap.")
@@ -669,11 +671,13 @@ async def main():
         try:
             logger.info(f"👤 Starting User Session for: {user_id}")
             
-            # 🟢 FIX: Uses our unified smart helper to boot up the session flawlessly
-            user_client = await ensure_user_client(user_id)
+            # Timeout prevents one stalled MTProto handshake from blocking startup
+            user_client = await asyncio.wait_for(ensure_user_client(user_id), timeout=20.0)
             if user_client:
                 logger.info(f"✅ Active: {user_id}")
                 
+        except asyncio.TimeoutError:
+            logger.warning(f"⏳ User session {user_id} timed out on boot (will retry on demand).")
         except (AuthKeyUnregistered, UserDeactivated):
             logger.warning(f"❌ Session {user_id} was revoked. Auto-deleting...")
             await auto_wipe_dead_session(user_client, user_id)
@@ -694,9 +698,6 @@ async def main():
         except Exception as e:
             logger.error(f"Failed to initialize worker bots from DB: {e}")
 
-    # Start the web health check
-    asyncio.create_task(start_koyeb_health_check())
-    
     # ==========================================
     # --- 🟢 WATCHER CATCH-UP ENGINE ---
     # ==========================================
