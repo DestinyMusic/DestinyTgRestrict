@@ -112,6 +112,10 @@ async def ensure_user_client(user_id):
     
     if "user_watcher_handler" in globals() and "is_watched_chat" in globals():
         uclient.add_handler(MessageHandler(user_watcher_handler, is_watched_chat))
+    if "_music_realtime_handler" in globals() and "_is_music_source_filter" in globals():
+        uclient.add_handler(MessageHandler(_music_realtime_handler, _is_music_source_filter), group=2)
+        if "MUSIC_STATE" in globals():
+            MUSIC_STATE["handlers_bound"].add(id(uclient))
         
     await uclient.start()
     USER_CLIENTS[user_id] = uclient
@@ -3589,6 +3593,11 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
 
     async def _schedule_web_restart():
         await asyncio.sleep(1.2)
+        try:
+            if "stop_music_scan" in globals() and MUSIC_STATE.get("scanning"):
+                await stop_music_scan()
+        except Exception:
+            pass
         try:
             if WEB_RUNNER:
                 await WEB_RUNNER.cleanup()
