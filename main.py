@@ -461,6 +461,7 @@ _load_split_file("media/transcode.py")
 _load_split_file("streaming/tg_stream.py")
 _load_split_file("streaming/zip_engine.py")
 _load_split_file("streaming/music_addon.py")
+_load_split_file("streaming/video_addon.py")
 _load_split_file("web/server.py")
 _load_split_file("media/dsp_analyzer.py")
 _load_split_file("core/live_engine.py")
@@ -702,6 +703,11 @@ async def main():
     if db_ready and "init_music_addon_service" in globals():
         asyncio.create_task(db.ensure_music_indexes())
         asyncio.create_task(init_music_addon_service())
+
+    # Boot Video / Stremio Cinema Addon
+    if db_ready and "init_video_addon_service" in globals():
+        asyncio.create_task(db.ensure_video_indexes())
+        asyncio.create_task(init_video_addon_service())
     
     # ==========================================
     # --- 🟢 WATCHER CATCH-UP ENGINE ---
@@ -820,6 +826,10 @@ async def main():
     try:
         if "stop_music_scan" in globals() and MUSIC_STATE.get("scanning"):
             await stop_music_scan()
+        if "stop_video_scan" in globals() and VIDEO_STATE.get("scanning"):
+            await stop_video_scan()
+        if "_VIDEO_HTTP_SESSION" in globals() and _VIDEO_HTTP_SESSION and not _VIDEO_HTTP_SESSION.closed:
+            await _VIDEO_HTTP_SESSION.close()
     except Exception:
         pass
     try:
