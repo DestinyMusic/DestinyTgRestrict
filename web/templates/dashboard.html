@@ -8409,7 +8409,7 @@
             list.innerHTML = sources.map(s => {
                 let badgeColor = '#94a3b8', statusTxt = s.status || 'idle';
                 if (s.key === activeKey || s.status === 'scanning') { badgeColor = '#f59e0b'; statusTxt = `⏳ Scanning (msg #${s.resume_offset_id || 'start'})`; }
-                else if (s.completed) { badgeColor = '#10b981'; statusTxt = '✅ Completed'; }
+                else if (s.completed) { badgeColor = '#10b981'; statusTxt = `✅ Completed (up to #${s.resume_offset_id || s.highest_msg_id || 0})`; }
                 else if (s.status === 'paused') { badgeColor = '#38bdf8'; statusTxt = `⏸ Paused @ #${s.resume_offset_id}`; }
                 else if (s.status === 'error') { badgeColor = '#ef4444'; statusTxt = `❌ Error: ${s.last_error || 'Check access'}`; }
 
@@ -8492,7 +8492,9 @@
 
                 const badge = document.getElementById('music-status-badge');
                 if (d.scanning) {
-                    badge.innerHTML = `<span style="color:#f59e0b;">⏳ Scanning: ${d.active_source_title || '...'}</span>`;
+                    badge.innerHTML = (d.flood_wait_sec > 0)
+                        ? `<span style="color:#fb7185;">🚦 FloodWait Cooldown (${d.flood_wait_sec}s)</span>`
+                        : `<span style="color:#f59e0b;">⏳ Scanning: ${d.active_source_title || '...'}</span>`;
                     if (!musicPollTimer && document.getElementById('view-music').classList.contains('active')) {
                         musicPollTimer = setInterval(() => {
                             if (document.getElementById('view-music').classList.contains('active')) loadMusicAddonConfig();
