@@ -2092,7 +2092,7 @@ async def _scan_single_source(client, src, mode="resume"):
 
 async def run_music_scan_queue(mode="resume", target_source_key=None):
     if MUSIC_STATE["scanning"]:
-        return {"status": "already_scanning"}
+        return {"status": "already_scanning", "message": "A scan is already running. Click Stop / Pause first."}
 
     uclient = await _music_get_history_client()
     if not uclient:
@@ -2116,6 +2116,7 @@ async def run_music_scan_queue(mode="resume", target_source_key=None):
     MUSIC_STATE["stop_requested"] = False
 
     async def _runner():
+        my_task = asyncio.current_task()
         try:
             for src in queue:
                 if MUSIC_STATE["stop_requested"]:
@@ -2127,10 +2128,12 @@ async def run_music_scan_queue(mode="resume", target_source_key=None):
         except asyncio.CancelledError:
             pass
         finally:
-            MUSIC_STATE["scanning"] = False
-            MUSIC_STATE["active_source_key"] = ""
-            MUSIC_STATE["active_source_title"] = ""
-            MUSIC_STATE["scan_task"] = None
+            if MUSIC_STATE.get("scan_task") is my_task:
+                MUSIC_STATE["scanning"] = False
+                MUSIC_STATE["active_source_key"] = ""
+                MUSIC_STATE["active_source_title"] = ""
+                MUSIC_STATE["current_item"] = ""
+                MUSIC_STATE["scan_task"] = None
 
     MUSIC_STATE["scan_task"] = asyncio.create_task(_runner())
     return {"status": "success", "message": f"Scan started ({mode}) for {len(queue)} source(s)."}
@@ -2142,14 +2145,27 @@ async def stop_music_scan():
     if task and not task.done():
         task.cancel()
         try:
-            await asyncio.wait_for(task, timeout=3.0)
-        except Exception:
+            await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
+        except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
             pass
+
+    cfg = MUSIC_STATE.get("config") or {}
+    changed = False
+    for src in cfg.get("sources", []):
+        if src.get("status") == "scanning":
+            src["status"] = "paused"
+            src["completed"] = False
+            changed = True
+    if changed:
+        await _music_save_config_safe(cfg)
+
     MUSIC_STATE["scanning"] = False
     MUSIC_STATE["active_source_key"] = ""
     MUSIC_STATE["active_source_title"] = ""
-    return {"status": "success", "message": "Scan stopped and checkpoint saved to MongoDB."}
-
+    MUSIC_STATE["current_item"] = ""
+    MUSIC_STATE["flood_wait_until"] = 0.0
+    MUSIC_STATE["scan_task"] = None
+    return {"status": "success", "message": "Scan paused and checkpoint saved to MongoDB."}
 
 async def _music_is_monitored_chat(_, __, message):
     cfg = MUSIC_STATE.get("config") or {}
@@ -3356,13 +3372,32 @@ async def _api_music_add_source(request):
     return web.json_response({"status": "success", "message": msg, "sources": cfg["sources"]})
 
 
+async def _music_read_json(request):
+    """Reads JSON safely even after _web_auth_middleware has already consumed the request stream."""
+    cached = request.get("json_payload")
+    if isinstance(cached, dict) and cached:
+        return cached
+    try:
+        raw_body = await request.read()
+        if raw_body:
+            parsed = json.loads(raw_body.decode("utf-8"))
+            if isinstance(parsed, dict):
+                return parsed
+    except Exception:
+        pass
+    return {}
+
+
 async def _api_music_remove_source(request):
     uid = request["authenticated_user_id"]
     if not await db.is_user_admin(uid):
         return web.json_response({"status": "error", "message": "Admin access required."}, status=403)
-    data = await request.json()
+    data = await _music_read_json(request)
     key = str(data.get("key", "")).strip()
     delete_tracks = bool(data.get("delete_tracks", True))
+
+    if MUSIC_STATE.get("scanning") and (not key or MUSIC_STATE.get("active_source_key") == key):
+        await stop_music_scan()
 
     cfg = MUSIC_STATE.get("config") or await db.get_music_addon_config()
     MUSIC_STATE["config"] = cfg
@@ -3371,6 +3406,11 @@ async def _api_music_remove_source(request):
     _music_refresh_source_chat_set()
 
     if delete_tracks and key:
+        removed_ids = [str(t["id"]) for t in MUSIC_TRACK_INDEX if t.get("source_key") == key]
+        for tid in removed_ids:
+            MUSIC_FAST_START_CACHE.delete(tid)
+            MUSIC_TAG_SLICE_CACHE.delete(tid)
+            MUSIC_ARTWORK_CACHE.delete(tid)
         MUSIC_TRACK_INDEX[:] = [t for t in MUSIC_TRACK_INDEX if t.get("source_key") != key]
         _music_sync_memory_structures()
         await db.delete_music_tracks_by_source(key)
@@ -3382,15 +3422,21 @@ async def _api_music_scan_control(request):
     uid = request["authenticated_user_id"]
     if not await db.is_user_admin(uid):
         return web.json_response({"status": "error", "message": "Admin access required."}, status=403)
-    data = await request.json() if request.can_read_body else {}
-    action = str(data.get("action", "resume")).lower()
-    source_key = data.get("source_key") or None
+    data = await _music_read_json(request)
+    action = str(data.get("action") or request.query.get("action") or "resume").strip().lower()
+    source_key = data.get("source_key") or request.query.get("source_key") or None
     MUSIC_STATE["owner_user_id"] = int(uid)
 
     if action == "stop":
         res = await stop_music_scan()
         return web.json_response(res)
     if action in ("resume", "catchup", "full"):
+        # Full Rescan or switching to a different single source stops the active scan cleanly first
+        if MUSIC_STATE.get("scanning") and (
+            action == "full"
+            or (source_key and MUSIC_STATE.get("active_source_key") != source_key)
+        ):
+            await stop_music_scan()
         res = await run_music_scan_queue(mode=action, target_source_key=source_key)
         status_code = 200 if res.get("status") != "error" else 400
         return web.json_response(res, status=status_code)
@@ -3401,8 +3447,13 @@ async def _api_music_deduplicate(request):
     uid = request["authenticated_user_id"]
     if not await db.is_user_admin(uid):
         return web.json_response({"status": "error", "message": "Admin access required."}, status=403)
-    data = await request.json() if request.can_read_body else {}
+    data = await _music_read_json(request)
     confirm = bool(data.get("confirm", False))
+    if confirm and MUSIC_STATE.get("scanning"):
+        return web.json_response(
+            {"status": "error", "message": "Pause the active scan before deleting duplicates."},
+            status=400,
+        )
     res = await deduplicate_music_library(delete_from_telegram=confirm)
     return web.json_response({"status": "success", "dry_run": not confirm, **res})
 
@@ -3411,7 +3462,7 @@ async def _api_music_backup_download(request):
     uid = request["authenticated_user_id"]
     if not await db.is_user_admin(uid):
         return web.Response(status=403, text="Admin access required")
-    cfg = await db.get_music_addon_config()
+    cfg = MUSIC_STATE.get("config") or await db.get_music_addon_config()
     raw_tracks = MUSIC_TRACK_INDEX if MUSIC_TRACK_INDEX else await db.get_all_music_tracks()
     tracks = [_music_strip_internal_fields(t) for t in raw_tracks]
     payload = {
@@ -3433,6 +3484,8 @@ async def _api_music_backup_restore(request):
     uid = request["authenticated_user_id"]
     if not await db.is_user_admin(uid):
         return web.json_response({"status": "error", "message": "Admin access required."}, status=403)
+    if MUSIC_STATE.get("scanning"):
+        await stop_music_scan()
     data = await request.post()
     file_field = data.get("file")
     if not file_field:
