@@ -1142,7 +1142,7 @@ def _music_quality_score(track):
     if fmt in ("dsf", "dff"):
         return 8_000_000 + int(track.get("sizeBytes") or 0)
     if fmt in MUSIC_LOSSLESS_FORMATS:
-        return 1_000_000 + (int(track.get("bitDepth") or 16) * int(track.get("sampleRate") or 44100))))
+        return 1_000_000 + (int(track.get("bitDepth") or 16) * int(track.get("sampleRate") or 44100))
     raw_kbps = int(track.get("bitrate") or 0)
     if not raw_kbps:
         if track.get("sizeBytes") and track.get("duration"):
