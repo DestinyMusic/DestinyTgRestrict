@@ -397,5 +397,42 @@ class Database:
             },
             upsert=True,
         )
+
+    # --- MUSIC ADDON & CHECKPOINT PERSISTENCE ---
+    async def get_music_addon_config(self):
+        doc = await self.db.config.find_one({"_id": "music_addon_config"}) or {}
+        doc.pop("_id", None)
+        return doc
+
+    async def set_music_addon_config(self, cfg: dict):
+        clean = {k: v for k, v in cfg.items() if k != "_id"}
+        await self.db.config.update_one({"_id": "music_addon_config"}, {"$set": clean}, upsert=True)
+
+    async def get_all_music_tracks(self):
+        tracks = []
+        async for doc in self.db.music_tracks.find({}):
+            doc.pop("_id", None)
+            tracks.append(doc)
+        return tracks
+
+    async def upsert_music_track(self, track: dict):
+        clean = {k: v for k, v in track.items() if k != "_id"}
+        await self.db.music_tracks.update_one({"id": str(clean["id"])}, {"$set": clean}, upsert=True)
+
+    async def bulk_upsert_music_tracks(self, tracks: list):
+        from pymongo import UpdateOne
+        ops = [
+            UpdateOne({"id": str(t["id"])}, {"$set": {k: v for k, v in t.items() if k != "_id"}}, upsert=True)
+            for t in tracks
+        ]
+        if ops:
+            await self.db.music_tracks.bulk_write(ops, ordered=False)
+
+    async def delete_music_tracks(self, ids: list):
+        if ids:
+            await self.db.music_tracks.delete_many({"id": {"$in": [str(x) for x in ids]}})
+
+    async def clear_music_tracks(self):
+        await self.db.music_tracks.delete_many({})
         
 db = Database(DB_URI, DB_NAME)
