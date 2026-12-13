@@ -460,6 +460,7 @@ _load_split_file("media/probe.py")
 _load_split_file("media/transcode.py")
 _load_split_file("streaming/tg_stream.py")
 _load_split_file("streaming/zip_engine.py")
+_load_split_file("streaming/music_addon.py")
 _load_split_file("web/server.py")
 _load_split_file("media/dsp_analyzer.py")
 _load_split_file("core/live_engine.py")
@@ -531,8 +532,6 @@ async def main():
         else:
             raise
     logger.info("🤖 Bot Started")
-
-    asyncio.create_task(start_koyeb_health_check())
 
     db_ready = await db.ensure_connected()
     if not db_ready:
@@ -671,13 +670,11 @@ async def main():
         try:
             logger.info(f"👤 Starting User Session for: {user_id}")
             
-            # Timeout prevents one stalled MTProto handshake from blocking startup
-            user_client = await asyncio.wait_for(ensure_user_client(user_id), timeout=20.0)
+            # 🟢 FIX: Uses our unified smart helper to boot up the session flawlessly
+            user_client = await ensure_user_client(user_id)
             if user_client:
                 logger.info(f"✅ Active: {user_id}")
                 
-        except asyncio.TimeoutError:
-            logger.warning(f"⏳ User session {user_id} timed out on boot (will retry on demand).")
         except (AuthKeyUnregistered, UserDeactivated):
             logger.warning(f"❌ Session {user_id} was revoked. Auto-deleting...")
             await auto_wipe_dead_session(user_client, user_id)
@@ -698,6 +695,13 @@ async def main():
         except Exception as e:
             logger.error(f"Failed to initialize worker bots from DB: {e}")
 
+    # Start the web health check
+    asyncio.create_task(start_koyeb_health_check())
+
+    # Boot Music Addon (loads cached tracks from MongoDB & binds live listener)
+    if db_ready and "init_music_addon_service" in globals():
+        asyncio.create_task(init_music_addon_service())
+    
     # ==========================================
     # --- 🟢 WATCHER CATCH-UP ENGINE ---
     # ==========================================
