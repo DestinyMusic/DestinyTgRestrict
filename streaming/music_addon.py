@@ -179,6 +179,7 @@ MUSIC_INDEXED_ZIP_MSGS = set()    # set[(chat_id, msg_id)] for O(1) skip on resc
 MUSIC_WEBDAV_MAP = {}             # dict[str, str] -> track_id
 MUSIC_FAST_START_CACHE = _MusicLRU(2 if _MUSIC_LOW_RAM else 6)
 MUSIC_TAG_SLICE_CACHE = _MusicLRU(40 if _MUSIC_LOW_RAM else 150)
+MUSIC_TAIL_SLICE_CACHE = _MusicLRU(20 if _MUSIC_LOW_RAM else 80)
 MUSIC_ARTWORK_CACHE = _MusicLRU(30 if _MUSIC_LOW_RAM else 100)
 MUSIC_PREWARM_TASKS = {}
 MUSIC_RECENT_REQUESTS = []
@@ -3000,7 +3001,6 @@ async def _music_artwork_handler(request):
     except Exception:
         return web.Response(status=404, text="Artwork unavailable", headers=_music_cors_headers())
 
-
 async def _music_stream_audio(track_id, request):
     tid = str(track_id)
     track = MUSIC_TRACK_BY_ID.get(tid)
@@ -3008,18 +3008,20 @@ async def _music_stream_audio(track_id, request):
         return web.Response(status=404, text="Track not found", headers=_music_cors_headers())
 
     chat_id, msg_id = int(track["chat_id"]), int(track["msg_id"])
-    bg = MUSIC_PREWARM_TASKS.pop(tid, None)
-    if bg and not bg.done():
-        bg.cancel()
-
     owner_id = int(MUSIC_STATE.get("owner_user_id") or 0)
-    pool, _ = await _get_working_tg_pool(owner_id, chat_id, msg_id)
-    primary = pool[0] if pool else (await _music_get_history_client() or app)
+    pool, primary = None, None
+
+    async def _ensure_pool():
+        nonlocal pool, primary
+        if primary is None:
+            pool, _ = await _get_working_tg_pool(owner_id, chat_id, msg_id)
+            primary = pool[0] if pool else (await _music_get_history_client() or app)
 
     zip_offset = int(track.get("zip_data_offset") or 0)
     total_size = int(track.get("sizeBytes") or 0)
     if total_size <= 0 and not track.get("is_zip_entry"):
         try:
+            await _ensure_pool()
             msg = await get_client_msg(primary, chat_id, msg_id)
             media = msg.audio or msg.document
             total_size = int(getattr(media, "file_size", 0) or 0)
@@ -3075,11 +3077,29 @@ async def _music_stream_audio(track_id, request):
     if tag_buf and start + bytes_needed <= len(tag_buf):
         return web.Response(status=206 if is_range else 200, body=tag_buf[start:start + bytes_needed], headers=resp_headers)
 
+    tail_cached = MUSIC_TAIL_SLICE_CACHE.get(tid)
+    if tail_cached:
+        t_start, t_bytes = tail_cached
+        if start >= t_start and (start + bytes_needed) <= (t_start + len(t_bytes)):
+            rel = start - t_start
+            return web.Response(status=206 if is_range else 200, body=t_bytes[rel:rel + bytes_needed], headers=resp_headers)
+
+    preamble = MUSIC_FAST_START_CACHE.get(tid)
+    if preamble and start < len(preamble) and (start + bytes_needed) <= len(preamble):
+        return web.Response(status=206 if is_range else 200, body=preamble[start:start + bytes_needed], headers=resp_headers)
+
+    # Only cancel background prewarm when the real playback stream takes over the front of the file
+    if start < MUSIC_FAST_START_BYTES and bytes_needed > MUSIC_TAG_SLICE_BYTES:
+        bg = MUSIC_PREWARM_TASKS.pop(tid, None)
+        if bg and not bg.done():
+            bg.cancel()
+
+    await _ensure_pool()
+
     response = web.StreamResponse(status=206 if is_range else 200, headers=resp_headers)
     await response.prepare(request)
 
     bytes_sent = 0
-    preamble = MUSIC_FAST_START_CACHE.get(tid)
     if preamble and start < len(preamble):
         slice_end = min(len(preamble), start + bytes_needed)
         part_data = preamble[start:slice_end]
@@ -3087,12 +3107,6 @@ async def _music_stream_audio(track_id, request):
             await response.write(part_data)
             bytes_sent += len(part_data)
         except Exception:
-            return response
-        if bytes_sent >= bytes_needed:
-            try:
-                await response.write_eof()
-            except Exception:
-                pass
             return response
 
     rem_start = start + bytes_sent
@@ -3108,6 +3122,8 @@ async def _music_stream_audio(track_id, request):
 
     cache_acc = bytearray(preamble) if (start == 0 and preamble) else bytearray()
     should_cache = (start == 0 and len(cache_acc) < MUSIC_FAST_START_BYTES)
+    is_tail_probe = (bytes_sent == 0 and start >= max(0, total_size - MUSIC_TAG_SLICE_BYTES) and bytes_needed <= MUSIC_TAG_SLICE_BYTES)
+    tail_acc = bytearray() if is_tail_probe else None
     sid = _track_stream(request, track.get("title") or f"Track {tid}", owner_id) if "_track_stream" in globals() else None
     try:
         async for chunk in gen:
@@ -3121,7 +3137,11 @@ async def _music_stream_audio(track_id, request):
                     should_cache = False
             elif start == 0 and not MUSIC_TAG_SLICE_CACHE.has(tid):
                 MUSIC_TAG_SLICE_CACHE.set(tid, chunk[:MUSIC_TAG_SLICE_BYTES])
+            if tail_acc is not None:
+                tail_acc.extend(chunk)
             await response.write(chunk)
+        if tail_acc is not None and len(tail_acc) == bytes_needed:
+            MUSIC_TAIL_SLICE_CACHE.set(tid, (start, bytes(tail_acc)))
         await response.write_eof()
     except (ConnectionResetError, asyncio.CancelledError, BrokenPipeError, ConnectionAbortedError):
         pass
