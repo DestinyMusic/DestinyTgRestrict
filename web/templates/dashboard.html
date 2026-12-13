@@ -912,6 +912,7 @@
 
             <div class="sidebar-group-label">Media Studio</div>
             <div class="menu-item" onclick="switchView('theater', 'Media Theater')">🍿 Media Theater</div>
+            <div class="menu-item" onclick="switchView('music', 'Music Server')">🎵 Music Server</div>
             <div class="menu-item" onclick="switchView('editor', 'Media Editor')">🛠️ Media Editor</div>
             <div class="menu-item" onclick="switchView('mediainfo', 'Media Inspector')">🔍 Media Inspector</div>
             <div class="menu-item" onclick="switchView('spectrogram', 'Audio Spectrogram')">📉 Audio Spectrogram</div>
@@ -1956,6 +1957,146 @@
                     </div>
                 </div>
             </div>
+
+            <div id="view-music" class="view-section">
+                <div class="section-title">
+                    <span>🎵 Multi-Source Music Server</span>
+                    <button class="primary-btn" style="width: auto; padding: 8px 14px; font-size: 11px;" onclick="loadMusicAddonConfig()">🔄 Refresh</button>
+                </div>
+
+                <div class="grid">
+                    <div class="card">
+                        <div class="card-label">Server Status</div>
+                        <div class="card-stat" id="music-status-badge" style="font-size: 16px;">Loading...</div>
+                    </div>
+                    <div class="card">
+                        <div class="card-label">Indexed Tracks (Tagged / Untagged)</div>
+                        <div class="card-stat" id="music-tracks-count">0</div>
+                        <div id="music-tag-breakdown" style="font-size: 11px; color: var(--subtext); margin-top: 4px;">🏷️ 0 Tagged • ⚠️ 0 Untagged</div>
+                    </div>
+                    <div class="card">
+                        <div class="card-label">MongoDB Space / Errors</div>
+                        <div class="card-stat" id="music-mongo-size" style="font-size: 18px;">0 KB</div>
+                        <div id="music-error-summary" style="font-size: 11px; color: #10b981; margin-top: 4px;">✅ 0 Scan Errors</div>
+                    </div>
+                    <div class="card">
+                        <div class="card-label">Stream Pool / RAM Cache</div>
+                        <div class="card-stat" id="music-pool-count" style="font-size: 16px;">0 bots • 0/6</div>
+                    </div>
+                </div>
+
+                <!-- 1. SOURCES & SCANNER CONTROLS -->
+                <div class="card" style="margin-bottom: 20px;">
+                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">📡 Channels, Groups & Topics</h3>
+                    <p style="font-size: 12px; color: var(--subtext); margin-top: 0;">Add one or multiple (comma/newline separated): <code>-100123456</code>, <code>@channel</code>, <code>-100999/42</code> (topic 42), or <code>https://t.me/c/999/42</code>.</p>
+                    <div style="display: flex; gap: 8px; margin-bottom: 14px;">
+                        <input type="text" id="music-add-source-input" placeholder="-100123456, @music_chan, -100999/42" style="flex: 1; padding: 11px 14px; border-radius: 12px; border: 1.5px solid var(--card-border); background: var(--bg); color: var(--text);">
+                        <button type="button" class="primary-btn" style="width: auto; padding: 0 18px;" onclick="addMusicSource()">➕ Add</button>
+                    </div>
+
+                    <div id="music-live-item" style="display: none; font-size: 11.5px; color: #38bdf8; font-family: monospace; background: rgba(56,189,248,0.1); border: 1px solid rgba(56,189,248,0.3); padding: 8px 12px; border-radius: 10px; margin-bottom: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"></div>
+
+                    <div id="music-sources-list" style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px;">
+                        <div style="color: var(--subtext); font-size: 12px;">No sources added yet.</div>
+                    </div>
+
+                    <details class="modern-drawer" id="music-errors-drawer" style="display: none; margin-bottom: 14px;">
+                        <summary id="music-errors-summary" style="color: #fb7185;">⚠️ Scan Errors (0)</summary>
+                        <div class="modern-drawer-body" id="music-errors-list" style="max-height: 200px; overflow-y: auto; font-family: monospace; font-size: 11px; color: #fca5a5; display: flex; flex-direction: column; gap: 6px; padding-top: 10px;"></div>
+                    </details>
+
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button type="button" class="primary-btn" style="flex: 1; min-width: 140px; background: linear-gradient(135deg, #10b981, #059669);" onclick="controlMusicScan('resume')">▶️ Start / Resume Scan</button>
+                        <button type="button" class="primary-btn" style="flex: 1; min-width: 120px; background: linear-gradient(135deg, #ef4444, #dc2626);" onclick="controlMusicScan('stop')">⏹️ Stop / Pause</button>
+                        <button type="button" class="primary-btn" style="flex: 1; min-width: 130px; background: linear-gradient(135deg, #8b5cf6, #6366f1);" onclick="controlMusicScan('full')">🔄 Full Rescan</button>
+                        <button type="button" class="primary-btn" style="flex: 1; min-width: 130px; background: linear-gradient(135deg, #f59e0b, #d97706);" onclick="triggerMusicDedupe()">🧹 Deduplicate</button>
+                    </div>
+                </div>
+
+                <!-- 2. SERVER SETTINGS & SECRET -->
+                <div class="card" style="margin-bottom: 20px;">
+                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">🔐 Server Settings & URL Secret</h3>
+                    <div style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px;">
+                        <label style="display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 700; cursor: pointer;">
+                            <input type="checkbox" id="music-enabled" style="width: 18px; height: 18px; accent-color: var(--accent);">
+                            Enable Music Server (BitChord, WebDAV, OpenSubsonic, M3U)
+                        </label>
+                        <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--subtext); cursor: pointer;">
+                            <input type="checkbox" id="music-auto-scan" style="width: 18px; height: 18px; accent-color: var(--accent);" checked>
+                            Auto-Scan Live Messages (Index new audio immediately when posted)
+                        </label>
+                        <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--subtext); cursor: pointer;">
+                            <input type="checkbox" id="music-auto-dedupe" style="width: 18px; height: 18px; accent-color: var(--accent);">
+                            Auto-Delete Lower Quality Duplicates (Preserves Dolby Atmos & /keep)
+                        </label>
+                    </div>
+
+                    <div class="input-group">
+                        <label>Custom URL Secret (Change anytime — immediately revokes old links)</label>
+                        <div style="display: flex; gap: 8px;">
+                            <input type="text" id="music-secret-input" placeholder="e.g. my-secret-key" style="flex: 1;">
+                            <button type="button" class="primary-btn" style="width: auto; padding: 0 16px; background: #475569;" onclick="generateMusicSecret()">🎲 Random</button>
+                        </div>
+                    </div>
+
+                    <div class="input-group">
+                        <label>Public Base URL Override (Optional — auto-detects if blank)</label>
+                        <input type="url" id="music-public-url" placeholder="https://your-domain.com">
+                    </div>
+
+                    <button type="button" class="primary-btn" onclick="saveMusicSettings()">💾 Save Settings</button>
+                </div>
+
+                <!-- 3. BACKUP & RESTORE -->
+                <div class="card" style="margin-bottom: 20px;">
+                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">💾 MongoDB Catalog Backup & Restore</h3>
+                    <p style="font-size: 12px; color: var(--subtext); margin-top: 0;">Download your indexed tracks, sources, and scan checkpoints as <code>.json.gz</code> so you never have to rescan if MongoDB resets.</p>
+                    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                        <button type="button" class="primary-btn" style="flex: 1; min-width: 160px; background: linear-gradient(135deg, #0ea5e9, #2563eb);" onclick="downloadMusicBackup()">📥 Download Backup (.json.gz)</button>
+                        <input type="file" id="music-restore-file" accept=".gz,.json" style="display: none;" onchange="restoreMusicBackup(event)">
+                        <button type="button" class="primary-btn" style="flex: 1; min-width: 160px; background: linear-gradient(135deg, #10b981, #059669);" onclick="document.getElementById('music-restore-file').click()">📤 Restore Backup</button>
+                    </div>
+                </div>
+
+                <!-- 4. CLIENT CONNECTION LINKS -->
+                <div class="card" id="music-urls-card" style="display: none;">
+                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">🔗 Connect Your Music Players</h3>
+                    <div class="input-group">
+                        <label>BitChord Addon Manifest URL</label>
+                        <div style="display: flex; gap: 8px;">
+                            <input type="text" id="music-manifest-url" readonly style="flex: 1; font-family: monospace; font-size: 12px;">
+                            <button type="button" class="primary-btn" style="width: auto; padding: 0 14px;" onclick="copyMusicField('music-manifest-url')">📋 Copy</button>
+                        </div>
+                    </div>
+                    <div class="input-group">
+                        <label>WebDAV URL (Symfonium / Poweramp / Musicolet / Jellyfin via rclone)</label>
+                        <div style="display: flex; gap: 8px;">
+                            <input type="text" id="music-webdav-url" readonly style="flex: 1; font-family: monospace; font-size: 12px;">
+                            <button type="button" class="primary-btn" style="width: auto; padding: 0 14px;" onclick="copyMusicField('music-webdav-url')">📋 Copy</button>
+                        </div>
+                    </div>
+                    <div class="input-group">
+                        <label>OpenSubsonic / Subsonic Base URL (Symfonium / Feishin / Tempo / Amperfy — Password = your Secret)</label>
+                        <div style="display: flex; gap: 8px;">
+                            <input type="text" id="music-subsonic-url" readonly style="flex: 1; font-family: monospace; font-size: 12px;">
+                            <button type="button" class="primary-btn" style="width: auto; padding: 0 14px;" onclick="copyMusicField('music-subsonic-url')">📋 Copy</button>
+                        </div>
+                    </div>
+                    <div class="input-group">
+                        <label>M3U Playlist URL (VLC / mpv / foobar2000)</label>
+                        <div style="display: flex; gap: 8px;">
+                            <input type="text" id="music-m3u-url" readonly style="flex: 1; font-family: monospace; font-size: 12px;">
+                            <button type="button" class="primary-btn" style="width: auto; padding: 0 14px;" onclick="copyMusicField('music-m3u-url')">📋 Copy</button>
+                        </div>
+                    </div>
+                    <div style="text-align: center; margin-top: 14px;">
+                        <div style="display: inline-block; background: #fff; padding: 10px; border-radius: 14px;">
+                            <canvas id="music-manifest-qr" style="width: 180px; height: 180px; display: block;"></canvas>
+                        </div>
+                        <div style="font-size: 11px; color: var(--subtext); margin-top: 6px;">Scan in BitChord to add this server</div>
+                    </div>
+                </div>
+            </div>
                         
             <div id="view-admin" class="view-section">
                 <div class="section-title">👑 Admin Control Panel</div>
@@ -2637,6 +2778,7 @@
                     startTelegramQR();
                 }
             }
+            if (viewId === 'music') loadMusicAddonConfig();
             if (viewId === 'admin') { loadAdminUsers(); loadUpdateStatus(); }
             if (viewId === 'globe') setTimeout(initWorldGlobe, 300); // 🟢 Boot Globe when tab opens
         }
@@ -8231,5 +8373,252 @@
         // Initialize status on startup
         setTimeout(loadCookieStatus, 500);
     </script>
+
+    <script>
+        let musicPollTimer = null;
+
+        function generateMusicSecret() {
+            const bytes = new Uint8Array(6);
+            crypto.getRandomValues(bytes);
+            document.getElementById('music-secret-input').value = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+        }
+
+        function copyMusicField(id) {
+            const val = document.getElementById(id)?.value;
+            if (!val) return;
+            navigator.clipboard.writeText(val);
+            showToast('Copied to clipboard!', 'success');
+        }
+
+        function _renderMusicQr(url) {
+            const card = document.getElementById('music-urls-card');
+            if (!url || !card) return;
+            card.style.display = 'block';
+            const canvas = document.getElementById('music-manifest-qr');
+            if (canvas && typeof QRious !== 'undefined') {
+                new QRious({ element: canvas, value: url, size: 180, background: 'white', foreground: 'black' });
+            }
+        }
+
+        function _renderMusicSources(sources, activeKey) {
+            const list = document.getElementById('music-sources-list');
+            if (!sources || !sources.length) {
+                list.innerHTML = '<div style="color: var(--subtext); font-size: 12px;">No sources added yet. Add a channel, group, or topic above.</div>';
+                return;
+            }
+            list.innerHTML = sources.map(s => {
+                let badgeColor = '#94a3b8', statusTxt = s.status || 'idle';
+                if (s.key === activeKey || s.status === 'scanning') { badgeColor = '#f59e0b'; statusTxt = `⏳ Scanning (msg #${s.resume_offset_id || 'start'})`; }
+                else if (s.completed) { badgeColor = '#10b981'; statusTxt = '✅ Completed'; }
+                else if (s.status === 'paused') { badgeColor = '#38bdf8'; statusTxt = `⏸ Paused @ #${s.resume_offset_id}`; }
+                else if (s.status === 'error') { badgeColor = '#ef4444'; statusTxt = `❌ Error: ${s.last_error || 'Check access'}`; }
+
+                return `
+                    <div class="task-row" style="margin-bottom: 0; padding: 12px 14px;">
+                        <div style="flex: 1; min-width: 0;">
+                            <div style="font-weight: 700; font-size: 13px; color: var(--text); word-break: break-word;">
+                                ${s.topic_id ? '📂 ' : (s.chat_type === 'channel' ? '📢 ' : '👥 ')}${s.title || s.key}
+                            </div>
+                            <div style="font-size: 11px; color: var(--subtext); margin-top: 3px;"><code>${s.key}</code></div>
+                            <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; font-size: 10px; font-weight: 700;">
+                                <span style="background: rgba(56,189,248,0.14); color: #38bdf8; padding: 2px 7px; border-radius: 6px;">🔎 Scanned: ${s.scanned_count || 0}</span>
+                                <span style="background: rgba(16,185,129,0.14); color: #10b981; padding: 2px 7px; border-radius: 6px;">✅ Indexed: ${s.indexed_count || 0}</span>
+                                <span style="background: rgba(139,92,246,0.14); color: #c4b5fd; padding: 2px 7px; border-radius: 6px;">🏷️ Tagged: ${s.tagged_count || 0}</span>
+                                <span style="background: rgba(245,158,11,0.14); color: #fbbf24; padding: 2px 7px; border-radius: 6px;">⚠️ Untagged: ${s.untagged_count || 0}</span>
+                                <span style="background: rgba(148,163,184,0.14); color: #94a3b8; padding: 2px 7px; border-radius: 6px;">⏭️ Non-Audio: ${s.skipped_non_audio || 0}</span>
+                                <span style="background: rgba(148,163,184,0.14); color: #94a3b8; padding: 2px 7px; border-radius: 6px;">🔁 Existing: ${s.skipped_existing || 0}</span>
+                                ${(s.error_count || 0) > 0 ? `<span style="background: rgba(239,68,68,0.18); color: #fb7185; padding: 2px 7px; border-radius: 6px;">❌ Errors: ${s.error_count}</span>` : ''}
+                            </div>
+                            <div style="font-size: 11px; font-weight: 700; color: ${badgeColor}; margin-top: 3px;">${statusTxt}</div>
+                        </div>
+                        <div style="display: flex; gap: 6px; flex-shrink: 0;">
+                            <button type="button" class="task-kill" style="color: #10b981; border-color: rgba(16,185,129,0.4); background: rgba(16,185,129,0.12);" onclick="controlMusicScan('resume', '${s.key}')">▶️</button>
+                            <button type="button" class="task-kill" onclick="removeMusicSource('${s.key}')">🗑️</button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        async function loadMusicAddonConfig() {
+            if (!currentUser) return;
+            try {
+                const res = await fetch(`/api/music/config?user_id=${currentUser}`);
+                const d = await res.json();
+                if (d.status !== 'success') {
+                    document.getElementById('music-status-badge').innerHTML = `<span style="color:#ef4444;">${d.message || 'Admin Only'}</span>`;
+                    return;
+                }
+                document.getElementById('music-enabled').checked = Boolean(d.enabled);
+                document.getElementById('music-auto-scan').checked = Boolean(d.auto_scan_new);
+                document.getElementById('music-auto-dedupe').checked = Boolean(d.auto_dedupe);
+                if (document.activeElement?.id !== 'music-secret-input') document.getElementById('music-secret-input').value = d.url_secret || '';
+                if (document.activeElement?.id !== 'music-public-url') document.getElementById('music-public-url').value = d.public_url || '';
+
+                document.getElementById('music-tracks-count').innerText = d.tracks_count || 0;
+                document.getElementById('music-tag-breakdown').innerText = `🏷️ ${d.tagged_count || 0} Tagged • ⚠️ ${d.untagged_count || 0} Untagged`;
+                const mb = (d.mongo_size_bytes || 0);
+                document.getElementById('music-mongo-size').innerText = mb >= 1048576 ? `${(mb / 1048576).toFixed(2)} MB` : `${(mb / 1024).toFixed(1)} KB`;
+                const errCount = d.total_errors || 0;
+                const errEl = document.getElementById('music-error-summary');
+                errEl.innerText = errCount > 0 ? `❌ ${errCount} Scan Error(s)` : '✅ 0 Scan Errors';
+                errEl.style.color = errCount > 0 ? '#fb7185' : '#10b981';
+                document.getElementById('music-pool-count').innerText = `${d.stream_bots_count || 0} bots • ${d.faststart_cached || 0}/6`;
+
+                const liveItem = document.getElementById('music-live-item');
+                if (d.scanning && d.current_item) {
+                    liveItem.style.display = 'block';
+                    liveItem.innerText = `⚡ Processing: ${d.current_item}`;
+                } else {
+                    liveItem.style.display = 'none';
+                }
+
+                const errDrawer = document.getElementById('music-errors-drawer');
+                const allErrs = (d.recent_errors && d.recent_errors.length)
+                    ? d.recent_errors
+                    : (d.sources || []).flatMap(s => s.recent_errors || []);
+                if (allErrs.length > 0) {
+                    errDrawer.style.display = 'block';
+                    document.getElementById('music-errors-summary').innerText = `⚠️ Scan Errors (${allErrs.length} recent)`;
+                    document.getElementById('music-errors-list').innerHTML = allErrs.slice(0, 30).map(e =>
+                        `<div style="border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 5px;">
+                            <b>[${e.source || e.source_key}]</b> msg #${e.msg_id} (<code>${e.file}</code>)<br>
+                            <span style="color:#fda4af;">${e.error}</span>
+                        </div>`
+                    ).join('');
+                } else {
+                    errDrawer.style.display = 'none';
+                }
+
+                const badge = document.getElementById('music-status-badge');
+                if (d.scanning) {
+                    badge.innerHTML = `<span style="color:#f59e0b;">⏳ Scanning: ${d.active_source_title || '...'}</span>`;
+                    if (!musicPollTimer && document.getElementById('view-music').classList.contains('active')) {
+                        musicPollTimer = setInterval(() => {
+                            if (document.getElementById('view-music').classList.contains('active')) loadMusicAddonConfig();
+                            else { clearInterval(musicPollTimer); musicPollTimer = null; }
+                        }, 3000);
+                    }
+                } else {
+                    if (musicPollTimer) { clearInterval(musicPollTimer); musicPollTimer = null; }
+                    badge.innerHTML = d.ready
+                        ? `<span style="color:#10b981;">✅ Online (${(d.sources || []).length} sources)</span>`
+                        : `<span style="color:#94a3b8;">⏸ Inactive</span>`;
+                }
+
+                _renderMusicSources(d.sources || [], d.active_source_key);
+
+                if (d.manifest_url) {
+                    document.getElementById('music-manifest-url').value = d.manifest_url;
+                    document.getElementById('music-webdav-url').value = d.webdav_url || '';
+                    document.getElementById('music-subsonic-url').value = d.subsonic_url || '';
+                    document.getElementById('music-m3u-url').value = d.m3u_url || '';
+                    if (d.enabled) {
+                        _renderMusicQr(d.manifest_url);
+                    } else {
+                        const card = document.getElementById('music-urls-card');
+                        if (card) card.style.display = 'none';
+                    }
+                }
+            } catch (e) {
+                showToast('Failed to load Music Server status', 'error');
+            }
+        }
+
+        async function saveMusicSettings() {
+            const payload = {
+                user_id: currentUser,
+                enabled: document.getElementById('music-enabled').checked,
+                auto_scan_new: document.getElementById('music-auto-scan').checked,
+                auto_dedupe: document.getElementById('music-auto-dedupe').checked,
+                url_secret: document.getElementById('music-secret-input').value.trim(),
+                public_url: document.getElementById('music-public-url').value.trim()
+            };
+            const res = await fetch('/api/music/settings', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+            });
+            const d = await res.json();
+            showToast(d.message || 'Done', d.status === 'success' ? 'success' : 'error');
+            if (d.status === 'success') loadMusicAddonConfig();
+        }
+
+        async function addMusicSource() {
+            const input = document.getElementById('music-add-source-input');
+            const source = input.value.trim();
+            if (!source) return showToast('Enter a channel, group, or topic first.', 'error');
+            const res = await fetch('/api/music/sources/add', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ user_id: currentUser, source })
+            });
+            const d = await res.json();
+            showToast(d.message || 'Done', d.status === 'success' ? 'success' : 'error');
+            if (d.status === 'success') { input.value = ''; loadMusicAddonConfig(); }
+        }
+
+        async function removeMusicSource(key) {
+            if (!confirm(`Remove source ${key} and its indexed tracks from MongoDB?`)) return;
+            const res = await fetch('/api/music/sources/remove', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ user_id: currentUser, key, delete_tracks: true })
+            });
+            const d = await res.json();
+            showToast(d.message || 'Removed', d.status === 'success' ? 'success' : 'error');
+            loadMusicAddonConfig();
+        }
+
+        async function controlMusicScan(action, sourceKey = null) {
+            if (action === 'full' && !confirm('Reset checkpoints and rescan all enabled sources from the beginning?')) return;
+            const res = await fetch('/api/music/scan', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ user_id: currentUser, action, source_key: sourceKey })
+            });
+            const d = await res.json();
+            showToast(d.message || 'Updated', d.status === 'success' ? 'success' : 'error');
+            setTimeout(loadMusicAddonConfig, 800);
+        }
+
+        function downloadMusicBackup() {
+            window.location.href = `/api/music/backup?user_id=${encodeURIComponent(currentUser)}`;
+        }
+
+        async function restoreMusicBackup(event) {
+            const file = event.target.files?.[0];
+            if (!file) return;
+            if (!confirm(`Restore backup "${file.name}" into MongoDB? This replaces the current music catalog.`)) {
+                event.target.value = '';
+                return;
+            }
+            const form = new FormData();
+            form.append('file', file);
+            try {
+                const res = await fetch(`/api/music/restore?user_id=${encodeURIComponent(currentUser)}`, { method: 'POST', body: form });
+                const d = await res.json();
+                showToast(d.message || 'Restore finished', d.status === 'success' ? 'success' : 'error');
+                loadMusicAddonConfig();
+            } catch (e) {
+                showToast('Restore failed', 'error');
+            } finally {
+                event.target.value = '';
+            }
+        }
+
+        async function triggerMusicDedupe() {
+            const pRes = await fetch('/api/music/deduplicate', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ user_id: currentUser, confirm: false })
+            });
+            const p = await pRes.json();
+            if (p.status !== 'success') return showToast(p.message || 'Scan failed', 'error');
+            if (!p.duplicatesRemoved) return showToast('Library is 100% clean — 0 duplicates found!', 'success');
+            if (!confirm(`Found ${p.duplicatesRemoved} duplicate(s). Delete them from Telegram and MongoDB?`)) return;
+            const dRes = await fetch('/api/music/deduplicate', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ user_id: currentUser, confirm: true })
+            });
+            const d = await dRes.json();
+            showToast(`Removed ${d.duplicatesRemoved || 0} duplicate(s)!`, 'success');
+            loadMusicAddonConfig();
+        }
+    </script>    
 </body>
 </html>
