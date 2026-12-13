@@ -116,6 +116,10 @@ async def ensure_user_client(user_id):
         uclient.add_handler(MessageHandler(_music_realtime_handler, _is_music_source_filter), group=2)
         if "MUSIC_STATE" in globals():
             MUSIC_STATE["handlers_bound"].add(id(uclient))
+    if "_video_realtime_handler" in globals() and "_is_video_source_filter" in globals():
+        uclient.add_handler(MessageHandler(_video_realtime_handler, _is_video_source_filter), group=3)
+        if "VIDEO_STATE" in globals():
+            VIDEO_STATE["handlers_bound"].add(id(uclient))
         
     await uclient.start()
     USER_CLIENTS[user_id] = uclient
@@ -3606,6 +3610,8 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
         try:
             if "stop_music_scan" in globals() and MUSIC_STATE.get("scanning"):
                 await stop_music_scan()
+            if "stop_video_scan" in globals() and VIDEO_STATE.get("scanning"):
+                await stop_video_scan()
         except Exception:
             pass
         try:
@@ -3722,6 +3728,8 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
 
     if "register_music_addon_routes" in globals():
         register_music_addon_routes(app_web)
+    if "register_video_addon_routes" in globals():
+        register_video_addon_routes(app_web)
         
     global WEB_RUNNER
     # 🟢 FIX: 'access_log=None' officially kills the terminal web spam!
