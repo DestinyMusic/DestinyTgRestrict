@@ -375,8 +375,8 @@ async def _web_auth_middleware(request, handler):
     request["authenticated_user_id"] = user_id
     request["web_auth_token"] = token
     request["web_session_id"] = session_id
+    request["json_payload"] = payload
     return await handler(request)
-
 
 HTML_DASHBOARD = (BASE_DIR / "web" / "templates" / "dashboard.html").read_text(encoding="utf-8")
 async def _dashboard_ui_handler(request):
@@ -1705,7 +1705,7 @@ async def _api_get_branding(request):
 
 
 async def _api_save_branding(request):
-    data = await request.json() if request.can_read_body else {}
+    data = request.get("json_payload") or (await request.json() if request.body_exists else {})
     app_name = str(data.get("app_name") or "").strip()[:40]
     logo_style = str(data.get("logo_style") or "portal").strip().lower()
     logo_url = str(data.get("logo_url") or "").strip()
@@ -3634,7 +3634,7 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
         uid = request["authenticated_user_id"]
         if not await db.is_user_admin(uid):
             return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
-        data = await request.json() if request.can_read_body else {}
+        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
         auto_restart = bool(data.get("restart", True))
         from update import run_git_update
         ok, up_to_date, summary, old_sha, new_sha, changelog = await asyncio.to_thread(run_git_update)
