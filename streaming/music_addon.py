@@ -693,7 +693,16 @@ async def _music_sniff_chunk_with_pool(owner_id, chat_id, msg_id, offset, limit,
                             await _invalidate_tg_access(owner_id, chat_id, msg_id, client)
                         except Exception:
                             pass
+                else:
+                    logger.warning(f"[MusicAddon] Sniff failed on {getattr(client, 'name', 'client')} for {chat_id}/{msg_id} (off={offset}): {type(exc).__name__}: {exc}")
                 continue
+
+    # Last-resort fallback to tg_stream.py's proven chunk fetcher
+    if fallback_client and "fetch_single_chunk" in globals():
+        try:
+            return await fetch_single_chunk(fallback_client, chat_id, msg_id, offset, limit)
+        except Exception as exc:
+            logger.warning(f"[MusicAddon] Fallback fetch_single_chunk failed for {chat_id}/{msg_id}: {exc}")
     return b""
 
 async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None, source_key=""):
@@ -948,7 +957,8 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
         base_prefix = zip_low[:-4]  # keeps ".zip"
         part_num = 2
         next_id = int(msg.id) + 1
-        while part_num <= 50:
+        misses = 0
+        while part_num <= 50 and misses < 5:
             if MUSIC_STATE["stop_requested"]:
                 break
             try:
@@ -960,14 +970,16 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
                 break
             nxt_doc = getattr(nxt, "document", None) if (nxt and not getattr(nxt, "empty", False)) else None
             nxt_name = (getattr(nxt_doc, "file_name", None) or "").lower().strip() if nxt_doc else ""
-            if not nxt_doc or nxt_name != f"{base_prefix}.{part_num:03d}":
-                break
-            psz = int(getattr(nxt_doc, "file_size", 0) or 0)
-            if psz <= 0:
-                break
-            parts_map.append({"msg_id": int(nxt.id), "start": total_zip_size, "end": total_zip_size + psz, "size": psz})
-            total_zip_size += psz
-            part_num += 1
+            if nxt_doc and nxt_name == f"{base_prefix}.{part_num:03d}":
+                psz = int(getattr(nxt_doc, "file_size", 0) or 0)
+                if psz <= 0:
+                    break
+                parts_map.append({"msg_id": int(nxt.id), "start": total_zip_size, "end": total_zip_size + psz, "size": psz})
+                total_zip_size += psz
+                part_num += 1
+                misses = 0
+            else:
+                misses += 1
             next_id += 1
 
     async def zip_read(off, length):
@@ -1015,7 +1027,18 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
 
     if not audio_entries:
         if deflated_audio_count > 0:
-            logger.info(f"📦 [MusicAddon] Skipped compressed (DEFLATE) ZIP '{zip_name}' ({deflated_audio_count} audio files; must be STORED/uncompressed to stream).")
+            note = f"Compressed (DEFLATE) ZIP with {deflated_audio_count} audio file(s) — must be STORED (uncompressed) to stream"
+            logger.warning(f"📦 [MusicAddon] Skipped #{msg.id} '{zip_name}': {note}")
+            MUSIC_STATE["recent_errors"].insert(0, {
+                "source": source_key or str(chat_id),
+                "source_key": source_key or str(chat_id),
+                "msg_id": int(msg.id),
+                "file": zip_name[:80],
+                "error": note,
+                "at": int(time.time()),
+            })
+            if len(MUSIC_STATE["recent_errors"]) > 50:
+                del MUSIC_STATE["recent_errors"][50:]
         return []
 
     # Resolve optional cover image inside the ZIP once for the entire album
@@ -1863,7 +1886,7 @@ async def _iter_source_messages(client, chat_id, topic_id=None, start_after_id=0
                 continue
             tid = _make_track_id(chat_id, rm.id)
             existing_t = MUSIC_TRACK_BY_ID.get(tid)
-            if (existing_t and (not rescan_untagged or existing_t.get("tagged"))) or (int(chat_id), int(rm.id)) in MUSIC_INDEXED_ZIP_MSGS:
+            if (existing_t and (not rescan_untagged or _music_is_track_tagged(existing_t))) or (int(chat_id), int(rm.id)) in MUSIC_INDEXED_ZIP_MSGS:
                 yield ("existing", int(rm.id))
                 continue
             fetch_ids.append(int(rm.id))
@@ -1881,6 +1904,16 @@ async def _iter_source_messages(client, chat_id, topic_id=None, start_after_id=0
         last_id = int(new_raw[-1].id)
         await _music_interruptible_sleep(0.45)
 
+def _music_is_track_tagged(t) -> bool:
+    if not t:
+        return False
+    if t.get("tagged") is True:
+        return True
+    if t.get("tagged") is False:
+        return False
+    return (t.get("artist") or "").strip().lower() not in ("", "unknown", "unknown artist", "<unknown>")
+
+
 def _music_recalc_source_counts(src):
     skey = src["key"]
     s_tracks = [
@@ -1888,13 +1921,8 @@ def _music_recalc_source_counts(src):
         if t.get("source_key") == skey or (not t.get("source_key") and str(t.get("chat_id")) == skey)
     ]
     src["indexed_count"] = len(s_tracks)
-    src["tagged_count"] = sum(
-        1 for t in s_tracks
-        if t.get("tagged") is True
-        or (t.get("tagged") is None and (t.get("artist") or "").strip().lower() != "unknown artist")
-    )
+    src["tagged_count"] = sum(1 for t in s_tracks if _music_is_track_tagged(t))
     src["untagged_count"] = src["indexed_count"] - src["tagged_count"]
-
 
 def _music_record_scan_error(src, msg_id, file_name, exc):
     entry = {
@@ -1994,7 +2022,7 @@ async def _scan_single_source(client, src, mode="resume"):
                             _music_record_scan_error(src, msg.id, zname, parse_err)
                 elif not _music_is_audio_message(msg):
                     src["skipped_non_audio"] = int(src.get("skipped_non_audio") or 0) + 1
-                elif tid in MUSIC_TRACK_BY_ID and not (mode == "full" and not MUSIC_TRACK_BY_ID[tid].get("tagged")):
+                elif tid in MUSIC_TRACK_BY_ID and not (mode == "full" and not _music_is_track_tagged(MUSIC_TRACK_BY_ID[tid])):
                     src["skipped_existing"] = int(src.get("skipped_existing") or 0) + 1
                 else:
                     media = getattr(msg, "audio", None) or getattr(msg, "document", None)
