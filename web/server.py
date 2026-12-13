@@ -3700,6 +3700,9 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
             return web.json_response({"status": "error", "message": str(e)})
 
     app_web.router.add_post("/api/stream/kill", _api_kill_stream)
+
+    if "register_music_addon_routes" in globals():
+        register_music_addon_routes(app_web)
         
     global WEB_RUNNER
     # 🟢 FIX: 'access_log=None' officially kills the terminal web spam!
