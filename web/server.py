@@ -2106,8 +2106,18 @@ async def init_worker_bots(user_id=None):
         # 1. Initialize Stream Bots
         for idx, token in enumerate(stream_tokens, start=1):
             try:
-                # 🟢 FIX: Increased workers to 100 to stop queue drops
-                bot_client = Client(f"stream_bot_{uid}_{idx}", api_id=API_ID, api_hash=API_HASH, bot_token=token.strip(), in_memory=True, workers=100, no_updates=True, ipv6=False)
+                s_workers = 32 if ("_total_ram_gb" in globals() and _total_ram_gb < 1.0) else 64
+                bot_client = Client(
+                    f"stream_bot_{uid}_{idx}",
+                    api_id=API_ID,
+                    api_hash=API_HASH,
+                    bot_token=token.strip(),
+                    in_memory=True,
+                    workers=s_workers,
+                    no_updates=True,
+                    ipv6=False,
+                    **get_transmission_kwargs(workers=s_workers, is_bot=True),
+                )
                 await bot_client.start()
                 USER_STREAM_BOTS[uid].append(bot_client)
                 logger.info(f"🚀 Stream Bot {idx} active for user {uid}")
