@@ -698,8 +698,9 @@ async def main():
     # Start the web health check
     asyncio.create_task(start_koyeb_health_check())
 
-    # Boot Music Addon (loads cached tracks from MongoDB & binds live listener)
+    # Boot Music Addon (creates indexes, loads cached tracks from MongoDB & binds live listener)
     if db_ready and "init_music_addon_service" in globals():
+        asyncio.create_task(db.ensure_music_indexes())
         asyncio.create_task(init_music_addon_service())
     
     # ==========================================
@@ -816,6 +817,11 @@ async def main():
     await idle()
 
     logger.info("🛑 Shutting down clients and web server...")
+    try:
+        if "stop_music_scan" in globals() and MUSIC_STATE.get("scanning"):
+            await stop_music_scan()
+    except Exception:
+        pass
     try:
         if WEB_RUNNER:
             await WEB_RUNNER.cleanup()
