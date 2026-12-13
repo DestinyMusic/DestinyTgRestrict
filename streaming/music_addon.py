@@ -2685,19 +2685,18 @@ def register_music_addon_routes(app_web):
     app_web.router.add_get("/music/{secret}/resolve-isrc", _music_isrc_handler)
     app_web.router.add_get("/music/{secret}/stream/{id}", _music_stream_meta_handler)
     app_web.router.add_get("/music/{secret}/audio/{id}", _music_audio_handler)
-    app_web.router.add_head("/music/{secret}/audio/{id}", _music_audio_handler)
     app_web.router.add_get("/music/{secret}/artwork/{id}", _music_artwork_handler)
     app_web.router.add_get("/music/{secret}/playlist.m3u", _music_m3u_handler)
 
-    # WebDAV (URL-secret or Basic Auth)
-    app_web.router.add_route("*", "/music/{secret}/dav", _music_webdav_handler)
-    app_web.router.add_route("*", "/music/{secret}/dav/{subpath:.*}", _music_webdav_handler)
+    # WebDAV (static Basic Auth paths first, then URL-secret paths)
     app_web.router.add_route("*", "/music/dav", _music_webdav_handler)
     app_web.router.add_route("*", "/music/dav/{subpath:.*}", _music_webdav_handler)
+    app_web.router.add_route("*", "/music/{secret}/dav", _music_webdav_handler)
+    app_web.router.add_route("*", "/music/{secret}/dav/{subpath:.*}", _music_webdav_handler)
 
     # OpenSubsonic / Subsonic REST API (supports both GET & POST)
-    app_web.router.add_route("*", "/music/{secret}/rest/{endpoint}", _music_subsonic_handler)
     app_web.router.add_route("*", "/music/rest/{endpoint}", _music_subsonic_handler)
+    app_web.router.add_route("*", "/music/{secret}/rest/{endpoint}", _music_subsonic_handler)
 
     # Dashboard Admin APIs
     app_web.router.add_get("/api/music/config", _api_music_get_config)
