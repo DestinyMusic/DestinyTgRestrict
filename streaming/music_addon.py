@@ -481,16 +481,147 @@ def _parse_mp4_duration(buf: bytes):
     return None
 
 
+def _parse_flac_blocks_sync(buf: bytes, has_magic: bool = True):
+    """Parses FLAC STREAMINFO & VORBIS_COMMENT directly even when a large PICTURE block is truncated."""
+    out = {}
+    if not buf or len(buf) < 8:
+        return out
+    if has_magic:
+        if buf[:4] != b"fLaC":
+            return out
+        pos = 4
+    else:
+        pos = 0
+    n = len(buf)
+    while pos + 4 <= n:
+        hdr = buf[pos]
+        is_last = bool(hdr & 0x80)
+        btype = hdr & 0x7F
+        blen = int.from_bytes(buf[pos + 1:pos + 4], "big")
+        pos += 4
+        if pos + blen > n:
+            if btype == 6 and "title" not in out:
+                out["_flac_next_offset"] = pos + blen
+            break
+        block = buf[pos:pos + blen]
+        if btype == 0 and len(block) >= 18:
+            val64 = int.from_bytes(block[10:18], "big")
+            sr = (val64 >> 44) & 0xFFFFF
+            bd = ((val64 >> 36) & 0x1F) + 1
+            total_samples = val64 & 0xFFFFFFFFF
+            if sr > 0:
+                out["sampleRate"] = sr
+                if total_samples > 0:
+                    out["duration"] = round(total_samples / sr)
+            if 4 <= bd <= 32:
+                out["bitDepth"] = bd
+        elif btype == 4 and len(block) >= 8:
+            try:
+                vlen = int.from_bytes(block[0:4], "little")
+                off = 4 + vlen
+                if off + 4 <= len(block):
+                    count = int.from_bytes(block[off:off + 4], "little")
+                    off += 4
+                    artists = []
+                    album_artist = None
+                    for _ in range(min(count, 256)):
+                        if off + 4 > len(block):
+                            break
+                        clen = int.from_bytes(block[off:off + 4], "little")
+                        off += 4
+                        if off + clen > len(block):
+                            break
+                        item = block[off:off + clen].decode("utf-8", errors="ignore")
+                        off += clen
+                        if "=" in item:
+                            k, v = item.split("=", 1)
+                            kl, v = k.strip().lower(), v.strip()
+                            if not v:
+                                continue
+                            if kl == "title" and "title" not in out:
+                                out["title"] = v
+                            elif kl == "artist":
+                                if v not in artists:
+                                    artists.append(v)
+                            elif kl in ("albumartist", "album artist") and not album_artist:
+                                album_artist = v
+                            elif kl == "album" and "album" not in out:
+                                out["album"] = v
+                            elif kl == "isrc" and "isrc" not in out:
+                                out["isrc"] = v.upper()
+                    if artists:
+                        out["artist"] = ", ".join(artists)
+                    elif album_artist:
+                        out["artist"] = album_artist
+            except Exception:
+                pass
+        pos += blen
+        if is_last:
+            break
+    return out
+
+
+def _parse_mp4_atoms_sync(buf: bytes):
+    """Extracts title/artist/album/isrc from an MP4/M4A ilst atom in either head or tail chunks."""
+    out = {}
+    if not buf:
+        return out
+    ilst_idx = buf.find(b"ilst")
+    if ilst_idx < 4:
+        return out
+    ilst_size = int.from_bytes(buf[ilst_idx - 4:ilst_idx], "big")
+    ilst_end = min(len(buf), ilst_idx - 4 + ilst_size) if ilst_size >= 8 else len(buf)
+    pos = ilst_idx + 4
+    tag_map = {b"\xa9nam": "title", b"\xa9ART": "artist", b"aART": "albumartist", b"\xa9alb": "album"}
+    album_artist = None
+    while pos + 8 <= ilst_end:
+        asize = int.from_bytes(buf[pos:pos + 4], "big")
+        atype = buf[pos + 4:pos + 8]
+        if asize < 8 or pos + asize > ilst_end:
+            break
+        body = buf[pos + 8:pos + asize]
+        if atype in tag_map:
+            d_idx = body.find(b"data")
+            if d_idx >= 4 and d_idx + 12 <= len(body):
+                d_size = int.from_bytes(body[d_idx - 4:d_idx], "big")
+                val = body[d_idx + 12:min(len(body), d_idx - 4 + d_size)].decode("utf-8", errors="ignore").strip("\x00 ").strip()
+                if val:
+                    field = tag_map[atype]
+                    if field == "albumartist":
+                        album_artist = album_artist or val
+                    elif field not in out:
+                        out[field] = val
+        elif atype == b"----" and b"isrc" in body.lower():
+            d_idx = body.find(b"data")
+            if d_idx >= 4 and d_idx + 12 <= len(body):
+                d_size = int.from_bytes(body[d_idx - 4:d_idx], "big")
+                val = body[d_idx + 12:min(len(body), d_idx - 4 + d_size)].decode("utf-8", errors="ignore").strip("\x00 ").strip()
+                if val and "isrc" not in out:
+                    out["isrc"] = val.upper()
+        pos += asize
+    if "artist" not in out and album_artist:
+        out["artist"] = album_artist
+    return out
+
+
 def _parse_audio_header_sync(header_buf: bytes, file_name: str):
     out = {}
     if not header_buf:
         return out
+
+    # 1. Native FLAC parser first (immune to >128KB embedded cover art truncation)
+    if header_buf[:4] == b"fLaC":
+        out.update(_parse_flac_blocks_sync(header_buf, has_magic=True))
+
+    # 2. Mutagen parser (fills any remaining fields across MP3/M4A/OGG/Opus/WV/APE/AIFF/WMA/etc.)
     try:
         bio = io.BytesIO(header_buf)
         bio.name = file_name or "track.flac"
         mf = MutagenFile(bio)
-        if mf is None:
-            return out
+    except Exception:
+        mf = None
+
+    if mf is not None:
 
         info = getattr(mf, "info", None)
         if info:
@@ -530,10 +661,17 @@ def _parse_audio_header_sync(header_buf: bytes, file_name: str):
                 ("isrc", ["isrc", "ISRC", "TSRC", "----:com.apple.iTunes:ISRC", "----:com.apple.iTunes:isrc"]),
             ):
                 val = _first_tag(keys)
-                if val:
+                if val and field not in out:
                     out[field] = val.upper() if field == "isrc" else val
-    except Exception:
-        pass
+
+    # 3. Raw MP4 ilst & ID3v2 fallbacks when Mutagen fails on a truncated stream slice
+    if "title" not in out or "artist" not in out:
+        if b"ilst" in header_buf:
+            for k, v in _parse_mp4_atoms_sync(header_buf).items():
+                out.setdefault(k, v)
+        elif header_buf[:3] == b"ID3":
+            for k, v in _parse_audio_tail_tags_sync(header_buf).items():
+                out.setdefault(k, v)
     return out
 
 def _parse_audio_tail_tags_sync(tail_buf: bytes):
@@ -602,12 +740,15 @@ def _music_is_audio_message(msg):
     mime = (getattr(media, "mime_type", None) or "").lower()
     fname = getattr(media, "file_name", None) or ""
     ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
-    if mime.startswith("video/") or ext in MUSIC_VIDEO_EXTS:
+    if ext in MUSIC_VIDEO_EXTS:
+        return False
+    if ext in MUSIC_AUDIO_EXTS:
+        return True
+    if mime.startswith("video/"):
         return False
     if getattr(msg, "audio", None):
         return True
-    return mime.startswith("audio/") or mime in ("application/ogg", "application/x-flac") or ext in MUSIC_AUDIO_EXTS
-
+    return mime.startswith("audio/") or mime in ("application/ogg", "application/x-flac")
 
 async def _music_sniff_once(client, chat_id, msg_id, offset, limit):
     """Single-attempt paced chunk pull that surfaces FloodWait immediately for bot rotation."""
@@ -717,7 +858,7 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
     file_name = getattr(media, "file_name", None) or f"file_{msg.id}"
     ext = file_name.rsplit(".", 1)[-1].lower() if "." in file_name else ""
     resolved_ext = ext or "mp3"
-    fallback_title = re.sub(r"\.[^.]+$", "", file_name)
+    fallback_title, fallback_artist = _music_parse_filename_fallback(file_name)
     size_bytes = int(getattr(media, "file_size", 0) or 0)
     has_artwork = bool(getattr(media, "thumbs", None))
 
@@ -728,7 +869,7 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
     tag_source = "telegram" if (has_title_tag or has_artist_tag) else "filename"
 
     title = raw_tg_title or fallback_title
-    artist = raw_tg_artist or "Unknown Artist"
+    artist = raw_tg_artist or fallback_artist or "Unknown Artist"
     duration = int(getattr(audio_obj, "duration", 0) or 0) or None
     album = None
     sample_rate = None
@@ -754,8 +895,10 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
     if should_sniff:
         try:
             owner_id = int(MUSIC_STATE.get("owner_user_id") or 0)
-            sniff_len = min(131072, size_bytes)
+            # Telegram downloads in 1 MB chunks anyway — keep the full 1 MB for FLAC/M4A/MP3 headers
+            sniff_len = min(1048576, size_bytes)
             header_buf = await _music_sniff_chunk_with_pool(owner_id, chat_id, msg.id, 0, sniff_len, fallback_client)
+            tail_buf = b""
             if header_buf:
                 MUSIC_TAG_SLICE_CACHE.set(tid, header_buf[:MUSIC_TAG_SLICE_BYTES])
                 if is_mp4:
@@ -767,8 +910,8 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
                         has_ec3_atom = True
                     if not duration:
                         duration = _parse_mp4_duration(header_buf)
-                    if (not has_ec3_atom or not duration) and size_bytes > 131072 and b"moov" not in header_buf:
-                        tail_len = min(131072, size_bytes)
+                    if size_bytes > sniff_len and b"moov" not in header_buf:
+                        tail_len = min(524288, size_bytes)
                         tail_buf = await _music_sniff_chunk_with_pool(owner_id, chat_id, msg.id, size_bytes - tail_len, tail_len, fallback_client)
                         if tail_buf:
                             if any(atom in tail_buf for atom in (b"ec-3", b"dec3", b"damf", b"SpatialAudio")):
@@ -779,6 +922,23 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
                                 duration = _parse_mp4_duration(tail_buf)
 
                 meta = await asyncio.to_thread(_parse_audio_header_sync, header_buf, file_name)
+
+                # If a huge FLAC PICTURE block (>1MB) sits before VORBIS_COMMENT, jump right past it
+                next_flac_off = meta.get("_flac_next_offset")
+                if next_flac_off and (not meta.get("title") or not meta.get("artist")) and next_flac_off < size_bytes:
+                    extra_len = min(131072, size_bytes - next_flac_off)
+                    extra_buf = await _music_sniff_chunk_with_pool(owner_id, chat_id, msg.id, next_flac_off, extra_len, fallback_client)
+                    if extra_buf:
+                        extra_meta = await asyncio.to_thread(_parse_flac_blocks_sync, extra_buf, False)
+                        for k, v in extra_meta.items():
+                            if not k.startswith("_") and k not in meta:
+                                meta[k] = v
+
+                # If M4A had moov at the tail, also extract ilst tags from tail_buf
+                if is_mp4 and tail_buf and (not meta.get("title") or not meta.get("artist")):
+                    for k, v in (await asyncio.to_thread(_parse_mp4_atoms_sync, tail_buf)).items():
+                        meta.setdefault(k, v)
+
                 if meta.get("title"):
                     title = meta["title"]
                     has_title_tag = True
@@ -1120,7 +1280,7 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
                         # Password-protected or corrupt DEFLATE stream
                         continue
             else:
-                sniff_len = min(131072, track_size)
+                sniff_len = min(1048576, track_size)
                 header_buf = await zip_read(data_offset, sniff_len)
 
             if header_buf:
@@ -1789,14 +1949,16 @@ def _raw_msg_is_audio_candidate(rm):
         elif isinstance(a, raw.types.DocumentAttributeVideo):
             has_video_attr = True
     ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
-    if has_video_attr or mime.startswith("video/") or ext in MUSIC_VIDEO_EXTS:
+    if ext in MUSIC_VIDEO_EXTS:
+        return False
+    if ext in MUSIC_AUDIO_EXTS or _music_is_zip_filename(fname):
+        return True
+    if has_video_attr or mime.startswith("video/"):
         return False
     return (
         has_audio_attr
         or mime.startswith("audio/")
         or mime in ("application/ogg", "application/x-flac")
-        or ext in MUSIC_AUDIO_EXTS
-        or _music_is_zip_filename(fname)
     )
 
 async def _iter_source_messages(client, chat_id, topic_id=None, start_after_id=0, owner_id=0, rescan_untagged=False):
@@ -1904,31 +2066,43 @@ async def _iter_source_messages(client, chat_id, topic_id=None, start_after_id=0
         if not new_raw:
             return
 
+        plan = []
         fetch_ids = []
         for rm in new_raw:
             if MUSIC_STATE["stop_requested"]:
                 return
             if not use_topic_replies and not _raw_msg_matches_topic(rm, topic_id):
                 continue
+            rm_id = int(rm.id)
             if not _raw_msg_is_audio_candidate(rm):
-                yield ("non_audio", int(rm.id))
+                plan.append(("non_audio", rm_id))
                 continue
-            tid = _make_track_id(chat_id, rm.id)
+            tid = _make_track_id(chat_id, rm_id)
             existing_t = MUSIC_TRACK_BY_ID.get(tid)
-            if (existing_t and (not rescan_untagged or _music_is_track_tagged(existing_t))) or (int(chat_id), int(rm.id)) in MUSIC_INDEXED_ZIP_MSGS:
-                yield ("existing", int(rm.id))
+            if (existing_t and (not rescan_untagged or _music_is_track_tagged(existing_t))) or (int(chat_id), rm_id) in MUSIC_INDEXED_ZIP_MSGS:
+                plan.append(("existing", rm_id))
                 continue
-            fetch_ids.append(int(rm.id))
+            plan.append(("fetch", rm_id))
+            fetch_ids.append(rm_id)
 
+        fetched_by_id = {}
         if fetch_ids:
-            fetched_msgs = await _fetch_batch_messages(fetch_ids)
-            for m in fetched_msgs:
-                if MUSIC_STATE["stop_requested"]:
-                    return
-                if use_topic_replies or _msg_matches_topic(m, topic_id):
+            for m in await _fetch_batch_messages(fetch_ids):
+                fetched_by_id[int(m.id)] = m
+
+        for kind, rm_id in plan:
+            if MUSIC_STATE["stop_requested"]:
+                return
+            if kind in ("non_audio", "existing"):
+                yield (kind, rm_id)
+            else:
+                m = fetched_by_id.get(rm_id)
+                if not m:
+                    yield ("non_audio", rm_id)
+                elif use_topic_replies or _msg_matches_topic(m, topic_id):
                     yield ("message", m)
                 else:
-                    yield ("non_audio", int(m.id))
+                    yield ("non_audio", rm_id)
 
         last_id = int(new_raw[-1].id)
         await _music_interruptible_sleep(0.45)
