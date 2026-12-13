@@ -27,13 +27,44 @@ MUSIC_ADDON_VERSION = "3.1.0"
 MUSIC_FAST_START_BYTES = 6 * 1024 * 1024  # 6 MB Fast-Start RAM cache
 MUSIC_TAG_SLICE_BYTES = 256 * 1024        # 256 KB tag/header slice cache
 
-MUSIC_AUDIO_EXTS = {"flac", "mp3", "m4a", "aac", "wav", "ogg", "opus", "alac", "ec3", "eac3"}
-MUSIC_VIDEO_EXTS = {"mp4", "mkv", "avi", "mov", "webm", "flv"}
-MUSIC_EXT_TO_FORMAT = {
-    "flac": "flac", "mp3": "mp3", "m4a": "m4a", "aac": "aac",
-    "wav": "wav", "ogg": "ogg", "opus": "opus", "alac": "alac",
-    "ec3": "eac3", "eac3": "eac3",
+MUSIC_AUDIO_EXTS = {
+    "flac", "alac", "wav", "aiff", "aif", "aifc", "dsf", "dff", "wv", "ape",
+    "tta", "tak", "ofr", "ofs", "shn", "mka", "caf", "au", "snd",
+    "mp3", "m4a", "m4b", "m4p", "aac", "ogg", "oga", "opus", "spx",
+    "wma", "asf", "mpc", "mp+", "mpp", "mp2", "mp1",
+    "ec3", "eac3", "ac3", "ac4", "dts", "dtshd", "thd", "mlp",
+    "amr", "awb", "ra", "rm", "mid", "midi",
 }
+MUSIC_VIDEO_EXTS = {
+    "mp4", "mkv", "avi", "mov", "webm", "flv", "m4v", "ts", "m2ts",
+    "wmv", "3gp", "3g2", "mpg", "mpeg", "ogv", "vob", "divx",
+}
+MUSIC_LOSSLESS_FORMATS = {
+    "flac", "alac", "wav", "aiff", "dsf", "dff", "wv", "ape", "tta", "tak", "thd", "mlp", "shn",
+}
+MUSIC_EXT_TO_FORMAT = {
+    "flac": "flac", "alac": "alac", "wav": "wav", "aiff": "aiff", "aif": "aiff", "aifc": "aiff",
+    "dsf": "dsf", "dff": "dff", "wv": "wv", "ape": "ape", "tta": "tta", "tak": "tak",
+    "mka": "mka", "caf": "caf", "au": "au", "snd": "au", "shn": "shn",
+    "mp3": "mp3", "m4a": "m4a", "m4b": "m4a", "m4p": "m4a", "aac": "aac",
+    "ogg": "ogg", "oga": "ogg", "opus": "opus", "spx": "spx",
+    "wma": "wma", "asf": "wma", "mpc": "mpc", "mp+": "mpc", "mpp": "mpc",
+    "mp2": "mp2", "mp1": "mp1", "ec3": "eac3", "eac3": "eac3",
+    "ac3": "ac3", "ac4": "ac4", "dts": "dts", "dtshd": "dts", "thd": "thd", "mlp": "mlp",
+    "amr": "amr", "awb": "awb", "ra": "ra", "rm": "ra", "mid": "mid", "midi": "mid",
+}
+MUSIC_EXT_TO_MIME = {
+    "flac": "audio/flac", "alac": "audio/mp4", "m4a": "audio/mp4", "m4b": "audio/mp4",
+    "mp3": "audio/mpeg", "mp2": "audio/mpeg", "aac": "audio/aac", "wav": "audio/wav",
+    "aiff": "audio/aiff", "aif": "audio/aiff", "aifc": "audio/aiff",
+    "ogg": "audio/ogg", "oga": "audio/ogg", "opus": "audio/opus",
+    "dsf": "audio/dsf", "dff": "audio/dff", "wv": "audio/x-wavpack", "ape": "audio/x-ape",
+    "mka": "audio/x-matroska", "wma": "audio/x-ms-wma", "asf": "audio/x-ms-wma",
+    "ac3": "audio/ac3", "ac4": "audio/ac4", "ec3": "audio/eac3", "eac3": "audio/eac3",
+    "dts": "audio/vnd.dts", "dtshd": "audio/vnd.dts.hd", "thd": "audio/truehd",
+    "caf": "audio/x-caf", "mpc": "audio/x-musepack", "tta": "audio/x-tta", "amr": "audio/amr",
+}
+MUSIC_ZIP_COVER_EXTS = (".jpg", ".jpeg", ".png", ".webp")
 
 MUSIC_ATMOS_RE = re.compile(
     r"\b(atmos|dolby\s*atmos|eac3[-\s]?joc|eac3|ec3|e-ac-3|spatial\s*audio)\b|\[atmos\]|\(atmos\)",
@@ -143,6 +174,7 @@ MUSIC_STATE = {
 MUSIC_SOURCE_CHAT_IDS = set()     # Live-filter set of monitored chat_ids
 MUSIC_TRACK_INDEX = []            # list[dict]
 MUSIC_TRACK_BY_ID = {}            # dict[str, dict]
+MUSIC_INDEXED_ZIP_MSGS = set()    # set[(chat_id, msg_id)] for O(1) skip on rescan
 MUSIC_WEBDAV_MAP = {}             # dict[str, str] -> track_id
 MUSIC_FAST_START_CACHE = _MusicLRU(2 if _MUSIC_LOW_RAM else 6)
 MUSIC_TAG_SLICE_CACHE = _MusicLRU(40 if _MUSIC_LOW_RAM else 150)
@@ -194,8 +226,25 @@ async def _music_wait_user_flood_lock(owner_id: int):
             if time.time() >= MUSIC_STATE.get("flood_wait_until", 0.0):
                 MUSIC_STATE["flood_wait_until"] = 0.0
 
-def _make_track_id(chat_id: int, msg_id: int) -> str:
-    return f"{str(int(chat_id)).replace('-', 'n')}_{int(msg_id)}"
+def _make_track_id(chat_id: int, msg_id: int, zip_idx=None) -> str:
+    base = f"{str(int(chat_id)).replace('-', 'n')}_{int(msg_id)}"
+    return f"{base}_z{int(zip_idx)}" if zip_idx is not None else base
+
+
+def _music_is_zip_filename(fname: str) -> bool:
+    low = str(fname or "").lower().strip()
+    return low.endswith(".zip") or low.endswith(".zip.001")
+
+
+def _music_guess_mime(ext: str, is_atmos: bool = False, fallback_mime: str = None) -> str:
+    if is_atmos:
+        return "audio/mp4"
+    e = str(ext or "").lower().lstrip(".")
+    if e in MUSIC_EXT_TO_MIME:
+        return MUSIC_EXT_TO_MIME[e]
+    if fallback_mime and str(fallback_mime).lower().startswith("audio/"):
+        return fallback_mime
+    return "application/octet-stream"
 
 
 def _make_source_key(chat_id: int, topic_id=None) -> str:
@@ -363,9 +412,12 @@ def _music_refresh_source_chat_set():
 
 def _music_sync_memory_structures():
     MUSIC_TRACK_BY_ID.clear()
+    MUSIC_INDEXED_ZIP_MSGS.clear()
     for t in MUSIC_TRACK_INDEX:
         tid = str(t["id"])
         t["id"] = tid
+        if t.get("is_zip_entry") and t.get("chat_id") and t.get("msg_id"):
+            MUSIC_INDEXED_ZIP_MSGS.add((int(t["chat_id"]), int(t["msg_id"])))
         if t.get("artist"):
             t["artist"] = _music_format_artist(t["artist"])
         if (
@@ -482,6 +534,16 @@ def _parse_audio_header_sync(header_buf: bytes, file_name: str):
     except Exception:
         pass
     return out
+
+
+def _music_is_zip_message(msg):
+    if not msg or getattr(msg, "empty", False) or getattr(msg, "video", None):
+        return False
+    doc = getattr(msg, "document", None)
+    if not doc:
+        return False
+    fname = getattr(doc, "file_name", None) or ""
+    return _music_is_zip_filename(fname) and int(getattr(doc, "file_size", 0) or 0) >= 64
 
 
 def _music_is_audio_message(msg):
@@ -621,12 +683,12 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
     has_ec3_atom = False
     has_alac_atom = False
 
-    is_mp4 = ext in ("m4a", "mp4")
+    is_mp4 = ext in ("m4a", "m4b", "m4p")
     should_sniff = (
         size_bytes > 0
         and (
             is_mp4
-            or ext == "flac"
+            or ext in ("flac", "wv", "ape", "aiff", "aif", "ogg", "opus", "wma", "asf", "mpc", "tta", "dsf", "dff", "ec3", "eac3")
             or not audio_obj
             or (not getattr(audio_obj, "title", None) and not getattr(audio_obj, "performer", None))
         )
@@ -725,9 +787,11 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
 
     if is_atmos:
         quality_text = "Dolby Atmos"
+    elif fmt_name in ("dsf", "dff"):
+        quality_text = f"DSD ({fmt_name.upper()}) Hi-Res"
     elif bit_depth and sample_rate:
         quality_text = f"{bit_depth}-bit / {sample_rate / 1000:.1f}kHz {fmt_name.upper()}"
-    elif fmt_name in ("flac", "wav", "alac"):
+    elif fmt_name in MUSIC_LOSSLESS_FORMATS:
         quality_text = f"16-bit / 44.1kHz {fmt_name.upper()} Lossless"
     else:
         quality_text = f"{fmt_name.upper()} ({raw_kbps or 320}kbps)"
@@ -754,7 +818,7 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
         "hasArtwork": has_artwork,
         "sizeBytes": size_bytes,
         "fileName": file_name,
-        "mimeType": "audio/mp4" if is_atmos else (getattr(media, "mime_type", None) or "audio/mpeg"),
+        "mimeType": _music_guess_mime(resolved_ext, is_atmos=is_atmos, fallback_mime=getattr(media, "mime_type", None)),
         "isAtmos": True if is_atmos else None,
         "audioModes": ["DOLBY_ATMOS"] if is_atmos else None,
         "audioMode": "DOLBY_ATMOS" if is_atmos else None,
@@ -764,6 +828,308 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
     }
     return _music_index_keywords({k: v for k, v in track.items() if v is not None})
 
+async def _music_read_parts_range(owner_id, chat_id, parts_map, off, length, fallback_client):
+    """Reads an arbitrary byte slice across a single or split ZIP using the stream bot pool."""
+    if length <= 0 or off < 0 or not parts_map:
+        return b""
+    total_sz = int(parts_map[-1]["end"])
+    if off >= total_sz:
+        return b""
+    end = min(total_sz, off + length)
+    buf = bytearray()
+    for p in parts_map:
+        if p["end"] <= off or p["start"] >= end:
+            continue
+        seg_start = max(off, p["start"])
+        seg_len = min(end, p["end"]) - seg_start
+        chunk = await _music_sniff_chunk_with_pool(
+            owner_id, chat_id, int(p["msg_id"]), seg_start - p["start"], seg_len, fallback_client
+        )
+        if not chunk:
+            break
+        buf.extend(chunk)
+    return bytes(buf[:length])
+
+
+def _music_parse_filename_fallback(display_name: str):
+    stem = re.sub(r"\.[^.]+$", "", display_name or "").strip()
+    stem = re.sub(r"^(?:\d{1,2}[-.])?\d{1,3}\s*[-._)]\s*", "", stem).strip()
+    if " - " in stem:
+        art, tit = stem.split(" - ", 1)
+        if art.strip() and tit.strip():
+            return tit.strip(), art.strip()
+    return (stem or display_name or "Untitled"), "Unknown Artist"
+
+
+async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, source_key=""):
+    """
+    Inspects a STORED (.zip or split .zip.001) archive directly from Telegram without downloading it,
+    returning one indexed track dict per audio file inside (strictly skipping .mp4/videos & DEFLATE).
+    """
+    if not _music_is_zip_message(msg):
+        return []
+
+    doc = msg.document
+    zip_name = getattr(doc, "file_name", None) or f"archive_{msg.id}.zip"
+    zip_low = zip_name.lower().strip()
+    owner_id = int(MUSIC_STATE.get("owner_user_id") or 0)
+
+    # 1. Build parts_map (single .zip or consecutive split .zip.001/.002/...)
+    first_size = int(getattr(doc, "file_size", 0) or 0)
+    parts_map = [{"msg_id": int(msg.id), "start": 0, "end": first_size, "size": first_size}]
+    total_zip_size = first_size
+
+    if zip_low.endswith(".zip.001"):
+        base_prefix = zip_low[:-4]  # keeps ".zip"
+        part_num = 2
+        next_id = int(msg.id) + 1
+        while part_num <= 50:
+            if MUSIC_STATE["stop_requested"]:
+                break
+            try:
+                nxt = await fallback_client.get_messages(chat_id, next_id)
+            except FloodWait as fw:
+                await _music_sleep_floodwait(fw.value + 1, owner_id=owner_id)
+                continue
+            except Exception:
+                break
+            nxt_doc = getattr(nxt, "document", None) if (nxt and not getattr(nxt, "empty", False)) else None
+            nxt_name = (getattr(nxt_doc, "file_name", None) or "").lower().strip() if nxt_doc else ""
+            if not nxt_doc or nxt_name != f"{base_prefix}.{part_num:03d}":
+                break
+            psz = int(getattr(nxt_doc, "file_size", 0) or 0)
+            if psz <= 0:
+                break
+            parts_map.append({"msg_id": int(nxt.id), "start": total_zip_size, "end": total_zip_size + psz, "size": psz})
+            total_zip_size += psz
+            part_num += 1
+            next_id += 1
+
+    async def zip_read(off, length):
+        return await _music_read_parts_range(owner_id, chat_id, parts_map, off, length, fallback_client)
+
+    # 2. Fast PK magic check (skips MKV/MP4 videos renamed to .zip.001)
+    magic = await zip_read(0, 4)
+    if not magic.startswith(b"PK"):
+        return []
+
+    # 3. Read Central Directory from ZIP tail (uses streaming/zip_engine.py)
+    tail_len = min(262144, total_zip_size)
+    tail = await zip_read(total_zip_size - tail_len, tail_len)
+    if not tail:
+        return []
+    entries = _parse_central_directory_full(tail, total_zip_size - tail_len, total_zip_size)
+    if not entries:
+        return []
+
+    # 4. Separate streamable STORED audio tracks and optional album cover art
+    audio_entries = []
+    cover_candidates = []
+    deflated_audio_count = 0
+
+    for idx, e in enumerate(entries):
+        raw_name = e.get("name") or ""
+        if raw_name.endswith("/") or "__MACOSX/" in raw_name:
+            continue
+        base_file = raw_name.split("/")[-1].split("\\")[-1]
+        if not base_file or base_file.startswith("._"):
+            continue
+        low_file = base_file.lower()
+        ext = low_file.rsplit(".", 1)[-1] if "." in low_file else ""
+
+        if ext in MUSIC_VIDEO_EXTS:
+            continue
+        if ext in MUSIC_AUDIO_EXTS:
+            if e.get("method") == 0 and int(e.get("size") or 0) > 0:
+                audio_entries.append((idx, e, raw_name, base_file, ext))
+            else:
+                deflated_audio_count += 1
+        elif low_file.endswith(MUSIC_ZIP_COVER_EXTS) and e.get("method") == 0 and 0 < int(e.get("size") or 0) <= 5_000_000:
+            priority = 0 if any(k in low_file for k in ("cover", "folder", "front", "album", "artwork")) else 1
+            cover_candidates.append((priority, e, low_file))
+
+    if not audio_entries:
+        if deflated_audio_count > 0:
+            logger.info(f"📦 [MusicAddon] Skipped compressed (DEFLATE) ZIP '{zip_name}' ({deflated_audio_count} audio files; must be STORED/uncompressed to stream).")
+        return []
+
+    # Resolve optional cover image inside the ZIP once for the entire album
+    zip_cover = None
+    if cover_candidates:
+        cover_candidates.sort(key=lambda x: x[0])
+        _, cov_entry, cov_low = cover_candidates[0]
+        cov_res = await resolve_specific_zip_entry(zip_read, cov_entry)
+        if cov_res and cov_res.get("size", 0) > 0:
+            cov_mime = "image/png" if cov_low.endswith(".png") else ("image/webp" if cov_low.endswith(".webp") else "image/jpeg")
+            zip_cover = {
+                "offset": int(cov_res["data_offset"]),
+                "size": int(cov_res["size"]),
+                "mime": cov_mime,
+            }
+
+    zip_album_fallback = re.sub(r"\.zip(\.\d{3})?$", "", zip_name, flags=re.I).strip()
+    msg_text = msg.caption or msg.text or ""
+    keep = any(flag in msg_text.lower() for flag in ("/keep", "/ig", "#keep"))
+    is_split = len(parts_map) > 1
+    results = []
+
+    for idx, entry, raw_name, base_file, ext in audio_entries:
+        if MUSIC_STATE["stop_requested"]:
+            break
+        tid = _make_track_id(chat_id, msg.id, zip_idx=idx)
+        if tid in MUSIC_TRACK_BY_ID:
+            continue
+
+        resolved = await resolve_specific_zip_entry(zip_read, entry)
+        if not resolved or int(resolved.get("size") or 0) <= 0:
+            continue
+
+        data_offset = int(resolved["data_offset"])
+        track_size = int(resolved["size"])
+        MUSIC_STATE["current_item"] = f"#{msg.id} [ZIP] • {base_file[:50]}"
+
+        fallback_title, fallback_artist = _music_parse_filename_fallback(base_file)
+        folder_parts = [p for p in raw_name.replace("\\", "/").split("/")[:-1] if p]
+        album = folder_parts[-1] if folder_parts else (zip_album_fallback or None)
+
+        title = fallback_title
+        artist = fallback_artist
+        has_title_tag = False
+        has_artist_tag = False
+        tag_source = "filename"
+        duration = None
+        sample_rate = None
+        bit_depth = None
+        isrc = None
+        bitrate = None
+        parsed_codec = None
+        has_ec3_atom = False
+        has_alac_atom = False
+        is_mp4 = ext in ("m4a", "m4b", "m4p")
+
+        try:
+            sniff_len = min(131072, track_size)
+            header_buf = await zip_read(data_offset, sniff_len)
+            if header_buf:
+                MUSIC_TAG_SLICE_CACHE.set(tid, header_buf[:MUSIC_TAG_SLICE_BYTES])
+                if is_mp4:
+                    if any(atom in header_buf for atom in (b"ec-3", b"dec3", b"damf", b"SpatialAudio")):
+                        has_ec3_atom = True
+                    elif b"alac" in header_buf:
+                        has_alac_atom = True
+                    if not has_ec3_atom and _has_eac3_sync_words(header_buf):
+                        has_ec3_atom = True
+                    duration = _parse_mp4_duration(header_buf)
+                    if (not has_ec3_atom or not duration) and track_size > 131072 and b"moov" not in header_buf:
+                        t_len = min(131072, track_size)
+                        t_buf = await zip_read(data_offset + track_size - t_len, t_len)
+                        if t_buf:
+                            if any(atom in t_buf for atom in (b"ec-3", b"dec3", b"damf", b"SpatialAudio")):
+                                has_ec3_atom = True
+                            elif b"alac" in t_buf:
+                                has_alac_atom = True
+                            if not duration:
+                                duration = _parse_mp4_duration(t_buf)
+
+                meta = await asyncio.to_thread(_parse_audio_header_sync, header_buf, base_file)
+                if meta.get("title"):
+                    title = meta["title"]
+                    has_title_tag = True
+                    tag_source = "header"
+                if meta.get("artist") and meta["artist"].strip().lower() not in ("unknown", "unknown artist", "<unknown>"):
+                    artist = meta["artist"]
+                    has_artist_tag = True
+                    tag_source = "header"
+                if meta.get("album"):
+                    album = meta["album"]
+                if meta.get("isrc"):
+                    isrc = meta["isrc"]
+                if meta.get("sampleRate"):
+                    sample_rate = meta["sampleRate"]
+                if meta.get("bitDepth"):
+                    bit_depth = meta["bitDepth"]
+                if not duration and meta.get("duration"):
+                    duration = meta["duration"]
+                if meta.get("bitrate"):
+                    bitrate = meta["bitrate"]
+                if meta.get("codec"):
+                    parsed_codec = meta["codec"]
+        except Exception:
+            pass
+
+        raw_kbps = round((track_size * 8) / (duration * 1000)) if (track_size and duration) else 0
+        is_atmos = bool(
+            has_ec3_atom
+            or MUSIC_ATMOS_RE.search(base_file)
+            or MUSIC_ATMOS_RE.search(title)
+            or (parsed_codec and MUSIC_ATMOS_RE.search(parsed_codec))
+            or ext in ("ec3", "eac3")
+            or (is_mp4 and 650 <= raw_kbps <= 950 and not has_alac_atom)
+        )
+
+        fmt_name = MUSIC_EXT_TO_FORMAT.get(ext, ext)
+        if is_atmos:
+            fmt_name = "eac3-joc"
+            sample_rate = sample_rate or 48000
+            bit_depth = bit_depth or 16
+        elif fmt_name == "m4a" and (
+            has_alac_atom
+            or (parsed_codec and "alac" in parsed_codec.lower())
+            or raw_kbps > 500
+            or bit_depth in (16, 24)
+        ):
+            fmt_name = "alac"
+            bit_depth = bit_depth or (24 if raw_kbps > 2000 else 16)
+            sample_rate = sample_rate or 48000
+
+        if is_atmos:
+            quality_text = "Dolby Atmos"
+        elif fmt_name in ("dsf", "dff"):
+            quality_text = f"DSD ({fmt_name.upper()}) Hi-Res"
+        elif bit_depth and sample_rate:
+            quality_text = f"{bit_depth}-bit / {sample_rate / 1000:.1f}kHz {fmt_name.upper()}"
+        elif fmt_name in MUSIC_LOSSLESS_FORMATS:
+            quality_text = f"16-bit / 44.1kHz {fmt_name.upper()} Lossless"
+        else:
+            quality_text = f"{fmt_name.upper()} ({raw_kbps or 320}kbps)"
+
+        track = {
+            "id": tid,
+            "chat_id": int(chat_id),
+            "msg_id": int(msg.id),
+            "topic_id": int(topic_id) if topic_id is not None else None,
+            "source_key": source_key or _make_source_key(chat_id, topic_id),
+            "is_zip_entry": True,
+            "zip_idx": int(idx),
+            "zip_data_offset": data_offset,
+            "zip_parts": parts_map if is_split else None,
+            "zip_cover_offset": zip_cover["offset"] if zip_cover else None,
+            "zip_cover_size": zip_cover["size"] if zip_cover else None,
+            "zip_cover_mime": zip_cover["mime"] if zip_cover else None,
+            "title": title or fallback_title,
+            "artist": _music_format_artist(artist or "Unknown Artist"),
+            "album": album,
+            "duration": duration,
+            "format": fmt_name,
+            "sampleRate": sample_rate,
+            "bitDepth": bit_depth,
+            "bitrate": bitrate,
+            "quality": quality_text,
+            "isrc": isrc,
+            "hasArtwork": bool(zip_cover or getattr(doc, "thumbs", None)),
+            "sizeBytes": track_size,
+            "fileName": base_file,
+            "mimeType": _music_guess_mime(ext, is_atmos=is_atmos),
+            "isAtmos": True if is_atmos else None,
+            "audioModes": ["DOLBY_ATMOS"] if is_atmos else None,
+            "audioMode": "DOLBY_ATMOS" if is_atmos else None,
+            "tagged": bool(has_title_tag and has_artist_tag),
+            "tag_source": tag_source,
+            "keep": True if keep else None,
+        }
+        results.append(_music_index_keywords({k: v for k, v in track.items() if v is not None}))
+
+    return results
 
 # ------------------------------------------------------------------------------
 # Quality Scoring, Deduplication & Search Engine
@@ -773,8 +1139,10 @@ def _music_quality_score(track):
     if track.get("isAtmos") or track.get("format") == "eac3-joc" or track.get("quality") == "Dolby Atmos":
         return 9_000_000 + int(track.get("sizeBytes") or 0)
     fmt = (track.get("format") or "").lower()
-    if fmt in ("flac", "wav", "alac"):
-        return 1_000_000 + (int(track.get("bitDepth") or 16) * int(track.get("sampleRate") or 44100))
+    if fmt in ("dsf", "dff"):
+        return 8_000_000 + int(track.get("sizeBytes") or 0)
+    if fmt in MUSIC_LOSSLESS_FORMATS:
+        return 1_000_000 + (int(track.get("bitDepth") or 16) * int(track.get("sampleRate") or 44100))))
     raw_kbps = int(track.get("bitrate") or 0)
     if not raw_kbps:
         if track.get("sizeBytes") and track.get("duration"):
@@ -987,9 +1355,10 @@ def _music_search_tracks(q, prefers_atmos=False, target_dur=None):
 def _music_format_track_for_client(t, base_url):
     is_atmos = bool(t.get("isAtmos"))
     fmt = (t.get("format") or "").lower()
-    is_lossless = fmt in ("flac", "alac", "wav")
+    is_lossless = fmt in MUSIC_LOSSLESS_FORMATS
     is_hires = is_lossless and (
-        (t.get("bitDepth") and t["bitDepth"] > 16)
+        fmt in ("dsf", "dff")
+        or (t.get("bitDepth") and t["bitDepth"] > 16)
         or (t.get("sampleRate") and t["sampleRate"] > 44100)
     )
     tier = "DOLBY_ATMOS" if is_atmos else ("HI_RES" if is_hires else ("LOSSLESS" if is_lossless else "HIGH"))
@@ -1292,8 +1661,8 @@ def _raw_msg_is_audio_candidate(rm):
         or mime.startswith("audio/")
         or mime in ("application/ogg", "application/x-flac")
         or ext in MUSIC_AUDIO_EXTS
+        or _music_is_zip_filename(fname)
     )
-
 
 async def _iter_source_messages(client, chat_id, topic_id=None, start_after_id=0, owner_id=0):
     """
@@ -1410,7 +1779,7 @@ async def _iter_source_messages(client, chat_id, topic_id=None, start_after_id=0
                 yield ("non_audio", int(rm.id))
                 continue
             tid = _make_track_id(chat_id, rm.id)
-            if tid in MUSIC_TRACK_BY_ID:
+            if tid in MUSIC_TRACK_BY_ID or (int(chat_id), int(rm.id)) in MUSIC_INDEXED_ZIP_MSGS:
                 yield ("existing", int(rm.id))
                 continue
             fetch_ids.append(int(rm.id))
@@ -1515,7 +1884,27 @@ async def _scan_single_source(client, src, mode="resume"):
             else:
                 msg = item
                 tid = _make_track_id(chat_id, msg.id)
-                if not _music_is_audio_message(msg):
+                if _music_is_zip_message(msg):
+                    if (int(chat_id), int(msg.id)) in MUSIC_INDEXED_ZIP_MSGS:
+                        src["skipped_existing"] = int(src.get("skipped_existing") or 0) + 1
+                    else:
+                        zname = getattr(msg.document, "file_name", None) or f"zip_{msg.id}.zip"
+                        MUSIC_STATE["current_item"] = f"#{msg.id} [ZIP] • {zname[:50]}"
+                        try:
+                            zip_tracks = await parse_music_zip_message(
+                                msg, client, chat_id, topic_id=topic_id, source_key=source_key
+                            )
+                            if not zip_tracks:
+                                src["skipped_non_audio"] = int(src.get("skipped_non_audio") or 0) + 1
+                            else:
+                                MUSIC_INDEXED_ZIP_MSGS.add((int(chat_id), int(msg.id)))
+                                for zt in zip_tracks:
+                                    MUSIC_TRACK_INDEX.append(zt)
+                                    MUSIC_TRACK_BY_ID[zt["id"]] = zt
+                                    batch_upsert.append(_music_strip_internal_fields(zt))
+                        except Exception as parse_err:
+                            _music_record_scan_error(src, msg.id, zname, parse_err)
+                elif not _music_is_audio_message(msg):
                     src["skipped_non_audio"] = int(src.get("skipped_non_audio") or 0) + 1
                 elif tid in MUSIC_TRACK_BY_ID:
                     src["skipped_existing"] = int(src.get("skipped_existing") or 0) + 1
@@ -1660,7 +2049,8 @@ async def _music_realtime_handler(client, message):
         cfg = MUSIC_STATE.get("config") or {}
         if not cfg.get("enabled") or not cfg.get("auto_scan_new", True):
             return
-        if not message.chat or not _music_is_audio_message(message):
+        is_zip_msg = _music_is_zip_message(message)
+        if not message.chat or (not is_zip_msg and not _music_is_audio_message(message)):
             return
 
         chat_id = int(message.chat.id)
@@ -1681,6 +2071,25 @@ async def _music_realtime_handler(client, message):
         _MUSIC_LIVE_INFLIGHT.add(tid)
 
         async with _MUSIC_LIVE_SEM:
+            if is_zip_msg:
+                if (chat_id, int(message.id)) in MUSIC_INDEXED_ZIP_MSGS:
+                    return
+                zip_tracks = await parse_music_zip_message(
+                    message, client, chat_id, topic_id=matched_src.get("topic_id"), source_key=matched_src["key"]
+                )
+                if not zip_tracks:
+                    return
+                for zt in zip_tracks:
+                    MUSIC_TRACK_INDEX.insert(0, zt)
+                if message.id > int(matched_src.get("highest_msg_id") or 0):
+                    matched_src["highest_msg_id"] = int(message.id)
+                _music_recalc_source_counts(matched_src)
+                _music_sync_memory_structures()
+                await db.bulk_upsert_music_tracks([_music_strip_internal_fields(zt) for zt in zip_tracks])
+                await _music_save_config_safe(cfg)
+                logger.info(f"📦 [MusicAddon] Live-indexed {len(zip_tracks)} track(s) from ZIP in {matched_src['title']}")
+                return
+
             if tid in MUSIC_TRACK_BY_ID:
                 return
             track = await parse_music_track_message(
@@ -1691,7 +2100,7 @@ async def _music_realtime_handler(client, message):
 
             if cfg.get("auto_dedupe") and not track.get("keep"):
                 existing_dup = next(
-                    (t for t in MUSIC_TRACK_INDEX if not t.get("keep") and _music_is_duplicate(t, track)),
+                    (t for t in MUSIC_TRACK_INDEX if not t.get("keep") and not t.get("is_zip_entry") and _music_is_duplicate(t, track)),
                     None,
                 )
                 if existing_dup:
@@ -1752,7 +2161,7 @@ async def deduplicate_music_library(delete_from_telegram=True):
     kept = []
     removed = []
     for track in sorted_tracks:
-        if track.get("keep"):
+        if track.get("keep") or track.get("is_zip_entry"):
             kept.append(track)
             continue
         dup = next((k for k in kept if not k.get("keep") and _music_is_duplicate(k, track)), None)
@@ -1821,9 +2230,11 @@ async def _music_prewarm_preamble(track_id):
             owner_id = int(MUSIC_STATE.get("owner_user_id") or 0)
             pool, _ = await _get_working_tg_pool(owner_id, chat_id, msg_id)
             primary = pool[0] if pool else (await _music_get_history_client() or app)
-            parts = [{"msg_id": msg_id, "start": 0, "end": max(total_size, target_len), "size": max(total_size, target_len)}]
+            zip_offset = int(track.get("zip_data_offset") or 0)
+            end_need = zip_offset + max(total_size, target_len)
+            parts = track.get("zip_parts") or [{"msg_id": msg_id, "start": 0, "end": end_need, "size": end_need}]
             buf = bytearray()
-            async for chunk in parallel_stream_generator(primary, chat_id, parts, 0, target_len, valid_pool=pool):
+            async for chunk in parallel_stream_generator(primary, chat_id, parts, zip_offset, target_len, valid_pool=pool):
                 buf.extend(chunk)
                 if len(buf) >= target_len:
                     break
@@ -2133,6 +2544,18 @@ async def _music_fetch_artwork_bytes(tid):
     owner_id = int(MUSIC_STATE.get("owner_user_id") or 0)
     pool, _ = await _get_working_tg_pool(owner_id, chat_id, msg_id)
     client = pool[0] if pool else (await _music_get_history_client() or app)
+
+    # 1. If album cover exists inside the STORED ZIP, stream those exact bytes
+    if track.get("zip_cover_offset") is not None and int(track.get("zip_cover_size") or 0) > 0:
+        cov_off = int(track["zip_cover_offset"])
+        cov_sz = int(track["zip_cover_size"])
+        parts = track.get("zip_parts") or [{"msg_id": msg_id, "start": 0, "end": cov_off + cov_sz, "size": cov_off + cov_sz}]
+        raw_img = await _music_read_parts_range(owner_id, chat_id, parts, cov_off, cov_sz, client)
+        if raw_img:
+            MUSIC_ARTWORK_CACHE.set(str(tid), raw_img)
+            return raw_img
+
+    # 2. Fallback to Telegram message thumbnail
     msg = await get_client_msg(client, chat_id, msg_id)
     media = msg.audio or msg.document
     thumbs = getattr(media, "thumbs", None) or []
@@ -2143,7 +2566,6 @@ async def _music_fetch_artwork_bytes(tid):
     if raw_jpg:
         MUSIC_ARTWORK_CACHE.set(str(tid), raw_jpg)
     return raw_jpg
-
 
 async def _music_artwork_handler(request):
     if not _music_check_secret(request):
@@ -2177,8 +2599,9 @@ async def _music_stream_audio(track_id, request):
     pool, _ = await _get_working_tg_pool(owner_id, chat_id, msg_id)
     primary = pool[0] if pool else (await _music_get_history_client() or app)
 
+    zip_offset = int(track.get("zip_data_offset") or 0)
     total_size = int(track.get("sizeBytes") or 0)
-    if total_size <= 0:
+    if total_size <= 0 and not track.get("is_zip_entry"):
         try:
             msg = await get_client_msg(primary, chat_id, msg_id)
             media = msg.audio or msg.document
@@ -2257,8 +2680,8 @@ async def _music_stream_audio(track_id, request):
 
     rem_start = start + bytes_sent
     rem_len = bytes_needed - bytes_sent
-    parts_map = [{"msg_id": msg_id, "start": 0, "end": total_size, "size": total_size}]
-    gen = parallel_stream_generator(primary, chat_id, parts_map, rem_start, rem_len, valid_pool=pool)
+    parts_map = track.get("zip_parts") or [{"msg_id": msg_id, "start": 0, "end": zip_offset + total_size, "size": zip_offset + total_size}]
+    gen = parallel_stream_generator(primary, chat_id, parts_map, zip_offset + rem_start, rem_len, valid_pool=pool)
 
     cache_acc = bytearray(preamble) if (start == 0 and preamble) else bytearray()
     should_cache = (start == 0 and len(cache_acc) < MUSIC_FAST_START_BYTES)
