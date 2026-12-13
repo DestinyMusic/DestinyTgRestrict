@@ -913,6 +913,7 @@
             <div class="sidebar-group-label">Media Studio</div>
             <div class="menu-item" onclick="switchView('theater', 'Media Theater')">🍿 Media Theater</div>
             <div class="menu-item" onclick="switchView('music', 'Music Server')">🎵 Music Server</div>
+            <div class="menu-item" onclick="switchView('video', 'Cinema / Stremio')">🎬 Cinema / Stremio</div>
             <div class="menu-item" onclick="switchView('editor', 'Media Editor')">🛠️ Media Editor</div>
             <div class="menu-item" onclick="switchView('mediainfo', 'Media Inspector')">🔍 Media Inspector</div>
             <div class="menu-item" onclick="switchView('spectrogram', 'Audio Spectrogram')">📉 Audio Spectrogram</div>
@@ -2097,7 +2098,178 @@
                     </div>
                 </div>
             </div>
-                        
+
+            <!-- 🎬 CINEMA / STREMIO SERVER VIEW -->
+            <div id="view-video" class="view-section">
+                <div class="section-title">
+                    <span>🎬 Cinema / Stremio Server</span>
+                    <button class="primary-btn" style="width: auto; padding: 8px 14px; font-size: 11px;" onclick="loadVideoAddonConfig()">🔄 Refresh</button>
+                </div>
+
+                <div class="grid">
+                    <div class="card">
+                        <div class="card-label">Server Status</div>
+                        <div class="card-stat" id="video-status-badge" style="font-size: 16px;">Loading...</div>
+                    </div>
+                    <div class="card">
+                        <div class="card-label">Indexed Videos</div>
+                        <div class="card-stat" id="video-total-count">0</div>
+                        <div id="video-type-breakdown" style="font-size: 11px; color: var(--subtext); margin-top: 4px;">🎬 0 Movies • 📺 0 Series • 🎌 0 Anime</div>
+                    </div>
+                    <div class="card">
+                        <div class="card-label">TMDB / AniList Match</div>
+                        <div class="card-stat" id="video-matched-count" style="font-size: 18px;">0</div>
+                        <div id="video-unmatched-summary" style="font-size: 11px; color: var(--subtext); margin-top: 4px;">⚠️ 0 Unmatched</div>
+                    </div>
+                    <div class="card">
+                        <div class="card-label">Stream Pool</div>
+                        <div class="card-stat" id="video-pool-count" style="font-size: 16px;">0 bots</div>
+                    </div>
+                </div>
+
+                <div class="card" style="margin-bottom: 20px;">
+                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">📡 Movies, Series & Anime Channels</h3>
+                    <p style="font-size: 12px; color: var(--subtext); margin-top: 0;">Select a category and add channels, groups, or forum topics (<code>-100123</code>, <code>@chan</code>, <code>-100999/42</code>).</p>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px;">
+                        <select id="video-source-category" style="padding: 11px 12px; border-radius: 12px; border: 1.5px solid var(--card-border); background: var(--bg); color: var(--text); font-weight: 700;">
+                            <option value="auto">🤖 Auto-Detect</option>
+                            <option value="movie">🎬 Movies</option>
+                            <option value="series">📺 Series</option>
+                            <option value="anime">🎌 Anime</option>
+                        </select>
+                        <input type="text" id="video-add-source-input" placeholder="-100123456, @movies_chan, -100999/42" style="flex: 1; min-width: 180px; padding: 11px 14px; border-radius: 12px; border: 1.5px solid var(--card-border); background: var(--bg); color: var(--text);">
+                        <button type="button" class="primary-btn" style="width: auto; padding: 0 18px;" onclick="addVideoSource()">➕ Add</button>
+                    </div>
+
+                    <div id="video-live-item" style="display: none; font-size: 11.5px; color: #38bdf8; font-family: monospace; background: rgba(56,189,248,0.1); border: 1px solid rgba(56,189,248,0.3); padding: 8px 12px; border-radius: 10px; margin-bottom: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"></div>
+
+                    <div id="video-sources-list" style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px;">
+                        <div style="color: var(--subtext); font-size: 12px;">No cinema sources added yet.</div>
+                    </div>
+
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button type="button" class="primary-btn" style="flex: 1; min-width: 130px; background: linear-gradient(135deg, #10b981, #059669);" onclick="controlVideoScan('resume')">▶️ Start / Resume</button>
+                        <button type="button" class="primary-btn" style="flex: 1; min-width: 110px; background: linear-gradient(135deg, #ef4444, #dc2626);" onclick="controlVideoScan('stop')">⏹️ Stop / Pause</button>
+                        <button type="button" class="primary-btn" style="flex: 1; min-width: 120px; background: linear-gradient(135deg, #8b5cf6, #6366f1);" onclick="controlVideoScan('full')">🔄 Full Rescan</button>
+                        <button type="button" class="primary-btn" style="flex: 1; min-width: 130px; background: linear-gradient(135deg, #f59e0b, #d97706);" onclick="controlVideoScan('remeta')">✨ Refresh TMDB/AniList</button>
+                    </div>
+                </div>
+
+                <div class="card" style="margin-bottom: 20px;">
+                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">🔑 Stremio, Public Metadata & Custom API Keys</h3>
+                    <div style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px;">
+                        <label style="display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 700; cursor: pointer;">
+                            <input type="checkbox" id="video-enabled" style="width: 18px; height: 18px; accent-color: var(--accent);">
+                            Enable Cinema Server (Stremio / Nuvio / WebDAV / M3U)
+                        </label>
+                        <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--subtext); cursor: pointer;">
+                            <input type="checkbox" id="video-auto-scan" style="width: 18px; height: 18px; accent-color: var(--accent);" checked>
+                            Auto-Scan Live Messages
+                        </label>
+                        <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--subtext); cursor: pointer;">
+                            <input type="checkbox" id="video-cinemeta-enabled" style="width: 18px; height: 18px; accent-color: var(--accent);" checked>
+                            Public Cinemeta + IMDb Suggest (Movies/Series — No Key Needed)
+                        </label>
+                        <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--subtext); cursor: pointer;">
+                            <input type="checkbox" id="video-anilist-enabled" style="width: 18px; height: 18px; accent-color: var(--accent);" checked>
+                            Public AniList GraphQL (Anime — No Key Needed)
+                        </label>
+                        <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--subtext); cursor: pointer;">
+                            <input type="checkbox" id="video-kitsu-enabled" style="width: 18px; height: 18px; accent-color: var(--accent);" checked>
+                            Public Kitsu API (Anime kitsu: IDs — No Key Needed)
+                        </label>
+                        <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--subtext); cursor: pointer;">
+                            <input type="checkbox" id="video-jikan-enabled" style="width: 18px; height: 18px; accent-color: var(--accent);" checked>
+                            Public Jikan / MyAnimeList API (Anime — No Key Needed)
+                        </label>
+                    </div>
+
+                    <div class="input-group">
+                        <label>Addon Display Name (Shows as [Name] 1080p in Stremio / Nuvio)</label>
+                        <input type="text" id="video-addon-name" placeholder="Destiny TG" maxlength="32">
+                    </div>
+
+                    <div class="input-group">
+                        <label>TMDB API Key / Token (Optional) <span id="video-tmdb-badge" style="color:#94a3b8;"></span></label>
+                        <div style="display: flex; gap: 8px;">
+                            <input type="password" id="video-tmdb-key" placeholder="Paste TMDB v3 Key or v4 Token" style="flex: 1;">
+                            <button type="button" class="task-kill" onclick="clearVideoApiKey('clear_tmdb_key', 'TMDB')">🗑️ Remove</button>
+                        </div>
+                    </div>
+
+                    <div class="input-group">
+                        <label>OMDb API Key (Optional IMDb Fallback) <span id="video-omdb-badge" style="color:#94a3b8;"></span></label>
+                        <div style="display: flex; gap: 8px;">
+                            <input type="password" id="video-omdb-key" placeholder="Paste OMDb Key" style="flex: 1;">
+                            <button type="button" class="task-kill" onclick="clearVideoApiKey('clear_omdb_key', 'OMDb')">🗑️ Remove</button>
+                        </div>
+                    </div>
+
+                    <div class="input-group">
+                        <label>MyAnimeList Client ID (Optional) <span id="video-mal-badge" style="color:#94a3b8;"></span></label>
+                        <div style="display: flex; gap: 8px;">
+                            <input type="password" id="video-mal-cid" placeholder="Paste MAL Client ID" style="flex: 1;">
+                            <button type="button" class="task-kill" onclick="clearVideoApiKey('clear_mal_client_id', 'MAL')">🗑️ Remove</button>
+                        </div>
+                    </div>
+
+                    <div class="input-group">
+                        <label>Custom URL Secret</label>
+                        <div style="display: flex; gap: 8px;">
+                            <input type="text" id="video-secret-input" placeholder="e.g. my-cinema-secret" style="flex: 1;">
+                            <button type="button" class="primary-btn" style="width: auto; padding: 0 16px; background: #475569;" onclick="generateVideoSecret()">🎲 Random</button>
+                        </div>
+                    </div>
+
+                    <div class="input-group">
+                        <label>Public Base URL Override (Optional — auto-reuses Music HTTPS URL if blank)</label>
+                        <input type="url" id="video-public-url" placeholder="https://your-tunnel.trycloudflare.com">
+                    </div>
+
+                    <button type="button" class="primary-btn" onclick="saveVideoSettings()">💾 Save Cinema Settings</button>
+                </div>
+
+                <div class="card" style="margin-bottom: 20px;">
+                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">💾 Cinema Catalog Backup & Restore</h3>
+                    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                        <button type="button" class="primary-btn" style="flex: 1; min-width: 160px; background: linear-gradient(135deg, #0ea5e9, #2563eb);" onclick="downloadVideoBackup()">📥 Download Backup (.json.gz)</button>
+                        <input type="file" id="video-restore-file" accept=".gz,.json" style="display: none;" onchange="restoreVideoBackup(event)">
+                        <button type="button" class="primary-btn" style="flex: 1; min-width: 160px; background: linear-gradient(135deg, #10b981, #059669);" onclick="document.getElementById('video-restore-file').click()">📤 Restore Backup</button>
+                    </div>
+                </div>
+
+                <div class="card" id="video-urls-card" style="display: none;">
+                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">🔗 Install in Stremio, Infuse, VidHub & Kodi</h3>
+                    <a id="video-stremio-install-btn" href="#" class="primary-btn" style="display: block; text-align: center; text-decoration: none; margin-bottom: 14px; background: linear-gradient(135deg, #7c3aed, #4f46e5);">⚡ 1-Click Install in Stremio</a>
+                    <div class="input-group">
+                        <label>Stremio Addon Manifest URL</label>
+                        <div style="display: flex; gap: 8px;">
+                            <input type="text" id="video-manifest-url" readonly style="flex: 1; font-family: monospace; font-size: 12px;">
+                            <button type="button" class="primary-btn" style="width: auto; padding: 0 14px;" onclick="copyMusicField('video-manifest-url')">📋 Copy</button>
+                        </div>
+                    </div>
+                    <div class="input-group">
+                        <label>WebDAV URL (Infuse / VidHub / Kodi / Nova / VLC)</label>
+                        <div style="display: flex; gap: 8px;">
+                            <input type="text" id="video-webdav-url" readonly style="flex: 1; font-family: monospace; font-size: 12px;">
+                            <button type="button" class="primary-btn" style="width: auto; padding: 0 14px;" onclick="copyMusicField('video-webdav-url')">📋 Copy</button>
+                        </div>
+                    </div>
+                    <div class="input-group">
+                        <label>M3U Playlist URL (VLC / mpv / Kodi)</label>
+                        <div style="display: flex; gap: 8px;">
+                            <input type="text" id="video-m3u-url" readonly style="flex: 1; font-family: monospace; font-size: 12px;">
+                            <button type="button" class="primary-btn" style="width: auto; padding: 0 14px;" onclick="copyMusicField('video-m3u-url')">📋 Copy</button>
+                        </div>
+                    </div>
+                    <div style="text-align: center; margin-top: 14px;">
+                        <div style="display: inline-block; background: #fff; padding: 10px; border-radius: 14px;">
+                            <canvas id="video-manifest-qr" style="width: 180px; height: 180px; display: block;"></canvas>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
             <div id="view-admin" class="view-section">
                 <div class="section-title">👑 Admin Control Panel</div>
 
@@ -2779,6 +2951,7 @@
                 }
             }
             if (viewId === 'music') loadMusicAddonConfig();
+            if (viewId === 'video') loadVideoAddonConfig();
             if (viewId === 'admin') { loadAdminUsers(); loadUpdateStatus(); }
             if (viewId === 'globe') setTimeout(initWorldGlobe, 300); // 🟢 Boot Globe when tab opens
         }
@@ -8622,5 +8795,222 @@
             loadMusicAddonConfig();
         }
     </script>    
+
+    <script>
+        let videoPollTimer = null;
+
+        function generateVideoSecret() {
+            const bytes = new Uint8Array(6);
+            crypto.getRandomValues(bytes);
+            document.getElementById('video-secret-input').value = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+        }
+
+        function _renderVideoSources(sources, activeKey) {
+            const list = document.getElementById('video-sources-list');
+            if (!sources || !sources.length) {
+                list.innerHTML = '<div style="color: var(--subtext); font-size: 12px;">No cinema sources added yet.</div>';
+                return;
+            }
+            const catIcons = { movie: '🎬 MOVIES', series: '📺 SERIES', anime: '🎌 ANIME', auto: '🤖 AUTO' };
+            list.innerHTML = sources.map(s => {
+                let badgeColor = '#94a3b8', statusTxt = s.status || 'idle';
+                if (s.key === activeKey || s.status === 'scanning') { badgeColor = '#f59e0b'; statusTxt = `⏳ Scanning (msg #${s.resume_offset_id || 'start'})`; }
+                else if (s.completed) { badgeColor = '#10b981'; statusTxt = `✅ Completed (up to #${s.resume_offset_id || s.highest_msg_id || 0})`; }
+                else if (s.status === 'paused') { badgeColor = '#38bdf8'; statusTxt = `⏸ Paused @ #${s.resume_offset_id}`; }
+                else if (s.status === 'error') { badgeColor = '#ef4444'; statusTxt = `❌ Error: ${s.last_error || 'Check access'}`; }
+
+                const catBadge = catIcons[s.category || 'auto'] || '🤖 AUTO';
+                return `
+                    <div class="task-row" style="margin-bottom: 0; padding: 12px 14px;">
+                        <div style="flex: 1; min-width: 0;">
+                            <div style="font-weight: 700; font-size: 13px; color: var(--text); word-break: break-word;">
+                                ${s.title || s.key}
+                                <span style="background: rgba(139,92,246,0.2); color: #c4b5fd; padding: 2px 7px; border-radius: 6px; font-size: 10px; margin-left: 6px;">${catBadge}</span>
+                            </div>
+                            <div style="font-size: 11px; color: var(--subtext); margin-top: 3px;"><code>${s.key}</code></div>
+                            <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; font-size: 10px; font-weight: 700;">
+                                <span style="background: rgba(56,189,248,0.14); color: #38bdf8; padding: 2px 7px; border-radius: 6px;">🔎 Scanned: ${s.scanned_count || 0}</span>
+                                <span style="background: rgba(16,185,129,0.14); color: #10b981; padding: 2px 7px; border-radius: 6px;">✅ Indexed: ${s.indexed_count || 0}</span>
+                                <span style="background: rgba(139,92,246,0.14); color: #c4b5fd; padding: 2px 7px; border-radius: 6px;">✨ Matched: ${s.matched_count || 0}</span>
+                                <span style="background: rgba(245,158,11,0.14); color: #fbbf24; padding: 2px 7px; border-radius: 6px;">⚠️ Unmatched: ${s.unmatched_count || 0}</span>
+                            </div>
+                            <div style="font-size: 11px; font-weight: 700; color: ${badgeColor}; margin-top: 4px;">${statusTxt}</div>
+                        </div>
+                        <div style="display: flex; gap: 6px; flex-shrink: 0;">
+                            <button type="button" class="task-kill" style="color: #10b981; border-color: rgba(16,185,129,0.4); background: rgba(16,185,129,0.12);" onclick="controlVideoScan('resume', '${s.key}')">▶️</button>
+                            <button type="button" class="task-kill" onclick="removeVideoSource('${s.key}')">🗑️</button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        async function loadVideoAddonConfig() {
+            if (!currentUser) return;
+            try {
+                const res = await fetch(`/api/video/config?user_id=${currentUser}`);
+                const d = await res.json();
+                if (d.status !== 'success') {
+                    document.getElementById('video-status-badge').innerHTML = `<span style="color:#ef4444;">${d.message || 'Admin Only'}</span>`;
+                    return;
+                }
+                document.getElementById('video-enabled').checked = Boolean(d.enabled);
+                document.getElementById('video-auto-scan').checked = Boolean(d.auto_scan_new);
+                document.getElementById('video-cinemeta-enabled').checked = Boolean(d.cinemeta_enabled);
+                document.getElementById('video-anilist-enabled').checked = Boolean(d.anilist_enabled);
+                document.getElementById('video-kitsu-enabled').checked = Boolean(d.kitsu_enabled);
+                document.getElementById('video-jikan-enabled').checked = Boolean(d.jikan_enabled);
+                if (document.activeElement?.id !== 'video-addon-name') document.getElementById('video-addon-name').value = d.addon_name || 'Destiny TG';
+                if (document.activeElement?.id !== 'video-secret-input') document.getElementById('video-secret-input').value = d.url_secret || '';
+                if (document.activeElement?.id !== 'video-public-url') document.getElementById('video-public-url').value = d.public_url || '';
+
+                const setKeyBadge = (id, active, hint) => {
+                    const el = document.getElementById(id);
+                    if (!el) return;
+                    el.innerText = active ? '✅ Custom Key Saved' : `(${hint})`;
+                    el.style.color = active ? '#10b981' : '#94a3b8';
+                };
+                setKeyBadge('video-tmdb-badge', d.tmdb_api_key_set, 'Using Public Cinemeta/IMDb');
+                setKeyBadge('video-omdb-badge', d.omdb_api_key_set, 'Optional');
+                setKeyBadge('video-mal-badge', d.mal_client_id_set, 'Using Public Jikan');
+
+                document.getElementById('video-total-count').innerText = d.total_videos || 0;
+                document.getElementById('video-type-breakdown').innerText = `🎬 ${d.movies_count || 0} Movies • 📺 ${d.series_count || 0} Series • 🎌 ${d.anime_count || 0} Anime`;
+                document.getElementById('video-matched-count').innerText = d.matched_count || 0;
+                document.getElementById('video-unmatched-summary').innerText = `⚠️ ${d.unmatched_count || 0} Unmatched`;
+                document.getElementById('video-pool-count').innerText = `${d.stream_bots_count || 0} bots`;
+
+                const liveEl = document.getElementById('video-live-item');
+                if (d.scanning && d.current_item) { liveEl.style.display = 'block'; liveEl.innerText = `⚡ Processing: ${d.current_item}`; }
+                else liveEl.style.display = 'none';
+
+                const badge = document.getElementById('video-status-badge');
+                if (d.scanning) {
+                    badge.innerHTML = d.flood_wait_sec > 0
+                        ? `<span style="color:#fb7185;">🚦 FloodWait (${d.flood_wait_sec}s)</span>`
+                        : `<span style="color:#f59e0b;">⏳ Scanning: ${d.active_source_title || '...'}</span>`;
+                    if (!videoPollTimer && document.getElementById('view-video').classList.contains('active')) {
+                        videoPollTimer = setInterval(() => {
+                            if (document.getElementById('view-video').classList.contains('active')) loadVideoAddonConfig();
+                            else { clearInterval(videoPollTimer); videoPollTimer = null; }
+                        }, 3000);
+                    }
+                } else {
+                    if (videoPollTimer) { clearInterval(videoPollTimer); videoPollTimer = null; }
+                    badge.innerHTML = d.ready ? `<span style="color:#10b981;">✅ Online (${(d.sources || []).length} sources)</span>` : `<span style="color:#94a3b8;">⏸ Inactive</span>`;
+                }
+
+                _renderVideoSources(d.sources || [], d.active_source_key);
+
+                const card = document.getElementById('video-urls-card');
+                if (d.enabled && d.manifest_url) {
+                    card.style.display = 'block';
+                    document.getElementById('video-manifest-url').value = d.manifest_url;
+                    document.getElementById('video-webdav-url').value = d.webdav_url || '';
+                    document.getElementById('video-m3u-url').value = d.m3u_url || '';
+                    document.getElementById('video-stremio-install-btn').href = d.stremio_install_url || '#';
+                    const canvas = document.getElementById('video-manifest-qr');
+                    if (canvas && typeof QRious !== 'undefined') {
+                        new QRious({ element: canvas, value: d.manifest_url, size: 180, background: 'white', foreground: 'black' });
+                    }
+                } else {
+                    card.style.display = 'none';
+                }
+            } catch (e) {
+                showToast('Failed to load Cinema Server config', 'error');
+            }
+        }
+
+        async function saveVideoSettings(extra = {}) {
+            const payload = {
+                user_id: currentUser,
+                enabled: document.getElementById('video-enabled').checked,
+                addon_name: document.getElementById('video-addon-name').value.trim() || 'Destiny TG',
+                auto_scan_new: document.getElementById('video-auto-scan').checked,
+                cinemeta_enabled: document.getElementById('video-cinemeta-enabled').checked,
+                anilist_enabled: document.getElementById('video-anilist-enabled').checked,
+                kitsu_enabled: document.getElementById('video-kitsu-enabled').checked,
+                jikan_enabled: document.getElementById('video-jikan-enabled').checked,
+                tmdb_api_key: document.getElementById('video-tmdb-key').value.trim(),
+                omdb_api_key: document.getElementById('video-omdb-key').value.trim(),
+                mal_client_id: document.getElementById('video-mal-cid').value.trim(),
+                url_secret: document.getElementById('video-secret-input').value.trim(),
+                public_url: document.getElementById('video-public-url').value.trim(),
+                ...extra
+            };
+            const res = await fetch('/api/video/settings', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+            });
+            const d = await res.json();
+            document.getElementById('video-tmdb-key').value = '';
+            document.getElementById('video-omdb-key').value = '';
+            document.getElementById('video-mal-cid').value = '';
+            showToast(d.message || 'Done', d.status === 'success' ? 'success' : 'error');
+            if (d.status === 'success') loadVideoAddonConfig();
+        }
+
+        async function clearVideoApiKey(flagName, label) {
+            if (!confirm(`Remove saved ${label} API key and fall back to public APIs?`)) return;
+            await saveVideoSettings({ [flagName]: true });
+        }
+
+        async function addVideoSource() {
+            const input = document.getElementById('video-add-source-input');
+            const source = input.value.trim();
+            const category = document.getElementById('video-source-category').value;
+            if (!source) return showToast('Enter a channel, group, or topic first.', 'error');
+            const res = await fetch('/api/video/sources/add', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ user_id: currentUser, source, category })
+            });
+            const d = await res.json();
+            showToast(d.message || 'Done', d.status === 'success' ? 'success' : 'error');
+            if (d.status === 'success') { input.value = ''; loadVideoAddonConfig(); }
+        }
+
+        async function removeVideoSource(key) {
+            if (!confirm(`Remove source ${key} and its indexed videos?`)) return;
+            const res = await fetch('/api/video/sources/remove', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ user_id: currentUser, key, delete_items: true })
+            });
+            const d = await res.json();
+            showToast(d.message || 'Removed', d.status === 'success' ? 'success' : 'error');
+            loadVideoAddonConfig();
+        }
+
+        async function controlVideoScan(action, sourceKey = null) {
+            if (action === 'full' && !confirm('Reset checkpoints and rescan all enabled cinema sources?')) return;
+            const res = await fetch('/api/video/scan', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ user_id: currentUser, action, source_key: sourceKey })
+            });
+            const d = await res.json();
+            showToast(d.message || 'Updated', d.status === 'success' ? 'success' : 'error');
+            setTimeout(loadVideoAddonConfig, 800);
+        }
+
+        function downloadVideoBackup() {
+            window.location.href = `/api/video/backup?user_id=${encodeURIComponent(currentUser)}`;
+        }
+
+        async function restoreVideoBackup(event) {
+            const file = event.target.files?.[0];
+            if (!file) return;
+            if (!confirm(`Restore backup "${file.name}" into MongoDB?`)) { event.target.value = ''; return; }
+            const form = new FormData();
+            form.append('file', file);
+            try {
+                const res = await fetch(`/api/video/restore?user_id=${encodeURIComponent(currentUser)}`, { method: 'POST', body: form });
+                const d = await res.json();
+                showToast(d.message || 'Restored', d.status === 'success' ? 'success' : 'error');
+                loadVideoAddonConfig();
+            } catch (e) {
+                showToast('Restore failed', 'error');
+            } finally {
+                event.target.value = '';
+            }
+        }
+    </script>
 </body>
 </html>
