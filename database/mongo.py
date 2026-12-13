@@ -428,9 +428,21 @@ class Database:
         if ops:
             await self.db.music_tracks.bulk_write(ops, ordered=False)
 
+    async def ensure_music_indexes(self):
+        try:
+            await self.db.music_tracks.create_index("id", unique=True, background=True)
+            await self.db.music_tracks.create_index("source_key", background=True)
+            await self.db.music_tracks.create_index("tagged", background=True)
+        except Exception as exc:
+            logger.warning(f"[MusicAddon] Index creation warning: {exc}")
+
     async def delete_music_tracks(self, ids: list):
         if ids:
             await self.db.music_tracks.delete_many({"id": {"$in": [str(x) for x in ids]}})
+
+    async def delete_music_tracks_by_source(self, source_key: str):
+        if source_key:
+            await self.db.music_tracks.delete_many({"source_key": str(source_key)})
 
     async def clear_music_tracks(self):
         await self.db.music_tracks.delete_many({})
