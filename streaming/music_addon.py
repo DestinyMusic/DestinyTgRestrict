@@ -535,6 +535,52 @@ def _parse_audio_header_sync(header_buf: bytes, file_name: str):
         pass
     return out
 
+def _parse_audio_tail_tags_sync(tail_buf: bytes):
+    """Extracts ID3v2 (DSF/AIFF/WAV) or APEv2 (WavPack/APE/Musepack) tags stored at the end of a file."""
+    out = {}
+    if not tail_buf:
+        return out
+    tags = None
+    try:
+        id3_pos = tail_buf.find(b"ID3")
+        if id3_pos != -1:
+            from mutagen.id3 import ID3
+            tags = ID3(io.BytesIO(tail_buf[id3_pos:]))
+        elif b"APETAGEX" in tail_buf:
+            from mutagen.apev2 import APEv2
+            tags = APEv2(io.BytesIO(tail_buf))
+    except Exception:
+        return out
+
+    if not tags:
+        return out
+
+    def _first(keys):
+        for k in keys:
+            if k in tags:
+                val = tags[k]
+                if isinstance(val, list) and val:
+                    val = val[0]
+                if hasattr(val, "text"):
+                    val = val.text[0] if isinstance(val.text, list) and val.text else val.text
+                if isinstance(val, bytes):
+                    val = val.decode("utf-8", errors="ignore")
+                s = str(val).strip()
+                if s:
+                    return s
+        return None
+
+    for field, keys in (
+        ("title", ["title", "TITLE", "Title", "TIT2"]),
+        ("artist", ["artist", "ARTIST", "Artist", "TPE1", "Album Artist", "ALBUMARTIST"]),
+        ("album", ["album", "ALBUM", "Album", "TALB"]),
+        ("isrc", ["isrc", "ISRC", "TSRC"]),
+    ):
+        val = _first(keys)
+        if val:
+            out[field] = val.upper() if field == "isrc" else val
+    return out
+
 
 def _music_is_zip_message(msg):
     if not msg or getattr(msg, "empty", False) or getattr(msg, "video", None):
@@ -688,9 +734,10 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
         size_bytes > 0
         and (
             is_mp4
-            or ext in ("flac", "wv", "ape", "aiff", "aif", "ogg", "opus", "wma", "asf", "mpc", "tta", "dsf", "dff", "ec3", "eac3")
+            or ext in ("flac", "wav", "wv", "ape", "aiff", "aif", "ogg", "opus", "wma", "asf", "mpc", "tta", "dsf", "dff", "ec3", "eac3")
             or not audio_obj
-            or (not getattr(audio_obj, "title", None) and not getattr(audio_obj, "performer", None))
+            or not has_title_tag
+            or not has_artist_tag
         )
     )
 
@@ -744,6 +791,24 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
                     bitrate = meta["bitrate"]
                 if meta.get("codec"):
                     parsed_codec = meta["codec"]
+
+                if (not has_title_tag or not has_artist_tag) and size_bytes > 131072 and ext in ("dsf", "dff", "aiff", "aif", "wav", "wv", "ape", "mpc"):
+                    t_len = min(131072, size_bytes)
+                    t_buf = await _music_sniff_chunk_with_pool(owner_id, chat_id, msg.id, size_bytes - t_len, t_len, fallback_client)
+                    if t_buf:
+                        t_meta = await asyncio.to_thread(_parse_audio_tail_tags_sync, t_buf)
+                        if t_meta.get("title") and not has_title_tag:
+                            title = t_meta["title"]
+                            has_title_tag = True
+                            tag_source = "tail"
+                        if t_meta.get("artist") and not has_artist_tag and t_meta["artist"].strip().lower() not in ("unknown", "unknown artist", "<unknown>"):
+                            artist = t_meta["artist"]
+                            has_artist_tag = True
+                            tag_source = "tail"
+                        if t_meta.get("album") and not album:
+                            album = t_meta["album"]
+                        if t_meta.get("isrc") and not isrc:
+                            isrc = t_meta["isrc"]
         except Exception:
             pass
 
@@ -1054,6 +1119,24 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
                     bitrate = meta["bitrate"]
                 if meta.get("codec"):
                     parsed_codec = meta["codec"]
+
+                if (not has_title_tag or not has_artist_tag) and track_size > 131072 and ext in ("dsf", "dff", "aiff", "aif", "wav", "wv", "ape", "mpc"):
+                    t_len = min(131072, track_size)
+                    t_buf = await zip_read(data_offset + track_size - t_len, t_len)
+                    if t_buf:
+                        t_meta = await asyncio.to_thread(_parse_audio_tail_tags_sync, t_buf)
+                        if t_meta.get("title") and not has_title_tag:
+                            title = t_meta["title"]
+                            has_title_tag = True
+                            tag_source = "tail"
+                        if t_meta.get("artist") and not has_artist_tag and t_meta["artist"].strip().lower() not in ("unknown", "unknown artist", "<unknown>"):
+                            artist = t_meta["artist"]
+                            has_artist_tag = True
+                            tag_source = "tail"
+                        if t_meta.get("album") and not album:
+                            album = t_meta["album"]
+                        if t_meta.get("isrc") and not isrc:
+                            isrc = t_meta["isrc"]
         except Exception:
             pass
 
@@ -1664,7 +1747,7 @@ def _raw_msg_is_audio_candidate(rm):
         or _music_is_zip_filename(fname)
     )
 
-async def _iter_source_messages(client, chat_id, topic_id=None, start_after_id=0, owner_id=0):
+async def _iter_source_messages(client, chat_id, topic_id=None, start_after_id=0, owner_id=0, rescan_untagged=False):
     """
     Oldest -> newest scanner (msg.id > start_after_id) using add_offset=-99, limit=100.
     Pre-filters non-audio and already-indexed tracks at raw MTProto level to cut RPCs by 50-95%.
@@ -1779,7 +1862,8 @@ async def _iter_source_messages(client, chat_id, topic_id=None, start_after_id=0
                 yield ("non_audio", int(rm.id))
                 continue
             tid = _make_track_id(chat_id, rm.id)
-            if tid in MUSIC_TRACK_BY_ID or (int(chat_id), int(rm.id)) in MUSIC_INDEXED_ZIP_MSGS:
+            existing_t = MUSIC_TRACK_BY_ID.get(tid)
+            if (existing_t and (not rescan_untagged or existing_t.get("tagged"))) or (int(chat_id), int(rm.id)) in MUSIC_INDEXED_ZIP_MSGS:
                 yield ("existing", int(rm.id))
                 continue
             fetch_ids.append(int(rm.id))
@@ -1799,7 +1883,10 @@ async def _iter_source_messages(client, chat_id, topic_id=None, start_after_id=0
 
 def _music_recalc_source_counts(src):
     skey = src["key"]
-    s_tracks = [t for t in MUSIC_TRACK_INDEX if t.get("source_key") == skey]
+    s_tracks = [
+        t for t in MUSIC_TRACK_INDEX
+        if t.get("source_key") == skey or (not t.get("source_key") and str(t.get("chat_id")) == skey)
+    ]
     src["indexed_count"] = len(s_tracks)
     src["tagged_count"] = sum(
         1 for t in s_tracks
@@ -1865,7 +1952,8 @@ async def _scan_single_source(client, src, mode="resume"):
 
     try:
         async for kind, item in _iter_source_messages(
-            client, chat_id, topic_id=topic_id, start_after_id=start_after_id, owner_id=owner_id
+            client, chat_id, topic_id=topic_id, start_after_id=start_after_id, owner_id=owner_id,
+            rescan_untagged=(mode == "full"),
         ):
             if MUSIC_STATE["stop_requested"]:
                 break
@@ -1906,7 +1994,7 @@ async def _scan_single_source(client, src, mode="resume"):
                             _music_record_scan_error(src, msg.id, zname, parse_err)
                 elif not _music_is_audio_message(msg):
                     src["skipped_non_audio"] = int(src.get("skipped_non_audio") or 0) + 1
-                elif tid in MUSIC_TRACK_BY_ID:
+                elif tid in MUSIC_TRACK_BY_ID and not (mode == "full" and not MUSIC_TRACK_BY_ID[tid].get("tagged")):
                     src["skipped_existing"] = int(src.get("skipped_existing") or 0) + 1
                 else:
                     media = getattr(msg, "audio", None) or getattr(msg, "document", None)
@@ -1917,6 +2005,8 @@ async def _scan_single_source(client, src, mode="resume"):
                             msg, client, chat_id, topic_id=topic_id, source_key=source_key
                         )
                         if parsed:
+                            if tid in MUSIC_TRACK_BY_ID:
+                                MUSIC_TRACK_INDEX[:] = [t for t in MUSIC_TRACK_INDEX if t["id"] != tid]
                             MUSIC_TRACK_INDEX.append(parsed)
                             MUSIC_TRACK_BY_ID[tid] = parsed
                             batch_upsert.append(_music_strip_internal_fields(parsed))
@@ -2285,6 +2375,8 @@ async def init_music_addon_service():
     if stored:
         MUSIC_TRACK_INDEX[:] = stored
         _music_sync_memory_structures()
+        for src in cfg.get("sources", []):
+            _music_recalc_source_counts(src)
         logger.info(f"🎵 [MusicAddon] Loaded {len(MUSIC_TRACK_INDEX)} tracks from MongoDB.")
 
     _music_refresh_source_chat_set()
@@ -2506,9 +2598,10 @@ async def _music_stream_meta_handler(request):
     base = _music_base_url(request)
     is_atmos = bool(track.get("isAtmos"))
     fmt = (track.get("format") or "flac").lower()
-    is_lossless = fmt in ("flac", "alac", "wav")
+    is_lossless = fmt in MUSIC_LOSSLESS_FORMATS
     is_hires = is_lossless and (
-        (track.get("bitDepth") and track["bitDepth"] > 16)
+        fmt in ("dsf", "dff")
+        or (track.get("bitDepth") and track["bitDepth"] > 16)
         or (track.get("sampleRate") and track["sampleRate"] > 44100)
     )
     tier = "DOLBY_ATMOS" if is_atmos else ("HI_RES" if is_hires else ("LOSSLESS" if is_lossless else "HIGH"))
@@ -2575,9 +2668,13 @@ async def _music_artwork_handler(request):
         raw_jpg = await _music_fetch_artwork_bytes(tid)
         if not raw_jpg:
             return web.Response(status=404, text="No artwork", headers=_music_cors_headers())
+        track = MUSIC_TRACK_BY_ID.get(tid) or {}
+        art_mime = track.get("zip_cover_mime") or (
+            "image/png" if raw_jpg[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+        )
         return web.Response(
             body=raw_jpg,
-            content_type="image/jpeg",
+            content_type=art_mime,
             headers=_music_cors_headers({"Cache-Control": "public, max-age=86400, immutable", "ETag": f'"{tid}-art"'}),
         )
     except Exception:
@@ -3069,12 +3166,25 @@ async def _api_music_get_config(request):
     uid = request["authenticated_user_id"]
     if not await db.is_user_admin(uid):
         return web.json_response({"status": "error", "message": "Admin access required."}, status=403)
-    cfg = await db.get_music_addon_config()
+    cfg = MUSIC_STATE.get("config")
+    if not cfg:
+        cfg = await db.get_music_addon_config()
+        MUSIC_STATE["config"] = cfg
     if not cfg.get("url_secret"):
         cfg["url_secret"] = secrets.token_hex(6)
-        await db.set_music_addon_config(cfg)
+        await _music_save_config_safe(cfg)
     cfg.setdefault("sources", [])
-    MUSIC_STATE["config"] = cfg
+    if MUSIC_TRACK_INDEX:
+        for src in cfg["sources"]:
+            _music_recalc_source_counts(src)
+    else:
+        for src in cfg["sources"]:
+            skey = src["key"]
+            tot_s = await db.db.music_tracks.count_documents({"source_key": skey})
+            tag_s = await db.db.music_tracks.count_documents({"source_key": skey, "tagged": True})
+            src["indexed_count"] = tot_s
+            src["tagged_count"] = tag_s
+            src["untagged_count"] = max(0, tot_s - tag_s)
     base = _music_base_url(request)
     owner_id = int(cfg.get("owner_user_id") or uid)
     return web.json_response({
@@ -3119,7 +3229,8 @@ async def _api_music_save_settings(request):
     if not await db.is_user_admin(uid):
         return web.json_response({"status": "error", "message": "Admin access required."}, status=403)
     data = await request.json()
-    cfg = await db.get_music_addon_config()
+    cfg = MUSIC_STATE.get("config") or await db.get_music_addon_config()
+    MUSIC_STATE["config"] = cfg
     cfg.setdefault("sources", [])
 
     raw_secret = str(data.get("url_secret", "")).strip()
@@ -3136,8 +3247,7 @@ async def _api_music_save_settings(request):
     cfg["auto_dedupe"] = bool(data.get("auto_dedupe", False))
     cfg["owner_user_id"] = int(uid)
 
-    await db.set_music_addon_config(cfg)
-    MUSIC_STATE["config"] = cfg
+    await _music_save_config_safe(cfg)
     MUSIC_STATE["owner_user_id"] = int(uid)
     MUSIC_STATE["ready"] = bool(cfg["enabled"])
 
@@ -3181,7 +3291,8 @@ async def _api_music_add_source(request):
         return web.json_response({"status": "error", "message": "Enter a channel ID, group ID, topic ID (-100.../topic), @username, or link."}, status=400)
 
     MUSIC_STATE["owner_user_id"] = int(uid)
-    cfg = await db.get_music_addon_config()
+    cfg = MUSIC_STATE.get("config") or await db.get_music_addon_config()
+    MUSIC_STATE["config"] = cfg
     cfg.setdefault("sources", [])
 
     # Support comma or newline separated bulk additions (e.g. channel1, channel2, -100.../42)
@@ -3203,8 +3314,7 @@ async def _api_music_add_source(request):
 
     if added:
         cfg["owner_user_id"] = int(uid)
-        await db.set_music_addon_config(cfg)
-        MUSIC_STATE["config"] = cfg
+        await _music_save_config_safe(cfg)
         _music_refresh_source_chat_set()
         if cfg.get("enabled"):
             await _music_bind_listeners()
@@ -3226,10 +3336,10 @@ async def _api_music_remove_source(request):
     key = str(data.get("key", "")).strip()
     delete_tracks = bool(data.get("delete_tracks", True))
 
-    cfg = await db.get_music_addon_config()
-    cfg["sources"] = [s for s in cfg.get("sources", []) if s.get("key") != key]
-    await db.set_music_addon_config(cfg)
+    cfg = MUSIC_STATE.get("config") or await db.get_music_addon_config()
     MUSIC_STATE["config"] = cfg
+    cfg["sources"] = [s for s in cfg.get("sources", []) if s.get("key") != key]
+    await _music_save_config_safe(cfg)
     _music_refresh_source_chat_set()
 
     if delete_tracks and key:
@@ -3332,6 +3442,9 @@ async def _api_music_backup_restore(request):
             await db.bulk_upsert_music_tracks(clean_tracks[i:i + 500])
         MUSIC_TRACK_INDEX[:] = clean_tracks
         _music_sync_memory_structures()
+        for src in (MUSIC_STATE.get("config") or {}).get("sources", []):
+            _music_recalc_source_counts(src)
+        await _music_save_config_safe()
 
     return web.json_response({
         "status": "success",
