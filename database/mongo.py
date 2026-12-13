@@ -446,5 +446,85 @@ class Database:
 
     async def clear_music_tracks(self):
         await self.db.music_tracks.delete_many({})
+
+    # --- VIDEO / STREMIO ADDON PERSISTENCE ---
+    async def get_video_addon_config(self):
+        doc = await self.db.config.find_one({"_id": "video_addon_config"}) or {}
+        doc.pop("_id", None)
+        return doc
+
+    async def set_video_addon_config(self, cfg: dict):
+        clean = {k: v for k, v in cfg.items() if k != "_id"}
+        await self.db.config.update_one({"_id": "video_addon_config"}, {"$set": clean}, upsert=True)
+
+    async def get_all_video_items(self):
+        items = []
+        async for doc in self.db.video_items.find({}):
+            doc.pop("_id", None)
+            items.append(doc)
+        return items
+
+    async def upsert_video_item(self, item: dict):
+        clean = {k: v for k, v in item.items() if k != "_id"}
+        await self.db.video_items.update_one({"id": str(clean["id"])}, {"$set": clean}, upsert=True)
+
+    async def bulk_upsert_video_items(self, items: list):
+        from pymongo import UpdateOne
+        ops = [
+            UpdateOne({"id": str(it["id"])}, {"$set": {k: v for k, v in it.items() if k != "_id"}}, upsert=True)
+            for it in items
+        ]
+        if ops:
+            await self.db.video_items.bulk_write(ops, ordered=False)
+
+    async def ensure_video_indexes(self):
+        try:
+            await self.db.video_items.create_index("id", unique=True, background=True)
+            await self.db.video_items.create_index("source_key", background=True)
+            await self.db.video_items.create_index("canonical_id", background=True)
+            await self.db.video_meta_cache.create_index("key", unique=True, background=True)
+        except Exception as exc:
+            logger.warning(f"[VideoAddon] Index creation warning: {exc}")
+
+    async def delete_video_items(self, ids: list):
+        if ids:
+            await self.db.video_items.delete_many({"id": {"$in": [str(x) for x in ids]}})
+
+    async def delete_video_items_by_source(self, source_key: str):
+        if source_key:
+            await self.db.video_items.delete_many({"source_key": str(source_key)})
+
+    async def clear_video_items(self):
+        await self.db.video_items.delete_many({})
+
+    async def get_video_meta_cache(self, key: str):
+        doc = await self.db.video_meta_cache.find_one({"key": str(key)})
+        return doc.get("meta") if doc else None
+
+    async def set_video_meta_cache(self, key: str, meta: dict):
+        await self.db.video_meta_cache.update_one(
+            {"key": str(key)},
+            {"$set": {"key": str(key), "meta": meta, "updated_at": int(time.time())}},
+            upsert=True,
+        )
+
+    async def clear_video_meta_cache(self):
+        await self.db.video_meta_cache.delete_many({})
+
+    async def get_all_video_meta_cache(self):
+        docs = []
+        async for doc in self.db.video_meta_cache.find({}):
+            doc.pop("_id", None)
+            docs.append(doc)
+        return docs
+
+    async def bulk_upsert_video_meta_cache(self, docs: list):
+        from pymongo import UpdateOne
+        ops = [
+            UpdateOne({"key": str(d["key"])}, {"$set": {k: v for k, v in d.items() if k != "_id"}}, upsert=True)
+            for d in docs if isinstance(d, dict) and d.get("key")
+        ]
+        if ops:
+            await self.db.video_meta_cache.bulk_write(ops, ordered=False)
         
 db = Database(DB_URI, DB_NAME)
