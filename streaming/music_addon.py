@@ -1,0 +1,2710 @@
+# ==============================================================================
+# --- MULTI-SOURCE BITCHORD, WEBDAV, OPENSUBSONIC & M3U MUSIC ENGINE ---
+# ==============================================================================
+import asyncio
+import base64
+import gzip
+import hashlib
+import html as _html
+import io
+import json
+import os
+import re
+import secrets
+import time
+from collections import OrderedDict
+from datetime import datetime
+from urllib.parse import quote, unquote
+
+from aiohttp import web
+from mutagen import File as MutagenFile
+from PIL import Image, ImageDraw
+from pyrogram import filters, raw
+from pyrogram.errors import FloodWait
+from pyrogram.handlers import MessageHandler
+
+MUSIC_ADDON_VERSION = "3.1.0"
+MUSIC_FAST_START_BYTES = 6 * 1024 * 1024  # 6 MB Fast-Start RAM cache
+MUSIC_TAG_SLICE_BYTES = 256 * 1024        # 256 KB tag/header slice cache
+
+MUSIC_AUDIO_EXTS = {"flac", "mp3", "m4a", "aac", "wav", "ogg", "opus", "alac", "ec3", "eac3"}
+MUSIC_VIDEO_EXTS = {"mp4", "mkv", "avi", "mov", "webm", "flv"}
+MUSIC_EXT_TO_FORMAT = {
+    "flac": "flac", "mp3": "mp3", "m4a": "m4a", "aac": "aac",
+    "wav": "wav", "ogg": "ogg", "opus": "opus", "alac": "alac",
+    "ec3": "eac3", "eac3": "eac3",
+}
+
+MUSIC_ATMOS_RE = re.compile(
+    r"\b(atmos|dolby\s*atmos|eac3[-\s]?joc|eac3|ec3|e-ac-3|spatial\s*audio)\b|\[atmos\]|\(atmos\)",
+    re.IGNORECASE,
+)
+
+MUSIC_COMPOSER_DUOS = [
+    (re.compile(r"vishal[-\s\u2013\u2014]+shekhar", re.I), "Vishal & Shekhar"),
+    (re.compile(r"sachin[-\s\u2013\u2014]+jigar", re.I), "Sachin & Jigar"),
+    (re.compile(r"salim[-\s\u2013\u2014]+sulaiman", re.I), "Salim & Sulaiman"),
+    (re.compile(r"shankar[-\s\u2013\u2014]+ehsaan[-\s\u2013\u2014]+loy", re.I), "Shankar & Ehsaan & Loy"),
+    (re.compile(r"ajay[-\s\u2013\u2014]+atul", re.I), "Ajay & Atul"),
+    (re.compile(r"sajid[-\s\u2013\u2014]+wajid", re.I), "Sajid & Wajid"),
+    (re.compile(r"nadeem[-\s\u2013\u2014]+shravan", re.I), "Nadeem & Shravan"),
+    (re.compile(r"jatin[-\s\u2013\u2014]+lalit", re.I), "Jatin & Lalit"),
+    (re.compile(r"anand[-\s\u2013\u2014]+milind", re.I), "Anand & Milind"),
+    (re.compile(r"laxmikant[-\s\u2013\u2014]+pyarelal", re.I), "Laxmikant & Pyarelal"),
+    (re.compile(r"kalyanji[-\s\u2013\u2014]+anandji", re.I), "Kalyanji & Anandji"),
+    (re.compile(r"shiv[-\s\u2013\u2014]+hari", re.I), "Shiv & Hari"),
+    (re.compile(r"raam[-\s\u2013\u2014]+laxman", re.I), "Raam & Laxman"),
+]
+
+_ARTIST_SEP_RE = re.compile(
+    r"\s*(?:[,&/;·|]|\band\b|\bx\b|\bvs\.?\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b)\s*",
+    re.I,
+)
+_BRACKETED_RE = re.compile(r"[(\[][^()\[\]]*[)\]]")
+_NOISE_WORDS_RE = re.compile(
+    r"\b(?:official|video|audio|lyrics|lyric|lyrical|song|songs|full|hd|hq|4k|mp3|flac|ost|soundtrack|remaster|remastered|atmos|dolby)\b",
+    re.I,
+)
+_VERSION_SUFFIX_RE = re.compile(
+    r"\s+[-\u2013\u2014]+\s+(?:new version|version|lofi|remix|acoustic|live|slowed|reverb|edit|revisited|unplugged|original mix|extended mix|deluxe).*$",
+    re.I,
+)
+_NORM_STRIP_PAREN_RE = re.compile(
+    r"\((?:from|official|audio|video|lyrics|full song|remastered|hd|hq|club mix|feat\.?|ft\.?|radio edit|clean|explicit|atmos|dolby\s*atmos).*?\)",
+    re.I,
+)
+_NORM_STRIP_BRACK_RE = re.compile(
+    r"\[(?:from|official|audio|video|lyrics|full song|remastered|hd|hq|club mix|feat\.?|ft\.?|radio edit|clean|explicit|atmos|dolby\s*atmos).*?\]",
+    re.I,
+)
+_NORM_STRIP_DASH_RE = re.compile(
+    r"\s*[-\u2013\u2014]\s*(?:radio edit|original mix|single|clean|explicit|atmos|dolby\s*atmos|new version|version|lofi|remix|acoustic|live|slowed|reverb|edit|revisited|unplugged|from\s+.*?)$",
+    re.I,
+)
+_VERSION_TAG_RE = re.compile(
+    r"[\(\[\{](?:version|remix|acoustic|instrumental|lofi|jhankar|slowed|reverb|live|female|male|unplugged|radio edit|original mix|extended mix|club mix|revisited|soundtrack|ost).*?[\)\]\}]"
+    r"|[-\u2013\u2014]\s*(?:version|remix|acoustic|instrumental|lofi|jhankar|slowed|reverb|live|female|male|unplugged|radio edit|original mix|extended mix|club mix|revisited|soundtrack|ost)$",
+    re.I,
+)
+
+
+class _MusicLRU:
+    def __init__(self, max_size=6):
+        self.max_size = max_size
+        self._data = OrderedDict()
+
+    def get(self, key):
+        k = str(key)
+        if k not in self._data:
+            return None
+        self._data.move_to_end(k)
+        return self._data[k]
+
+    def set(self, key, value):
+        k = str(key)
+        if k in self._data:
+            self._data.move_to_end(k)
+        self._data[k] = value
+        while len(self._data) > self.max_size:
+            self._data.popitem(last=False)
+
+    def has(self, key):
+        return str(key) in self._data
+
+    def delete(self, key):
+        self._data.pop(str(key), None)
+
+    def clear(self):
+        self._data.clear()
+
+    def keys(self):
+        return list(self._data.keys())
+
+    def __len__(self):
+        return len(self._data)
+
+
+MUSIC_STATE = {
+    "config": {},
+    "ready": False,
+    "scanning": False,
+    "stop_requested": False,
+    "scan_task": None,
+    "active_source_key": "",
+    "active_source_title": "",
+    "current_item": "",
+    "recent_errors": [],
+    "owner_user_id": 0,
+    "handlers_bound": set(),
+}
+MUSIC_SOURCE_CHAT_IDS = set()     # Live-filter set of monitored chat_ids
+MUSIC_TRACK_INDEX = []            # list[dict]
+MUSIC_TRACK_BY_ID = {}            # dict[str, dict]
+MUSIC_WEBDAV_MAP = {}             # dict[str, str] -> track_id
+MUSIC_FAST_START_CACHE = _MusicLRU(6)
+MUSIC_TAG_SLICE_CACHE = _MusicLRU(150)
+MUSIC_ARTWORK_CACHE = _MusicLRU(100)
+MUSIC_PREWARM_TASKS = {}
+MUSIC_RECENT_REQUESTS = []
+_MUSIC_DEFAULT_ICON_BYTES = None
+
+
+def _make_track_id(chat_id: int, msg_id: int) -> str:
+    return f"{str(int(chat_id)).replace('-', 'n')}_{int(msg_id)}"
+
+
+def _make_source_key(chat_id: int, topic_id=None) -> str:
+    return f"{int(chat_id)}/{int(topic_id)}" if topic_id is not None else str(int(chat_id))
+
+
+def _music_record_request(entry):
+    MUSIC_RECENT_REQUESTS.insert(0, entry)
+    if len(MUSIC_RECENT_REQUESTS) > 50:
+        MUSIC_RECENT_REQUESTS.pop()
+
+
+def _music_cors_headers(extra=None):
+    headers = {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS, PROPFIND",
+        "Access-Control-Allow-Headers": "*",
+        "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, Content-Type, ETag",
+    }
+    if extra:
+        headers.update(extra)
+    return headers
+
+
+def _music_format_artist(artist_str):
+    if not artist_str or str(artist_str).strip().lower() == "unknown artist":
+        return "Unknown Artist"
+    formatted = str(artist_str)
+    for pat, repl in MUSIC_COMPOSER_DUOS:
+        formatted = pat.sub(repl, formatted)
+    formatted = re.sub(r"\s+[-\u2013\u2014]+\s+", ", ", formatted)
+    return formatted.strip() or "Unknown Artist"
+
+
+def _music_extract_core_title(title):
+    if not title:
+        return ""
+    clean = str(title).lower()
+    clean = _BRACKETED_RE.sub(" ", clean)
+    clean = _NOISE_WORDS_RE.sub(" ", clean)
+    clean = _VERSION_SUFFIX_RE.sub(" ", clean)
+    clean = re.sub(r"[^\w\s]", " ", clean, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", clean).strip()
+
+
+def _music_normalize_title(t):
+    if not t:
+        return ""
+    s = str(t).lower()
+    s = _NORM_STRIP_PAREN_RE.sub("", s)
+    s = _NORM_STRIP_BRACK_RE.sub("", s)
+    s = _NORM_STRIP_DASH_RE.sub("", s)
+    s = re.sub(r"[^\w\s]", "", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _music_get_core_title_dedupe(s):
+    if not s:
+        return ""
+    if any(sep in s for sep in (" - ", " \u2013 ", " \u2014 ")):
+        parts = re.split(r"\s+[-\u2013\u2014]+\s+", s)
+        return _music_normalize_title(parts[-1])
+    return _music_normalize_title(s)
+
+
+def _music_normalize_artist(a):
+    if not a or str(a).lower() == "unknown artist":
+        return ""
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", "", str(a).lower())).strip()
+
+
+def _music_extract_version_tag(title):
+    if not title:
+        return ""
+    m = _VERSION_TAG_RE.search(str(title))
+    return re.sub(r"[^\w]", "", m.group(0).lower()) if m else ""
+
+
+def _music_index_keywords(track):
+    words = set()
+    raw_list = []
+
+    def _add(val):
+        if not val:
+            return
+        for tok in re.split(r"[^\w]+", str(val).lower(), flags=re.UNICODE):
+            if tok:
+                words.add(tok)
+                raw_list.append(tok)
+
+    _add(track.get("title"))
+    _add(_music_extract_core_title(track.get("title")))
+    _add(track.get("artist"))
+    _add(track.get("album"))
+    if track.get("isrc"):
+        words.add(str(track["isrc"]).lower().strip())
+
+    track["_search_words"] = words
+    track["_search_words_list"] = raw_list
+    track["_search_full_text"] = (
+        f"{str(track.get('title') or '').lower()} "
+        f"{str(track.get('artist') or '').lower()} "
+        f"{str(track.get('album') or '').lower()}"
+    )
+    return track
+
+
+def _music_strip_internal_fields(track):
+    return {k: v for k, v in track.items() if not k.startswith("_") and v is not None}
+
+
+def _music_sanitize_webdav(name):
+    return re.sub(r"\s+", " ", re.sub(r'[/\\?%*:|"<>]', "_", str(name or ""))).strip()
+
+
+def _music_webdav_album(track):
+    if track.get("_webdav_album"):
+        return track["_webdav_album"]
+    album = _music_sanitize_webdav(track.get("album") or "") or "Singles"
+    track["_webdav_album"] = album
+    return album
+
+
+def _music_webdav_ext(track):
+    fmt = (track.get("format") or "flac").lower()
+    if fmt == "flac":
+        return "flac"
+    if fmt == "alac" or track.get("isAtmos") or fmt == "eac3-joc":
+        return "m4a"
+    return fmt or "flac"
+
+
+def _music_rebuild_webdav_map():
+    MUSIC_WEBDAV_MAP.clear()
+    seen_count = {}
+    for track in MUSIC_TRACK_INDEX:
+        ext = _music_webdav_ext(track)
+        artist = _music_sanitize_webdav(track.get("artist") or "Unknown Artist")
+        title = _music_sanitize_webdav(track.get("title") or "Untitled")
+        album = _music_webdav_album(track)
+        base_clean = f"{artist} - {title}"
+        base_key = f"{album.lower()}:::{base_clean.lower()}"
+
+        cnt = seen_count.get(base_key, 0) + 1
+        seen_count[base_key] = cnt
+        final_name = f"{base_clean}.{ext}" if cnt == 1 else f"{base_clean} ({cnt}).{ext}"
+
+        track["_webdav_filename"] = final_name
+        track["_webdav_album"] = album
+
+        tid = str(track["id"])
+        MUSIC_WEBDAV_MAP[f"{album.lower()}/{final_name.lower()}"] = tid
+        MUSIC_WEBDAV_MAP[f"{quote(album, safe='').lower()}/{quote(final_name, safe='').lower()}"] = tid
+        MUSIC_WEBDAV_MAP[final_name.lower()] = tid
+        MUSIC_WEBDAV_MAP[quote(final_name, safe="").lower()] = tid
+
+
+def _music_refresh_source_chat_set():
+    MUSIC_SOURCE_CHAT_IDS.clear()
+    cfg = MUSIC_STATE.get("config") or {}
+    for src in cfg.get("sources", []):
+        if src.get("enabled", True) and src.get("chat_id"):
+            MUSIC_SOURCE_CHAT_IDS.add(int(src["chat_id"]))
+
+
+def _music_sync_memory_structures():
+    MUSIC_TRACK_BY_ID.clear()
+    for t in MUSIC_TRACK_INDEX:
+        tid = str(t["id"])
+        t["id"] = tid
+        if t.get("artist"):
+            t["artist"] = _music_format_artist(t["artist"])
+        if (
+            t.get("format") == "eac3-joc"
+            or t.get("quality") == "Dolby Atmos"
+            or MUSIC_ATMOS_RE.search(str(t.get("title") or ""))
+            or MUSIC_ATMOS_RE.search(str(t.get("fileName") or ""))
+        ):
+            t["isAtmos"] = True
+            t["format"] = "eac3-joc"
+            t["audioModes"] = ["DOLBY_ATMOS"]
+            t["audioMode"] = "DOLBY_ATMOS"
+        _music_index_keywords(t)
+        MUSIC_TRACK_BY_ID[tid] = t
+    _music_rebuild_webdav_map()
+
+
+# ------------------------------------------------------------------------------
+# Audio Metadata & Atmos Binary Inspection
+# ------------------------------------------------------------------------------
+
+def _has_eac3_sync_words(buf: bytes) -> bool:
+    n = len(buf)
+    if n < 200:
+        return False
+    for i in range(n - 200):
+        if buf[i] == 0x0B and buf[i + 1] == 0x77:
+            strmtyp = (buf[i + 2] >> 6) & 0x03
+            if strmtyp <= 2:
+                frmsiz = ((buf[i + 2] & 0x07) << 8) | buf[i + 3]
+                frame_bytes = (frmsiz + 1) * 2
+                if 96 <= frame_bytes <= 4096 and (i + frame_bytes + 1) < n:
+                    if buf[i + frame_bytes] == 0x0B and buf[i + frame_bytes + 1] == 0x77:
+                        return True
+    return False
+
+
+def _parse_mp4_duration(buf: bytes):
+    if not buf or len(buf) < 32:
+        return None
+    idx = buf.find(b"mvhd")
+    if idx == -1 or idx + 24 > len(buf):
+        return None
+    try:
+        version = buf[idx + 4]
+        if version == 0 and idx + 24 <= len(buf):
+            timescale = int.from_bytes(buf[idx + 16:idx + 20], "big")
+            dur_val = int.from_bytes(buf[idx + 20:idx + 24], "big")
+        elif version == 1 and idx + 36 <= len(buf):
+            timescale = int.from_bytes(buf[idx + 24:idx + 28], "big")
+            dur_val = int.from_bytes(buf[idx + 28:idx + 36], "big")
+        else:
+            return None
+        if timescale and dur_val:
+            sec = round(dur_val / timescale)
+            if 0 < sec < 86400:
+                return sec
+    except Exception:
+        pass
+    return None
+
+
+def _parse_audio_header_sync(header_buf: bytes, file_name: str):
+    out = {}
+    if not header_buf:
+        return out
+    try:
+        bio = io.BytesIO(header_buf)
+        bio.name = file_name or "track.flac"
+        mf = MutagenFile(bio)
+        if mf is None:
+            return out
+
+        info = getattr(mf, "info", None)
+        if info:
+            if getattr(info, "sample_rate", None):
+                out["sampleRate"] = int(info.sample_rate)
+            if getattr(info, "bits_per_sample", None):
+                out["bitDepth"] = int(info.bits_per_sample)
+            if getattr(info, "length", None) and info.length > 0:
+                out["duration"] = round(float(info.length))
+            if getattr(info, "bitrate", None) and info.bitrate > 0:
+                out["bitrate"] = round(float(info.bitrate) / 1000.0)
+            codec_desc = getattr(info, "codec_description", None) or getattr(info, "codec", None)
+            if codec_desc:
+                out["codec"] = str(codec_desc)
+
+        tags = getattr(mf, "tags", None)
+        if tags:
+            def _first_tag(keys):
+                for k in keys:
+                    if k in tags:
+                        val = tags[k]
+                        if isinstance(val, list) and val:
+                            val = val[0]
+                        if hasattr(val, "text"):
+                            val = val.text[0] if isinstance(val.text, list) and val.text else val.text
+                        if isinstance(val, bytes):
+                            val = val.decode("utf-8", errors="ignore")
+                        s = str(val).strip()
+                        if s:
+                            return s
+                return None
+
+            for field, keys in (
+                ("title", ["title", "TITLE", "TIT2", "\xa9nam"]),
+                ("artist", ["artist", "ARTIST", "TPE1", "\xa9ART", "albumartist", "aART"]),
+                ("album", ["album", "ALBUM", "TALB", "\xa9alb"]),
+                ("isrc", ["isrc", "ISRC", "TSRC", "----:com.apple.iTunes:ISRC", "----:com.apple.iTunes:isrc"]),
+            ):
+                val = _first_tag(keys)
+                if val:
+                    out[field] = val.upper() if field == "isrc" else val
+    except Exception:
+        pass
+    return out
+
+
+def _music_is_audio_message(msg):
+    if not msg or getattr(msg, "empty", False) or getattr(msg, "video", None):
+        return False
+    media = getattr(msg, "audio", None) or getattr(msg, "document", None)
+    if not media:
+        return False
+    mime = (getattr(media, "mime_type", None) or "").lower()
+    fname = getattr(media, "file_name", None) or ""
+    ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
+    if mime.startswith("video/") or ext in MUSIC_VIDEO_EXTS:
+        return False
+    if getattr(msg, "audio", None):
+        return True
+    return mime.startswith("audio/") or mime in ("application/ogg", "application/x-flac") or ext in MUSIC_AUDIO_EXTS
+
+
+async def _music_pick_sniff_client(owner_id, chat_id, msg_id, fallback_client):
+    """Uses stream worker bots when available for header sniffing, falling back seamlessly."""
+    try:
+        pool, _ = await _get_working_tg_pool(owner_id, chat_id, msg_id)
+        if pool:
+            return pool[msg_id % len(pool)]
+    except Exception:
+        pass
+    return fallback_client
+
+
+async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None, source_key=""):
+    if not _music_is_audio_message(msg):
+        return None
+    audio_obj = getattr(msg, "audio", None)
+    doc_obj = getattr(msg, "document", None)
+    media = audio_obj or doc_obj
+
+    tid = _make_track_id(chat_id, msg.id)
+    file_name = getattr(media, "file_name", None) or f"file_{msg.id}"
+    ext = file_name.rsplit(".", 1)[-1].lower() if "." in file_name else ""
+    resolved_ext = ext or "mp3"
+    fallback_title = re.sub(r"\.[^.]+$", "", file_name)
+    size_bytes = int(getattr(media, "file_size", 0) or 0)
+    has_artwork = bool(getattr(media, "thumbs", None))
+
+    raw_tg_title = (getattr(audio_obj, "title", None) or "").strip()
+    raw_tg_artist = (getattr(audio_obj, "performer", None) or "").strip()
+    has_title_tag = bool(raw_tg_title)
+    has_artist_tag = bool(raw_tg_artist and raw_tg_artist.lower() not in ("unknown", "unknown artist", "<unknown>"))
+    tag_source = "telegram" if (has_title_tag or has_artist_tag) else "filename"
+
+    title = raw_tg_title or fallback_title
+    artist = raw_tg_artist or "Unknown Artist"
+    duration = int(getattr(audio_obj, "duration", 0) or 0) or None
+    album = None
+    sample_rate = None
+    bit_depth = None
+    isrc = None
+    bitrate = None
+    parsed_codec = None
+    has_ec3_atom = False
+    has_alac_atom = False
+
+    is_mp4 = ext in ("m4a", "mp4")
+    should_sniff = (
+        size_bytes > 0
+        and (
+            is_mp4
+            or ext == "flac"
+            or not audio_obj
+            or (not getattr(audio_obj, "title", None) and not getattr(audio_obj, "performer", None))
+        )
+    )
+
+    if should_sniff:
+        try:
+            owner_id = int(MUSIC_STATE.get("owner_user_id") or 0)
+            sniff_client = await _music_pick_sniff_client(owner_id, chat_id, msg.id, fallback_client)
+            sniff_len = min(131072, size_bytes)
+            header_buf = await fetch_single_chunk(sniff_client, chat_id, msg.id, 0, sniff_len)
+            if header_buf:
+                MUSIC_TAG_SLICE_CACHE.set(tid, header_buf[:MUSIC_TAG_SLICE_BYTES])
+                if is_mp4:
+                    if any(atom in header_buf for atom in (b"ec-3", b"dec3", b"damf", b"SpatialAudio")):
+                        has_ec3_atom = True
+                    elif b"alac" in header_buf:
+                        has_alac_atom = True
+                    if not has_ec3_atom and _has_eac3_sync_words(header_buf):
+                        has_ec3_atom = True
+                    if not duration:
+                        duration = _parse_mp4_duration(header_buf)
+                    if (not has_ec3_atom or not duration) and size_bytes > 131072 and b"moov" not in header_buf:
+                        tail_len = min(131072, size_bytes)
+                        tail_buf = await fetch_single_chunk(sniff_client, chat_id, msg.id, size_bytes - tail_len, tail_len)
+                        if tail_buf:
+                            if any(atom in tail_buf for atom in (b"ec-3", b"dec3", b"damf", b"SpatialAudio")):
+                                has_ec3_atom = True
+                            elif b"alac" in tail_buf:
+                                has_alac_atom = True
+                            if not duration:
+                                duration = _parse_mp4_duration(tail_buf)
+
+                meta = await asyncio.to_thread(_parse_audio_header_sync, header_buf, file_name)
+                if meta.get("title"):
+                    title = meta["title"]
+                    has_title_tag = True
+                    tag_source = "header"
+                if meta.get("artist") and meta["artist"].strip().lower() not in ("unknown", "unknown artist", "<unknown>"):
+                    artist = meta["artist"]
+                    has_artist_tag = True
+                    tag_source = "header"
+                if meta.get("album"):
+                    album = meta["album"]
+                if meta.get("isrc"):
+                    isrc = meta["isrc"]
+                if meta.get("sampleRate"):
+                    sample_rate = meta["sampleRate"]
+                if meta.get("bitDepth"):
+                    bit_depth = meta["bitDepth"]
+                if not duration and meta.get("duration"):
+                    duration = meta["duration"]
+                if meta.get("bitrate"):
+                    bitrate = meta["bitrate"]
+                if meta.get("codec"):
+                    parsed_codec = meta["codec"]
+        except Exception:
+            pass
+
+    if not duration:
+        norm_t = _music_normalize_title(title)
+        for existing in MUSIC_TRACK_INDEX:
+            if existing.get("duration") and (
+                (isrc and existing.get("isrc") == isrc)
+                or (norm_t and _music_normalize_title(existing.get("title")) == norm_t)
+            ):
+                duration = existing["duration"]
+                break
+
+    msg_text = msg.caption or msg.text or ""
+    raw_kbps = round((size_bytes * 8) / (duration * 1000)) if (size_bytes and duration) else 0
+
+    is_atmos = bool(
+        has_ec3_atom
+        or MUSIC_ATMOS_RE.search(file_name)
+        or MUSIC_ATMOS_RE.search(msg_text)
+        or MUSIC_ATMOS_RE.search(title)
+        or (parsed_codec and MUSIC_ATMOS_RE.search(parsed_codec))
+        or ext in ("ec3", "eac3")
+        or (is_mp4 and 650 <= raw_kbps <= 950 and not has_alac_atom)
+    )
+
+    fmt_name = MUSIC_EXT_TO_FORMAT.get(resolved_ext, resolved_ext)
+    if is_atmos:
+        fmt_name = "eac3-joc"
+        sample_rate = sample_rate or 48000
+        bit_depth = bit_depth or 16
+    elif fmt_name == "m4a" and (
+        has_alac_atom
+        or (parsed_codec and "alac" in parsed_codec.lower())
+        or raw_kbps > 500
+        or bit_depth in (16, 24)
+    ):
+        fmt_name = "alac"
+        bit_depth = bit_depth or (24 if raw_kbps > 2000 else 16)
+        sample_rate = sample_rate or 48000
+
+    if is_atmos:
+        quality_text = "Dolby Atmos"
+    elif bit_depth and sample_rate:
+        quality_text = f"{bit_depth}-bit / {sample_rate / 1000:.1f}kHz {fmt_name.upper()}"
+    elif fmt_name in ("flac", "wav", "alac"):
+        quality_text = f"16-bit / 44.1kHz {fmt_name.upper()} Lossless"
+    else:
+        quality_text = f"{fmt_name.upper()} ({raw_kbps or 320}kbps)"
+
+    lower_txt = msg_text.lower()
+    keep = any(flag in lower_txt for flag in ("/keep", "/ig", "#keep"))
+
+    track = {
+        "id": tid,
+        "chat_id": int(chat_id),
+        "msg_id": int(msg.id),
+        "topic_id": int(topic_id) if topic_id is not None else None,
+        "source_key": source_key or _make_source_key(chat_id, topic_id),
+        "title": title or fallback_title,
+        "artist": _music_format_artist(artist or "Unknown Artist"),
+        "album": album,
+        "duration": duration,
+        "format": fmt_name,
+        "sampleRate": sample_rate,
+        "bitDepth": bit_depth,
+        "bitrate": bitrate,
+        "quality": quality_text,
+        "isrc": isrc,
+        "hasArtwork": has_artwork,
+        "sizeBytes": size_bytes,
+        "fileName": file_name,
+        "mimeType": "audio/mp4" if is_atmos else (getattr(media, "mime_type", None) or "audio/mpeg"),
+        "isAtmos": True if is_atmos else None,
+        "audioModes": ["DOLBY_ATMOS"] if is_atmos else None,
+        "audioMode": "DOLBY_ATMOS" if is_atmos else None,
+        "tagged": bool(has_title_tag and has_artist_tag),
+        "tag_source": tag_source,
+        "keep": True if keep else None,
+    }
+    return _music_index_keywords({k: v for k, v in track.items() if v is not None})
+
+
+# ------------------------------------------------------------------------------
+# Quality Scoring, Deduplication & Search Engine
+# ------------------------------------------------------------------------------
+
+def _music_quality_score(track):
+    if track.get("isAtmos") or track.get("format") == "eac3-joc" or track.get("quality") == "Dolby Atmos":
+        return 9_000_000 + int(track.get("sizeBytes") or 0)
+    fmt = (track.get("format") or "").lower()
+    if fmt in ("flac", "wav", "alac"):
+        return 1_000_000 + (int(track.get("bitDepth") or 16) * int(track.get("sampleRate") or 44100))
+    raw_kbps = int(track.get("bitrate") or 0)
+    if not raw_kbps:
+        if track.get("sizeBytes") and track.get("duration"):
+            raw_kbps = round((track["sizeBytes"] * 8) / (track["duration"] * 1000))
+            if fmt == "mp3" and raw_kbps > 320:
+                raw_kbps = 320
+            if fmt in ("aac", "m4a", "opus") and raw_kbps > 500:
+                raw_kbps = 500
+        else:
+            raw_kbps = 320
+    mult = 1.5 if fmt == "opus" else (1.25 if fmt in ("aac", "m4a") else 1.0)
+    return round(raw_kbps * mult)
+
+
+def _music_is_duplicate(a, b):
+    if str(a.get("id")) == str(b.get("id")):
+        return False
+    atmos_a = bool(a.get("isAtmos") or a.get("format") == "eac3-joc" or a.get("quality") == "Dolby Atmos")
+    atmos_b = bool(b.get("isAtmos") or b.get("format") == "eac3-joc" or b.get("quality") == "Dolby Atmos")
+    if atmos_a != atmos_b:
+        return False
+    if a.get("isrc") and b.get("isrc") and str(a["isrc"]).strip().upper() == str(b["isrc"]).strip().upper():
+        return True
+    if _music_extract_version_tag(a.get("title")) != _music_extract_version_tag(b.get("title")):
+        return False
+    if a.get("duration") and b.get("duration") and abs(a["duration"] - b["duration"]) > 15:
+        return False
+
+    title_a, title_b = _music_normalize_title(a.get("title")), _music_normalize_title(b.get("title"))
+    core_a, core_b = _music_get_core_title_dedupe(a.get("title")), _music_get_core_title_dedupe(b.get("title"))
+    if not title_a or not title_b:
+        return False
+
+    if title_a == title_b or core_a == core_b or title_a == core_b or core_a == title_b:
+        art_a, art_b = _music_normalize_artist(a.get("artist")), _music_normalize_artist(b.get("artist"))
+        if art_a and art_b:
+            wa = [w for w in art_a.split() if len(w) >= 2]
+            wb = [w for w in art_b.split() if len(w) >= 2]
+            if any(w in art_b for w in wa) or any(w in art_a for w in wb):
+                return True
+            if a.get("duration") and b.get("duration") and abs(a["duration"] - b["duration"]) <= 6:
+                return True
+            return False
+        return True
+    return False
+
+
+def _music_parse_artist_tokens(artist_str):
+    if not artist_str:
+        return []
+    out = []
+    for part in _ARTIST_SEP_RE.split(str(artist_str).lower()):
+        words = [w for w in re.sub(r"[^\w\s]", " ", part, flags=re.UNICODE).split() if w]
+        if words:
+            out.append(words)
+    return out
+
+
+def _music_run_of(outer, inner):
+    if not inner or len(inner) > len(outer):
+        return False
+    return any(outer[i:i + len(inner)] == inner for i in range(len(outer) - len(inner) + 1))
+
+
+def _music_shares_artist(q_artist, t_artist):
+    qa = _music_parse_artist_tokens(q_artist)
+    ta = _music_parse_artist_tokens(t_artist)
+    if not qa or not ta:
+        return False
+    return any(_music_run_of(q, t) or _music_run_of(t, q) for q in qa for t in ta)
+
+
+def _music_score_track(track, q_clean, query_core, query_tokens, word_regex, target_duration=None):
+    if not q_clean:
+        return 100
+    if track.get("isrc") and str(track["isrc"]).strip().lower() == q_clean:
+        return 500
+
+    track_title = (track.get("title") or "").lower()
+    track_title_core = _music_extract_core_title(track.get("title"))
+    title_tokens = [w for w in track_title_core.split() if w]
+    track_artist = (track.get("artist") or "").lower()
+    track_album = (track.get("album") or "").lower()
+
+    q_compact = query_core.replace(" ", "")
+    t_compact = track_title_core.replace(" ", "")
+    clean_raw_title = re.sub(r"[^\w]", "", track_title, flags=re.UNICODE)
+    clean_raw_query = re.sub(r"[^\w]", "", q_clean, flags=re.UNICODE)
+
+    base = 0
+    if clean_raw_title and clean_raw_title == clean_raw_query:
+        base = 350
+    elif query_core and track_title_core:
+        is_prefix = query_core.startswith(track_title_core + " ") or (
+            t_compact and query_core.startswith(t_compact + " ")
+        )
+        if is_prefix:
+            extra = (
+                query_core[len(track_title_core):].strip()
+                if query_core.startswith(track_title_core + " ")
+                else query_core[len(t_compact):].strip()
+            )
+            if not extra:
+                base = 250
+            elif extra in track_artist or _music_shares_artist(extra, track.get("artist")):
+                base = 400
+            elif track_album and extra in track_album:
+                base = 320
+            elif extra in track_title:
+                base = 310
+            else:
+                extra_toks = [w for w in re.sub(r"[^\w\s]", " ", extra, flags=re.UNICODE).split() if w]
+                if any(w in track_artist or _music_shares_artist(w, track.get("artist")) for w in extra_toks):
+                    base = 380
+                elif any(w in track_album for w in extra_toks):
+                    base = 300
+                else:
+                    base = 120
+
+    if base == 0 and query_core and (query_core == track_title_core or (q_compact and q_compact == t_compact)):
+        raw_t = track.get("title") or ""
+        base = 295 if ("(" in raw_t or "[" in raw_t) else 300
+
+    if base == 0 and word_regex and (word_regex.search(track_title_core) or word_regex.search(track_title)):
+        base = 200
+
+    if base == 0 and title_tokens and all(tw in query_tokens for tw in title_tokens):
+        extra_toks = [qw for qw in query_tokens if qw not in title_tokens]
+        if not extra_toks:
+            base = 250
+        elif any(qw in track_artist or _music_shares_artist(qw, track.get("artist")) for qw in extra_toks):
+            base = 380
+        elif any(qw in track_album for qw in extra_toks):
+            base = 300
+        elif len(title_tokens) >= 2 or len(track_title_core) >= 8:
+            base = 170
+
+    if base == 0:
+        track_words = [
+            w for w in (
+                re.split(r"[^\w]+", track_title_core, flags=re.UNICODE)
+                + re.split(r"[^\w]+", track_artist, flags=re.UNICODE)
+                + re.split(r"[^\w]+", track_album, flags=re.UNICODE)
+            ) if w
+        ]
+        word_set = set(track_words)
+        matches = sum(
+            1 for tok in query_tokens
+            if tok in word_set or (len(tok) >= 4 and any(tw.startswith(tok) or tok.startswith(tw) for tw in track_words))
+        )
+        ratio = (matches / len(query_tokens)) if query_tokens else 0
+        if ratio >= 0.6:
+            base = round(ratio * 120)
+        elif len(q_clean) >= 5 and q_clean in f"{track_title} {track_artist} {track_album}":
+            base = 60
+
+    if base > 0 and target_duration and track.get("duration"):
+        diff = abs(track["duration"] - target_duration)
+        if diff <= 2:
+            base += 50
+        elif diff <= 5:
+            base += 25
+        elif diff > 15:
+            base = max(10, base - 80)
+    return base
+
+
+def _music_search_tracks(q, prefers_atmos=False, target_dur=None):
+    q = (q or "").lower().strip()
+    if not q:
+        if prefers_atmos:
+            return sorted(MUSIC_TRACK_INDEX, key=lambda t: 1 if t.get("isAtmos") else 0, reverse=True), []
+        return list(MUSIC_TRACK_INDEX), []
+
+    q_core = _music_extract_core_title(q)
+    q_tokens = [w for w in re.sub(r"[^\w\s]", " ", q, flags=re.UNICODE).split() if w]
+    escaped = re.sub(r"[^\w]", "", q, flags=re.UNICODE)
+    word_re = re.compile(rf"\b{re.escape(escaped)}\b", re.I) if escaped else None
+
+    candidates = []
+    for t in MUSIC_TRACK_INDEX:
+        s_words = t.get("_search_words")
+        if s_words is None:
+            _music_index_keywords(t)
+            s_words = t["_search_words"]
+        hit = False
+        for tok in q_tokens:
+            if tok in s_words or (
+                len(tok) >= 4 and any(tw.startswith(tok) or tok.startswith(tw) for tw in t.get("_search_words_list", []))
+            ):
+                hit = True
+                break
+        if not hit and len(q) >= 4 and q in t.get("_search_full_text", ""):
+            hit = True
+        if hit:
+            candidates.append(t)
+
+    pool = candidates if candidates else MUSIC_TRACK_INDEX
+    scored = []
+    for t in pool:
+        sc = _music_score_track(t, q, q_core, q_tokens, word_re, target_dur)
+        if sc > 0:
+            if prefers_atmos and t.get("isAtmos"):
+                sc += 20
+            scored.append((sc, t))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [t for _, t in scored], scored
+
+
+def _music_format_track_for_client(t, base_url):
+    is_atmos = bool(t.get("isAtmos"))
+    fmt = (t.get("format") or "").lower()
+    is_lossless = fmt in ("flac", "alac", "wav")
+    is_hires = is_lossless and (
+        (t.get("bitDepth") and t["bitDepth"] > 16)
+        or (t.get("sampleRate") and t["sampleRate"] > 44100)
+    )
+    tier = "DOLBY_ATMOS" if is_atmos else ("HI_RES" if is_hires else ("LOSSLESS" if is_lossless else "HIGH"))
+    tid = str(t["id"])
+    payload = {
+        "id": tid,
+        "title": t.get("title") or "Untitled",
+        "artist": _music_format_artist(t.get("artist")),
+        "album": t.get("album") or "",
+        "format": "eac3-joc" if is_atmos else (t.get("format") or "flac"),
+        "audioQuality": tier,
+        "quality": tier,
+        "tier": tier,
+        "bitDepth": t.get("bitDepth") or (24 if is_hires else 16),
+        "sampleRate": t.get("sampleRate") or (96000 if is_hires else 44100),
+        "audioModes": ["DOLBY_ATMOS"] if is_atmos else ["STEREO"],
+        "stream": f"{base_url}/stream/{tid}",
+        "streamURL": f"{base_url}/audio/{tid}",
+        "streamUrl": f"{base_url}/audio/{tid}",
+        "audio": f"{base_url}/audio/{tid}",
+        "audioUrl": f"{base_url}/audio/{tid}",
+    }
+    if t.get("duration"):
+        payload["duration"] = round(t["duration"])
+    if is_atmos:
+        payload["atmos"] = True
+    if t.get("hasArtwork"):
+        payload["artworkURL"] = f"{base_url}/artwork/{tid}"
+        payload["albumArtworkURL"] = f"{base_url}/artwork/{tid}"
+    if t.get("isrc"):
+        payload["isrc"] = t["isrc"]
+    return payload
+
+
+# ------------------------------------------------------------------------------
+# Multi-Source Resolution, Pause/Resume Scanner & Live Listener
+# ------------------------------------------------------------------------------
+
+async def _music_get_history_client():
+    """History scanning requires a User Session (Telegram forbids bots from get_chat_history)."""
+    owner_id = int(MUSIC_STATE.get("owner_user_id") or 0)
+    if owner_id:
+        uclient = await ensure_user_client(owner_id)
+        if uclient and getattr(uclient, "is_connected", False):
+            return uclient
+    for uid in (ADMINS or []):
+        uclient = await ensure_user_client(int(uid))
+        if uclient and getattr(uclient, "is_connected", False):
+            MUSIC_STATE["owner_user_id"] = int(uid)
+            return uclient
+    return None
+
+
+def _music_parse_source_input(raw_input: str):
+    """Parses -100123, -100123/42, @chan, @group/42, or t.me/c/123/42(/999)."""
+    text = str(raw_input or "").strip()
+    if not text:
+        return None, None
+    if "t.me/" in text or "telegram.me/" in text:
+        clean = text.split("?")[0].strip("/")
+        has_c = "/c/" in clean.lower()
+        body = re.sub(r"^https?://(?:www\.)?(?:telegram\.me|t\.me)/(?:s/|b/)?(?:c/)?", "", clean, flags=re.I)
+        parts = [p for p in body.split("/") if p]
+        if not parts:
+            return None, None
+        raw_chat = parts[0]
+        if raw_chat.lstrip("-").isdigit():
+            chat_ref = int(f"-100{raw_chat}") if (has_c and not raw_chat.startswith("-")) else int(raw_chat)
+        else:
+            chat_ref = raw_chat
+        # Both t.me/c/123/42 and t.me/c/123/42/999 treat parts[1] as topic_id when added as a source
+        topic_id = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else None
+        return chat_ref, topic_id
+
+    if "/" in text:
+        chat_part, topic_part = text.split("/", 1)
+        chat_part = chat_part.strip()
+        topic_part = topic_part.strip()
+        chat_ref = int(chat_part) if chat_part.lstrip("-").isdigit() else chat_part
+        topic_id = int(topic_part) if topic_part.isdigit() else None
+        return chat_ref, topic_id
+
+    chat_ref = int(text) if text.lstrip("-").isdigit() else text
+    return chat_ref, None
+
+
+async def _music_warm_peer_from_dialogs(client, target_chat_id: int):
+    """Finds a numeric -100.../group ID in standard + archived dialogs and caches its access_hash."""
+    if not client or not getattr(client, "is_connected", False):
+        return None, None
+    target_chat_id = int(target_chat_id)
+    for folder_id in (0, 1):
+        offset_date, offset_id = 0, 0
+        offset_peer = raw.types.InputPeerEmpty()
+        for _ in range(25):
+            try:
+                res = await client.invoke(
+                    raw.functions.messages.GetDialogs(
+                        offset_date=offset_date,
+                        offset_id=offset_id,
+                        offset_peer=offset_peer,
+                        limit=100,
+                        hash=0,
+                        folder_id=folder_id,
+                    ),
+                    sleep_threshold=30,
+                )
+            except FloodWait as fw:
+                await asyncio.sleep(fw.value + 1)
+                continue
+            except Exception:
+                break
+
+            dialogs = getattr(res, "dialogs", None) or []
+            if not dialogs:
+                break
+
+            chats_by_id = {c.id: c for c in getattr(res, "chats", [])}
+            users_by_id = {u.id: u for u in getattr(res, "users", [])}
+
+            for c in chats_by_id.values():
+                is_ch = getattr(c, "broadcast", False) or getattr(c, "megagroup", False) or hasattr(c, "access_hash")
+                full_id = int(f"-100{c.id}") if is_ch else int(f"-{c.id}")
+                if full_id == target_chat_id:
+                    ptype = "channel" if getattr(c, "broadcast", False) else ("supergroup" if is_ch else "group")
+                    await _safe_store_peer(
+                        client,
+                        full_id,
+                        getattr(c, "access_hash", 0),
+                        ptype,
+                        getattr(c, "username", None),
+                        None,
+                    )
+                    return (getattr(c, "title", None) or str(full_id)), ptype
+
+            if len(dialogs) < 100:
+                break
+
+            last_d = dialogs[-1]
+            offset_id = getattr(last_d, "top_message", 0)
+            offset_date = 0
+            for m in getattr(res, "messages", []):
+                if getattr(m, "id", 0) == offset_id:
+                    offset_date = getattr(m, "date", 0)
+                    break
+            if offset_date == 0 and getattr(res, "messages", None):
+                offset_date = getattr(res.messages[-1], "date", 0)
+
+            lp = last_d.peer
+            if hasattr(lp, "channel_id"):
+                c = chats_by_id.get(lp.channel_id)
+                offset_peer = raw.types.InputPeerChannel(channel_id=lp.channel_id, access_hash=getattr(c, "access_hash", 0)) if c else raw.types.InputPeerEmpty()
+            elif hasattr(lp, "chat_id"):
+                offset_peer = raw.types.InputPeerChat(chat_id=lp.chat_id)
+            elif hasattr(lp, "user_id"):
+                u = users_by_id.get(lp.user_id)
+                offset_peer = raw.types.InputPeerUser(user_id=lp.user_id, access_hash=getattr(u, "access_hash", 0)) if u else raw.types.InputPeerEmpty()
+            else:
+                break
+    return None, None
+
+async def _music_resolve_source(raw_input: str):
+    chat_ref, topic_id = _music_parse_source_input(raw_input)
+    if chat_ref is None:
+        return None, "Invalid channel/group/topic format."
+
+    uclient = await _music_get_history_client()
+    client = uclient or app
+    cid, peer_kind = await resolve_and_cache_peer(client, chat_ref)
+    title = None
+    chat_type = "chat"
+
+    async def _try_get_chat(c_obj, target_id):
+        ch = await c_obj.get_chat(target_id)
+        t = ch.title or getattr(ch, "first_name", None) or str(ch.id)
+        ct = str(getattr(ch, "type", "chat")).replace("ChatType.", "").lower()
+        return ch.id, t, ct
+
+    # 1. Direct lookup (instant if cached or @username)
+    try:
+        cid, title, chat_type = await _try_get_chat(client, cid)
+    except Exception:
+        # 2. If bare positive channel ID was pasted without -100, try adding -100
+        candidates = [cid]
+        if isinstance(cid, int) and cid > 0 and peer_kind not in ("user", "bot"):
+            candidates.append(int(f"-100{cid}"))
+
+        # 3. Warm access_hash from user dialogs (standard + archived) for numeric IDs
+        if uclient:
+            for cand in candidates:
+                if isinstance(cand, int):
+                    found_title, found_type = await _music_warm_peer_from_dialogs(uclient, cand)
+                    if found_title:
+                        cid, title, chat_type = cand, found_title, found_type
+                        try:
+                            cid, title, chat_type = await _try_get_chat(uclient, cand)
+                        except Exception:
+                            pass
+                        break
+
+        # 4. Fallback: check Main Bot / Stream Bots in case only a bot is inside
+        if not title:
+            owner_id = int(MUSIC_STATE.get("owner_user_id") or 0)
+            for bot_c in [app] + list(USER_STREAM_BOTS.get(owner_id, [])):
+                for cand in candidates:
+                    try:
+                        cid, title, chat_type = await _try_get_chat(bot_c, cand)
+                        break
+                    except Exception:
+                        continue
+                if title:
+                    break
+
+    if not title or not isinstance(cid, int):
+        return None, f"Could not resolve '{raw_input}'. Make sure your Telegram session is connected and a member of that channel/group."
+
+    if topic_id is not None:
+        try:
+            topic_suffix = await get_topic_title(client, cid, topic_id)
+            if topic_suffix:
+                title += topic_suffix
+        except Exception:
+            title += f" (Topic {topic_id})"
+
+    src = {
+        "key": _make_source_key(cid, topic_id),
+        "chat_id": int(cid),
+        "topic_id": int(topic_id) if topic_id is not None else None,
+        "title": title,
+        "chat_type": chat_type,
+        "raw_input": str(raw_input).strip(),
+        "enabled": True,
+        "resume_offset_id": 0,   # Checkpoint for pause/resume backward history scan
+        "highest_msg_id": 0,     # Newest message ID seen (for future catch-up)
+        "completed": False,
+        "scanned_count": 0,
+        "indexed_count": 0,
+        "tagged_count": 0,
+        "untagged_count": 0,
+        "skipped_non_audio": 0,
+        "skipped_existing": 0,
+        "error_count": 0,
+        "recent_errors": [],
+        "status": "idle",
+        "last_error": "",
+    }
+    return src, None
+
+
+def _msg_matches_topic(msg, topic_id):
+    if topic_id is None:
+        return True
+    actual = getattr(msg, "message_thread_id", None)
+    if actual is not None:
+        return int(actual) == int(topic_id)
+    if int(topic_id) == 1:
+        return True
+    return (
+        getattr(msg, "reply_to_top_message_id", None) == int(topic_id)
+        or getattr(msg, "reply_to_message_id", None) == int(topic_id)
+        or msg.id == int(topic_id)
+    )
+
+
+async def _iter_source_messages(client, chat_id, topic_id=None, offset_id=0, min_id=0):
+    """
+    Iterates messages from newest -> oldest starting below offset_id (or stops at min_id).
+    Uses Telegram's native GetReplies for forum topics so non-topic messages aren't wasted.
+    """
+    if topic_id is not None and int(topic_id) != 1:
+        try:
+            peer = await client.resolve_peer(chat_id)
+            cur_offset = int(offset_id or 0)
+            while True:
+                if MUSIC_STATE["stop_requested"]:
+                    return
+                try:
+                    res = await client.invoke(
+                        raw.functions.messages.GetReplies(
+                            peer=peer,
+                            msg_id=int(topic_id),
+                            offset_id=cur_offset,
+                            offset_date=0,
+                            add_offset=0,
+                            limit=100,
+                            max_id=0,
+                            min_id=int(min_id or 0),
+                            hash=0,
+                        )
+                    )
+                except FloodWait as fw:
+                    await asyncio.sleep(fw.value + 1)
+                    continue
+
+                raw_msgs = getattr(res, "messages", None) or []
+                if not raw_msgs:
+                    return
+                msg_ids = [m.id for m in raw_msgs if getattr(m, "id", 0) > int(min_id or 0)]
+                if not msg_ids:
+                    return
+                fetched = await client.get_messages(chat_id, msg_ids)
+                if not isinstance(fetched, list):
+                    fetched = [fetched]
+                for m in fetched:
+                    if MUSIC_STATE["stop_requested"]:
+                        return
+                    if m and not getattr(m, "empty", False):
+                        yield m
+                cur_offset = min(msg_ids)
+                if len(raw_msgs) < 100:
+                    return
+                await asyncio.sleep(0.35)
+        except Exception as exc:
+            logger.warning(f"[MusicAddon] GetReplies topic scan fallback for {chat_id}/{topic_id}: {exc}")
+
+    # Standard channel / group / General topic scan
+    kwargs = {}
+    if offset_id and int(offset_id) > 0:
+        kwargs["offset_id"] = int(offset_id)
+    async for msg in client.get_chat_history(chat_id, **kwargs):
+        if MUSIC_STATE["stop_requested"]:
+            return
+        if min_id and msg.id <= int(min_id):
+            return
+        if _msg_matches_topic(msg, topic_id):
+            yield msg
+
+def _music_recalc_source_counts(src):
+    skey = src["key"]
+    s_tracks = [t for t in MUSIC_TRACK_INDEX if t.get("source_key") == skey]
+    src["indexed_count"] = len(s_tracks)
+    src["tagged_count"] = sum(
+        1 for t in s_tracks
+        if t.get("tagged") is True
+        or (t.get("tagged") is None and (t.get("artist") or "").strip().lower() != "unknown artist")
+    )
+    src["untagged_count"] = src["indexed_count"] - src["tagged_count"]
+
+
+def _music_record_scan_error(src, msg_id, file_name, exc):
+    entry = {
+        "source": src.get("title") or src.get("key"),
+        "source_key": src.get("key"),
+        "msg_id": int(msg_id or 0),
+        "file": str(file_name or "-")[:80],
+        "error": f"{type(exc).__name__}: {exc}"[:200],
+        "at": int(time.time()),
+    }
+    src["error_count"] = int(src.get("error_count") or 0) + 1
+    src["last_error"] = entry["error"]
+    errs = src.setdefault("recent_errors", [])
+    errs.insert(0, entry)
+    if len(errs) > 25:
+        del errs[25:]
+    MUSIC_STATE["recent_errors"].insert(0, entry)
+    if len(MUSIC_STATE["recent_errors"]) > 50:
+        del MUSIC_STATE["recent_errors"][50:]
+
+async def _scan_single_source(client, src, mode="resume"):
+    """
+    mode='resume': continues backward from src['resume_offset_id'] until finished.
+    mode='catchup': scans only newer messages > src['highest_msg_id'].
+    mode='full': resets checkpoint and scans entire source from scratch.
+    """
+    chat_id = int(src["chat_id"])
+    topic_id = src.get("topic_id")
+    source_key = src["key"]
+
+    if mode == "full":
+        src["resume_offset_id"] = 0
+        src["completed"] = False
+        src["scanned_count"] = 0
+        src["skipped_non_audio"] = 0
+        src["skipped_existing"] = 0
+        src["error_count"] = 0
+        src["recent_errors"] = []
+
+    if mode == "resume" and src.get("completed"):
+        return
+
+    src["status"] = "scanning"
+    src["last_error"] = ""
+    MUSIC_STATE["active_source_key"] = source_key
+    MUSIC_STATE["active_source_title"] = src.get("title", source_key)
+    await db.set_music_addon_config(MUSIC_STATE["config"])
+
+    try:
+        await client.get_chat(chat_id)
+    except Exception:
+        await _music_warm_peer_from_dialogs(client, chat_id)
+    offset_id = int(src.get("resume_offset_id") or 0) if mode == "resume" else 0
+    min_id = int(src.get("highest_msg_id") or 0) if mode == "catchup" else 0
+
+    batch_upsert = []
+    processed_since_save = 0
+    lowest_seen = offset_id
+
+    try:
+        async for msg in _iter_source_messages(client, chat_id, topic_id=topic_id, offset_id=offset_id, min_id=min_id):
+            if MUSIC_STATE["stop_requested"]:
+                break
+
+            src["scanned_count"] = int(src.get("scanned_count") or 0) + 1
+            if msg.id > int(src.get("highest_msg_id") or 0):
+                src["highest_msg_id"] = int(msg.id)
+            if lowest_seen == 0 or msg.id < lowest_seen:
+                lowest_seen = int(msg.id)
+
+            tid = _make_track_id(chat_id, msg.id)
+            if not _music_is_audio_message(msg):
+                src["skipped_non_audio"] = int(src.get("skipped_non_audio") or 0) + 1
+            elif tid in MUSIC_TRACK_BY_ID and mode != "full":
+                src["skipped_existing"] = int(src.get("skipped_existing") or 0) + 1
+            else:
+                media = getattr(msg, "audio", None) or getattr(msg, "document", None)
+                fname = getattr(media, "file_name", None) or f"msg_{msg.id}"
+                MUSIC_STATE["current_item"] = f"#{msg.id} • {fname[:55]}"
+                try:
+                    parsed = await parse_music_track_message(
+                        msg, client, chat_id, topic_id=topic_id, source_key=source_key
+                    )
+                    if parsed:
+                        if tid in MUSIC_TRACK_BY_ID:
+                            MUSIC_TRACK_INDEX[:] = [t for t in MUSIC_TRACK_INDEX if t["id"] != tid]
+                        MUSIC_TRACK_INDEX.append(parsed)
+                        MUSIC_TRACK_BY_ID[tid] = parsed
+                        batch_upsert.append(_music_strip_internal_fields(parsed))
+                except Exception as parse_err:
+                    _music_record_scan_error(src, msg.id, fname, parse_err)
+
+            processed_since_save += 1
+            if processed_since_save >= 20:
+                if batch_upsert:
+                    await db.bulk_upsert_music_tracks(batch_upsert)
+                    batch_upsert.clear()
+                if mode != "catchup" and lowest_seen > 0:
+                    src["resume_offset_id"] = lowest_seen
+                _music_recalc_source_counts(src)
+                await db.set_music_addon_config(MUSIC_STATE["config"])
+                _music_rebuild_webdav_map()
+                processed_since_save = 0
+                await asyncio.sleep(0.05)
+
+        if batch_upsert:
+            await db.bulk_upsert_music_tracks(batch_upsert)
+            batch_upsert.clear()
+
+        _music_recalc_source_counts(src)
+        MUSIC_STATE["current_item"] = ""
+        if MUSIC_STATE["stop_requested"]:
+            if mode != "catchup" and lowest_seen > 0:
+                src["resume_offset_id"] = lowest_seen
+            src["status"] = "paused"
+        else:
+            if mode != "catchup":
+                src["completed"] = True
+                src["resume_offset_id"] = 0
+            src["status"] = "completed"
+        await db.set_music_addon_config(MUSIC_STATE["config"])
+        _music_sync_memory_structures()
+    except asyncio.CancelledError:
+        if batch_upsert:
+            await db.bulk_upsert_music_tracks(batch_upsert)
+        if mode != "catchup" and lowest_seen > 0:
+            src["resume_offset_id"] = lowest_seen
+        src["indexed_count"] = sum(1 for t in MUSIC_TRACK_INDEX if t.get("source_key") == source_key)
+        src["status"] = "paused"
+        await db.set_music_addon_config(MUSIC_STATE["config"])
+        _music_sync_memory_structures()
+        raise
+    except Exception as exc:
+        if batch_upsert:
+            await db.bulk_upsert_music_tracks(batch_upsert)
+        if mode != "catchup" and lowest_seen > 0:
+            src["resume_offset_id"] = lowest_seen
+        src["status"] = "error"
+        src["last_error"] = str(exc)[:200]
+        await db.set_music_addon_config(MUSIC_STATE["config"])
+        logger.error(f"[MusicAddon] Scan error on {source_key}: {exc}", exc_info=True)
+
+
+async def run_music_scan_queue(mode="resume", target_source_key=None):
+    if MUSIC_STATE["scanning"]:
+        return {"status": "already_scanning"}
+
+    uclient = await _music_get_history_client()
+    if not uclient:
+        return {"status": "error", "message": "User Telegram session must be connected in Settings to scan channel/group history."}
+
+    sources = (MUSIC_STATE.get("config") or {}).get("sources", [])
+    queue = [
+        s for s in sources
+        if s.get("enabled", True) and (not target_source_key or s.get("key") == target_source_key)
+    ]
+    if not queue:
+        return {"status": "error", "message": "No enabled music sources to scan."}
+
+    if not MUSIC_TRACK_INDEX:
+        stored = await db.get_all_music_tracks()
+        if stored:
+            MUSIC_TRACK_INDEX[:] = stored
+            _music_sync_memory_structures()
+
+    MUSIC_STATE["scanning"] = True
+    MUSIC_STATE["stop_requested"] = False
+
+    async def _runner():
+        try:
+            for src in queue:
+                if MUSIC_STATE["stop_requested"]:
+                    break
+                # If source already finished full history and user hits Start/Resume, do a fast catch-up for newer posts
+                effective_mode = "catchup" if (mode == "resume" and src.get("completed")) else mode
+                await _scan_single_source(uclient, src, mode=effective_mode)
+
+            if not MUSIC_STATE["stop_requested"] and MUSIC_STATE["config"].get("auto_dedupe"):
+                await deduplicate_music_library(delete_from_telegram=True)
+        except asyncio.CancelledError:
+            pass
+        finally:
+            MUSIC_STATE["scanning"] = False
+            MUSIC_STATE["active_source_key"] = ""
+            MUSIC_STATE["active_source_title"] = ""
+            MUSIC_STATE["scan_task"] = None
+
+    MUSIC_STATE["scan_task"] = asyncio.create_task(_runner())
+    return {"status": "success", "message": f"Scan started ({mode}) for {len(queue)} source(s)."}
+
+
+async def stop_music_scan():
+    MUSIC_STATE["stop_requested"] = True
+    task = MUSIC_STATE.get("scan_task")
+    if task and not task.done():
+        task.cancel()
+        try:
+            await asyncio.wait_for(task, timeout=3.0)
+        except Exception:
+            pass
+    MUSIC_STATE["scanning"] = False
+    MUSIC_STATE["active_source_key"] = ""
+    MUSIC_STATE["active_source_title"] = ""
+    return {"status": "success", "message": "Scan stopped and checkpoint saved to MongoDB."}
+
+
+async def _music_is_monitored_chat(_, __, message):
+    cfg = MUSIC_STATE.get("config") or {}
+    if not cfg.get("enabled") or not cfg.get("auto_scan_new", True):
+        return False
+    return bool(message.chat and message.chat.id in MUSIC_SOURCE_CHAT_IDS)
+
+
+_is_music_source_filter = filters.create(_music_is_monitored_chat)
+
+
+async def _music_realtime_handler(client, message):
+    try:
+        cfg = MUSIC_STATE.get("config") or {}
+        if not cfg.get("enabled") or not cfg.get("auto_scan_new", True):
+            return
+        if not message.chat or not _music_is_audio_message(message):
+            return
+
+        chat_id = int(message.chat.id)
+        matched_src = None
+        for src in cfg.get("sources", []):
+            if not src.get("enabled", True) or int(src.get("chat_id", 0)) != chat_id:
+                continue
+            if _msg_matches_topic(message, src.get("topic_id")):
+                matched_src = src
+                break
+        if not matched_src:
+            return
+
+        tid = _make_track_id(chat_id, message.id)
+        if tid in MUSIC_TRACK_BY_ID:
+            return
+
+        track = await parse_music_track_message(
+            message, client, chat_id, topic_id=matched_src.get("topic_id"), source_key=matched_src["key"]
+        )
+        if not track:
+            return
+
+        if cfg.get("auto_dedupe") and not track.get("keep"):
+            existing_dup = next(
+                (t for t in MUSIC_TRACK_INDEX if not t.get("keep") and _music_is_duplicate(t, track)),
+                None,
+            )
+            if existing_dup:
+                if _music_quality_score(track) > _music_quality_score(existing_dup):
+                    try:
+                        await client.delete_messages(int(existing_dup["chat_id"]), int(existing_dup["msg_id"]))
+                    except Exception:
+                        pass
+                    MUSIC_TRACK_INDEX[:] = [t for t in MUSIC_TRACK_INDEX if t["id"] != existing_dup["id"]]
+                    await db.delete_music_tracks([existing_dup["id"]])
+                else:
+                    try:
+                        await client.delete_messages(chat_id, int(message.id))
+                    except Exception:
+                        pass
+                    return
+
+        MUSIC_TRACK_INDEX.insert(0, track)
+        if message.id > int(matched_src.get("highest_msg_id") or 0):
+            matched_src["highest_msg_id"] = int(message.id)
+        matched_src["indexed_count"] = sum(1 for t in MUSIC_TRACK_INDEX if t.get("source_key") == matched_src["key"])
+        _music_sync_memory_structures()
+        await db.upsert_music_track(_music_strip_internal_fields(track))
+        await db.set_music_addon_config(cfg)
+        logger.info(f"🎵 [MusicAddon] Live-indexed from {matched_src['title']}: {track.get('title')}")
+    except Exception as e:
+        logger.warning(f"[MusicAddon] Live handler error: {e}")
+
+
+async def _music_bind_listeners():
+    clients = [app]
+    owner_id = int(MUSIC_STATE.get("owner_user_id") or 0)
+    if owner_id and owner_id in USER_CLIENTS:
+        clients.append(USER_CLIENTS[owner_id])
+    for c in clients:
+        key = id(c)
+        if key not in MUSIC_STATE["handlers_bound"]:
+            c.add_handler(MessageHandler(_music_realtime_handler, _is_music_source_filter), group=2)
+            MUSIC_STATE["handlers_bound"].add(key)
+
+
+async def deduplicate_music_library(delete_from_telegram=True):
+    uclient = await _music_get_history_client() if delete_from_telegram else None
+    sorted_tracks = sorted(
+        MUSIC_TRACK_INDEX,
+        key=lambda t: (-_music_quality_score(t), -int(t.get("sizeBytes") or 0), int(t.get("msg_id") or 0)),
+    )
+    kept = []
+    removed = []
+    for track in sorted_tracks:
+        if track.get("keep"):
+            kept.append(track)
+            continue
+        dup = next((k for k in kept if not k.get("keep") and _music_is_duplicate(k, track)), None)
+        if not dup:
+            kept.append(track)
+        else:
+            removed.append({"deleted": track, "kept": dup})
+
+    if removed and delete_from_telegram and uclient:
+        by_chat = {}
+        for r in removed:
+            by_chat.setdefault(int(r["deleted"]["chat_id"]), []).append(int(r["deleted"]["msg_id"]))
+        for cid, mids in by_chat.items():
+            for i in range(0, len(mids), 100):
+                try:
+                    await uclient.delete_messages(cid, mids[i:i + 100])
+                except Exception as e:
+                    logger.warning(f"[MusicAddon] Dedupe delete failed in {cid}: {e}")
+
+    if removed and delete_from_telegram:
+        MUSIC_TRACK_INDEX[:] = kept
+        for r in removed:
+            tid = str(r["deleted"]["id"])
+            MUSIC_FAST_START_CACHE.delete(tid)
+            MUSIC_TAG_SLICE_CACHE.delete(tid)
+            MUSIC_ARTWORK_CACHE.delete(tid)
+        _music_sync_memory_structures()
+        await db.delete_music_tracks([str(r["deleted"]["id"]) for r in removed])
+
+    return {
+        "checked": len(MUSIC_TRACK_INDEX),
+        "duplicatesRemoved": len(removed),
+        "details": [
+            {
+                "track": r["kept"].get("title"),
+                "artist": r["kept"].get("artist"),
+                "kept": r["kept"].get("quality"),
+                "deleted": r["deleted"].get("quality"),
+            }
+            for r in removed
+        ],
+    }
+
+
+async def _music_prewarm_preamble(track_id):
+    tid = str(track_id)
+    existing = MUSIC_FAST_START_CACHE.get(tid)
+    if existing and len(existing) >= MUSIC_FAST_START_BYTES:
+        return
+    if tid in MUSIC_PREWARM_TASKS and not MUSIC_PREWARM_TASKS[tid].done():
+        return
+
+    async def _worker():
+        try:
+            track = MUSIC_TRACK_BY_ID.get(tid)
+            if not track:
+                return
+            chat_id, msg_id = int(track["chat_id"]), int(track["msg_id"])
+            total_size = int(track.get("sizeBytes") or 0)
+            target_len = min(MUSIC_FAST_START_BYTES, total_size) if total_size > 0 else MUSIC_FAST_START_BYTES
+            owner_id = int(MUSIC_STATE.get("owner_user_id") or 0)
+            pool, _ = await _get_working_tg_pool(owner_id, chat_id, msg_id)
+            primary = pool[0] if pool else (await _music_get_history_client() or app)
+            parts = [{"msg_id": msg_id, "start": 0, "end": max(total_size, target_len), "size": max(total_size, target_len)}]
+            buf = bytearray()
+            async for chunk in parallel_stream_generator(primary, chat_id, parts, 0, target_len, valid_pool=pool):
+                buf.extend(chunk)
+                if len(buf) >= target_len:
+                    break
+            if buf:
+                data = bytes(buf[:target_len])
+                MUSIC_FAST_START_CACHE.set(tid, data)
+                MUSIC_TAG_SLICE_CACHE.set(tid, data[:MUSIC_TAG_SLICE_BYTES])
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
+        finally:
+            MUSIC_PREWARM_TASKS.pop(tid, None)
+
+    MUSIC_PREWARM_TASKS[tid] = asyncio.create_task(_worker())
+
+
+async def init_music_addon_service():
+    """Loads config & cached catalog from MongoDB on boot. Does NOT auto-run full scans unless user triggers it."""
+    cfg = await db.get_music_addon_config()
+    changed = False
+    if not cfg.get("url_secret"):
+        cfg["url_secret"] = os.environ.get("MUSIC_URL_SECRET", "").strip() or secrets.token_hex(6)
+        changed = True
+    if "sources" not in cfg or not isinstance(cfg["sources"], list):
+        cfg["sources"] = []
+        changed = True
+    if "auto_scan_new" not in cfg:
+        cfg["auto_scan_new"] = True
+        changed = True
+    if changed:
+        await db.set_music_addon_config(cfg)
+
+    MUSIC_STATE["config"] = cfg
+    MUSIC_STATE["owner_user_id"] = int(cfg.get("owner_user_id") or (ADMINS[0] if ADMINS else 0))
+
+    if not cfg.get("enabled"):
+        MUSIC_STATE["ready"] = False
+        MUSIC_SOURCE_CHAT_IDS.clear()
+        return
+
+    stored = await db.get_all_music_tracks()
+    if stored:
+        MUSIC_TRACK_INDEX[:] = stored
+        _music_sync_memory_structures()
+        logger.info(f"🎵 [MusicAddon] Loaded {len(MUSIC_TRACK_INDEX)} tracks from MongoDB.")
+
+    _music_refresh_source_chat_set()
+    if cfg.get("enabled"):
+        MUSIC_STATE["ready"] = True
+        await _music_bind_listeners()
+        # Warm peer cache for configured sources silently so streams work immediately after reboot
+        uclient = await _music_get_history_client()
+        if uclient:
+            for src in cfg.get("sources", []):
+                try:
+                    await resolve_and_cache_peer(uclient, int(src["chat_id"]))
+                except Exception:
+                    pass
+        logger.info(f"🎵 [MusicAddon] Ready ({len(cfg['sources'])} source(s)) | /music/{cfg['url_secret']}/manifest.json")
+    else:
+        MUSIC_STATE["ready"] = False
+
+
+# ------------------------------------------------------------------------------
+# Secret Verification & Base URL Helpers
+# ------------------------------------------------------------------------------
+
+def _music_check_secret(request):
+    cfg = MUSIC_STATE.get("config") or {}
+    expected = (cfg.get("url_secret") or "").strip()
+    if not expected:
+        return True
+
+    # 1. URL path segment /music/{secret}/... or query / header
+    provided = (
+        request.match_info.get("secret")
+        or request.query.get("secret")
+        or request.query.get("apiKey")
+        or request.headers.get("X-Secret-Token", "")
+    )
+    if provided == expected:
+        return True
+
+    # 2. Bearer / Basic Auth (WebDAV)
+    auth = request.headers.get("Authorization", "")
+    if auth == f"Bearer {expected}":
+        return True
+    if auth.startswith("Basic "):
+        try:
+            raw_creds = base64.b64decode(auth[6:]).decode("utf-8", errors="ignore")
+            user, _, pwd = raw_creds.partition(":")
+            if user == expected or pwd == expected:
+                return True
+        except Exception:
+            pass
+
+    # 3. OpenSubsonic / Subsonic query auth (p=plain, p=enc:hex, or t=md5(secret+s))
+    sub_p = request.query.get("p", "")
+    if sub_p:
+        if sub_p == expected:
+            return True
+        if sub_p.startswith("enc:"):
+            try:
+                if bytes.fromhex(sub_p[4:]).decode("utf-8") == expected:
+                    return True
+            except Exception:
+                pass
+    sub_t = request.query.get("t", "")
+    sub_s = request.query.get("s", "")
+    if sub_t and sub_s:
+        digest = hashlib.md5(f"{expected}{sub_s}".encode("utf-8")).hexdigest()
+        if digest.lower() == sub_t.lower():
+            return True
+
+    return False
+
+
+def _music_base_url(request):
+    cfg = MUSIC_STATE.get("config") or {}
+    secret = (cfg.get("url_secret") or "").strip()
+    pub = (cfg.get("public_url") or os.environ.get("MUSIC_PUBLIC_URL") or "").strip().rstrip("/")
+    if not pub:
+        proto = request.headers.get("X-Forwarded-Proto", request.scheme or "http").split(",")[0].strip()
+        host = request.headers.get("X-Forwarded-Host") or request.host
+        pub = f"{proto}://{host}"
+    return f"{pub}/music/{secret}" if secret else f"{pub}/music"
+
+
+# ------------------------------------------------------------------------------
+# BitChord, Artwork, Audio Stream & M3U Endpoints
+# ------------------------------------------------------------------------------
+
+async def _music_cors_preflight_handler(request):
+    extra = {"DAV": "1, 2", "MS-Author-Via": "DAV", "Allow": "OPTIONS, GET, HEAD, PROPFIND"} if "/dav" in request.path else {}
+    return web.Response(status=200, headers=_music_cors_headers(extra))
+
+
+async def _music_icon_handler(request):
+    global _MUSIC_DEFAULT_ICON_BYTES
+    icon_file = BASE_DIR / "icon.png"
+    if icon_file.exists():
+        return web.FileResponse(icon_file, headers=_music_cors_headers({"Cache-Control": "public, max-age=86400"}))
+    if _MUSIC_DEFAULT_ICON_BYTES is None:
+        img = Image.new("RGBA", (256, 256), (15, 23, 42, 255))
+        draw = ImageDraw.Draw(img)
+        draw.ellipse((24, 24, 232, 232), fill=(56, 189, 248, 255))
+        draw.ellipse((64, 64, 192, 192), fill=(15, 23, 42, 255))
+        draw.polygon([(112, 92), (168, 128), (112, 164)], fill=(255, 255, 255, 255))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        _MUSIC_DEFAULT_ICON_BYTES = buf.getvalue()
+    return web.Response(
+        body=_MUSIC_DEFAULT_ICON_BYTES,
+        content_type="image/png",
+        headers=_music_cors_headers({"Cache-Control": "public, max-age=86400"}),
+    )
+
+
+async def _music_manifest_handler(request):
+    if not _music_check_secret(request):
+        return web.json_response({"error": "Unauthorized"}, status=401, headers=_music_cors_headers())
+    base = _music_base_url(request)
+    manifest = {
+        "id": "com.personal.telegrammusic",
+        "name": "Destiny Telegram Music",
+        "version": f"{MUSIC_ADDON_VERSION} • {len(MUSIC_TRACK_INDEX)} songs",
+        "description": "Multi-channel hi-res, lossless, and Dolby Atmos music library streamed from Telegram",
+        "icon": f"{base}/icon.png",
+        "canServeLossless": True,
+        "canServeDolbyAtmos": True,
+        "resources": ["search", "stream", "isrc"],
+        "types": ["track"],
+        "contentType": "music",
+        "settings": [
+            {
+                "key": "quality",
+                "type": "select",
+                "default": "lossless",
+                "options": [
+                    {"label": "Lossless (FLAC/ALAC)", "value": "lossless"},
+                    {"label": "High (320kbps MP3)", "value": "high"},
+                    {"label": "Low (Data Saver)", "value": "low"},
+                ],
+            },
+            {
+                "key": "atmos",
+                "type": "select",
+                "default": "auto",
+                "options": [
+                    {"label": "Dolby Atmos (Spatial Audio)", "value": "auto"},
+                    {"label": "Stereo Only", "value": "off"},
+                ],
+            },
+        ],
+        "endpoints": {
+            "search": f"{base}/search?q={{query}}",
+            "isrc": f"{base}/isrc/{{isrc}}",
+            "stream": f"{base}/stream/{{id}}",
+            "audio": f"{base}/audio/{{id}}",
+        },
+    }
+    return web.json_response(manifest, headers=_music_cors_headers({"Cache-Control": "public, max-age=600"}))
+
+
+async def _music_search_handler(request):
+    if not _music_check_secret(request):
+        return web.json_response({"error": "Unauthorized"}, status=401, headers=_music_cors_headers())
+    started = time.monotonic()
+    q = (request.query.get("q") or "").strip()
+    base = _music_base_url(request)
+    prefers_atmos = request.query.get("atmos") in ("auto", "true")
+    try:
+        target_dur = int(request.query.get("duration") or request.query.get("d") or 0) or None
+    except ValueError:
+        target_dur = None
+
+    matches, scored = _music_search_tracks(q, prefers_atmos=prefers_atmos, target_dur=target_dur)
+    if scored and scored[0][0] >= 200:
+        asyncio.create_task(_music_prewarm_preamble(scored[0][1]["id"]))
+
+    _music_record_request({
+        "timestamp": int(time.time()),
+        "type": "search",
+        "query": q,
+        "resultsCount": len(matches),
+        "elapsedMs": round((time.monotonic() - started) * 1000, 1),
+    })
+    return web.json_response(
+        {"tracks": [_music_format_track_for_client(t, base) for t in matches[:60]]},
+        headers=_music_cors_headers({"Cache-Control": "no-cache, no-store, must-revalidate"}),
+    )
+
+
+async def _music_isrc_handler(request):
+    if not _music_check_secret(request):
+        return web.json_response({"error": "Unauthorized"}, status=401, headers=_music_cors_headers())
+    raw_code = request.match_info.get("code") or request.query.get("code") or request.query.get("isrc") or ""
+    clean = re.sub(r"\.json$", "", str(raw_code), flags=re.I).strip().upper()
+    if not clean:
+        if "resolve-isrc" in request.path:
+            return web.json_response({"error": "ISRC required", "trackId": None}, status=400, headers=_music_cors_headers())
+        return web.json_response({"error": "ISRC required", "tracks": []}, status=400, headers=_music_cors_headers())
+
+    base = _music_base_url(request)
+    matches = [t for t in MUSIC_TRACK_INDEX if (t.get("isrc") or "").strip().upper() == clean]
+    if "resolve-isrc" in request.path:
+        if matches:
+            return web.json_response({"trackId": matches[0]["id"], "id": matches[0]["id"]}, headers=_music_cors_headers())
+        return web.json_response({"error": "Track not found", "trackId": None}, status=404, headers=_music_cors_headers())
+
+    return web.json_response({"tracks": [_music_format_track_for_client(t, base) for t in matches]}, headers=_music_cors_headers())
+
+
+async def _music_stream_meta_handler(request):
+    if not _music_check_secret(request):
+        return web.json_response({"error": "Unauthorized"}, status=401, headers=_music_cors_headers())
+    tid = str(request.match_info.get("id", ""))
+    track = MUSIC_TRACK_BY_ID.get(tid)
+    if not track:
+        return web.json_response({"error": "Track not found"}, status=404, headers=_music_cors_headers())
+
+    asyncio.create_task(_music_prewarm_preamble(tid))
+    base = _music_base_url(request)
+    is_atmos = bool(track.get("isAtmos"))
+    fmt = (track.get("format") or "flac").lower()
+    is_lossless = fmt in ("flac", "alac", "wav")
+    is_hires = is_lossless and (
+        (track.get("bitDepth") and track["bitDepth"] > 16)
+        or (track.get("sampleRate") and track["sampleRate"] > 44100)
+    )
+    tier = "DOLBY_ATMOS" if is_atmos else ("HI_RES" if is_hires else ("LOSSLESS" if is_lossless else "HIGH"))
+    return web.json_response(
+        {
+            "url": f"{base}/audio/{tid}",
+            "format": "eac3-joc" if is_atmos else fmt,
+            "codec": "eac3-joc" if is_atmos else fmt,
+            "container": "mp4" if is_atmos else fmt,
+            "manifest": "none",
+            "encrypted": False,
+            "audioMode": "DOLBY_ATMOS" if is_atmos else "STEREO",
+            "sampleRate": track.get("sampleRate") or 44100,
+            "bitDepth": track.get("bitDepth") or 16,
+            "quality": tier,
+            "audioQuality": tier,
+            "tier": tier,
+            "streamQuality": "Dolby Atmos" if is_atmos else (track.get("quality") or tier),
+            "description": track.get("quality") or tier,
+        },
+        headers=_music_cors_headers({"Cache-Control": "public, max-age=300"}),
+    )
+
+
+async def _music_fetch_artwork_bytes(tid):
+    cached = MUSIC_ARTWORK_CACHE.get(tid)
+    if cached:
+        return cached
+    track = MUSIC_TRACK_BY_ID.get(str(tid))
+    if not track:
+        return None
+    chat_id, msg_id = int(track["chat_id"]), int(track["msg_id"])
+    owner_id = int(MUSIC_STATE.get("owner_user_id") or 0)
+    pool, _ = await _get_working_tg_pool(owner_id, chat_id, msg_id)
+    client = pool[0] if pool else (await _music_get_history_client() or app)
+    msg = await get_client_msg(client, chat_id, msg_id)
+    media = msg.audio or msg.document
+    thumbs = getattr(media, "thumbs", None) or []
+    if not thumbs:
+        return None
+    thumb_bio = await client.download_media(thumbs[-1].file_id, in_memory=True)
+    raw_jpg = thumb_bio.getvalue() if hasattr(thumb_bio, "getvalue") else bytes(thumb_bio)
+    if raw_jpg:
+        MUSIC_ARTWORK_CACHE.set(str(tid), raw_jpg)
+    return raw_jpg
+
+
+async def _music_artwork_handler(request):
+    if not _music_check_secret(request):
+        return web.Response(status=401, text="Unauthorized", headers=_music_cors_headers())
+    tid = str(request.match_info.get("id", ""))
+    try:
+        raw_jpg = await _music_fetch_artwork_bytes(tid)
+        if not raw_jpg:
+            return web.Response(status=404, text="No artwork", headers=_music_cors_headers())
+        return web.Response(
+            body=raw_jpg,
+            content_type="image/jpeg",
+            headers=_music_cors_headers({"Cache-Control": "public, max-age=86400, immutable", "ETag": f'"{tid}-art"'}),
+        )
+    except Exception:
+        return web.Response(status=404, text="Artwork unavailable", headers=_music_cors_headers())
+
+
+async def _music_stream_audio(track_id, request):
+    tid = str(track_id)
+    track = MUSIC_TRACK_BY_ID.get(tid)
+    if not track:
+        return web.Response(status=404, text="Track not found", headers=_music_cors_headers())
+
+    chat_id, msg_id = int(track["chat_id"]), int(track["msg_id"])
+    bg = MUSIC_PREWARM_TASKS.pop(tid, None)
+    if bg and not bg.done():
+        bg.cancel()
+
+    owner_id = int(MUSIC_STATE.get("owner_user_id") or 0)
+    pool, _ = await _get_working_tg_pool(owner_id, chat_id, msg_id)
+    primary = pool[0] if pool else (await _music_get_history_client() or app)
+
+    total_size = int(track.get("sizeBytes") or 0)
+    if total_size <= 0:
+        try:
+            msg = await get_client_msg(primary, chat_id, msg_id)
+            media = msg.audio or msg.document
+            total_size = int(getattr(media, "file_size", 0) or 0)
+            track["sizeBytes"] = total_size
+        except Exception:
+            return web.Response(status=500, text="Unable to determine audio size", headers=_music_cors_headers())
+    if total_size <= 0:
+        return web.Response(status=500, text="Empty audio file", headers=_music_cors_headers())
+
+    range_header = request.headers.get("Range", "")
+    start, end, is_range = 0, total_size - 1, False
+    if range_header:
+        m = re.match(r"bytes=(\d*)-(\d*)", range_header)
+        if m:
+            first, last = m.group(1), m.group(2)
+            if first == "" and last != "":
+                start, end, is_range = max(0, total_size - int(last)), total_size - 1, True
+            elif first != "":
+                start = int(first)
+                end = int(last) if last != "" else total_size - 1
+                is_range = True
+
+    if is_range and (start >= total_size or start > end):
+        return web.Response(status=416, headers=_music_cors_headers({"Content-Range": f"bytes */{total_size}"}))
+
+    start = max(0, min(start, total_size - 1))
+    end = max(start, min(end, total_size - 1))
+    bytes_needed = end - start + 1
+
+    etag = f'"{tid}-{total_size}"'
+    if not is_range and request.headers.get("If-None-Match") == etag:
+        return web.Response(status=304, headers=_music_cors_headers({"ETag": etag}))
+
+    content_type = (
+        "audio/mp4"
+        if track.get("isAtmos")
+        else (track.get("mimeType") or ("audio/flac" if track.get("format") == "flac" else "application/octet-stream"))
+    )
+    resp_headers = _music_cors_headers({
+        "Content-Type": content_type,
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(bytes_needed),
+        "ETag": etag,
+        "Cache-Control": "public, max-age=86400, immutable",
+    })
+    if is_range:
+        resp_headers["Content-Range"] = f"bytes {start}-{end}/{total_size}"
+
+    if request.method == "HEAD":
+        return web.Response(status=206 if is_range else 200, headers=resp_headers)
+
+    tag_buf = MUSIC_TAG_SLICE_CACHE.get(tid)
+    if tag_buf and start + bytes_needed <= len(tag_buf):
+        return web.Response(status=206 if is_range else 200, body=tag_buf[start:start + bytes_needed], headers=resp_headers)
+
+    response = web.StreamResponse(status=206 if is_range else 200, headers=resp_headers)
+    await response.prepare(request)
+
+    bytes_sent = 0
+    preamble = MUSIC_FAST_START_CACHE.get(tid)
+    if preamble and start < len(preamble):
+        slice_end = min(len(preamble), start + bytes_needed)
+        part_data = preamble[start:slice_end]
+        try:
+            await response.write(part_data)
+            bytes_sent += len(part_data)
+        except Exception:
+            return response
+        if bytes_sent >= bytes_needed:
+            try:
+                await response.write_eof()
+            except Exception:
+                pass
+            return response
+
+    rem_start = start + bytes_sent
+    rem_len = bytes_needed - bytes_sent
+    parts_map = [{"msg_id": msg_id, "start": 0, "end": total_size, "size": total_size}]
+    gen = parallel_stream_generator(primary, chat_id, parts_map, rem_start, rem_len, valid_pool=pool)
+
+    cache_acc = bytearray(preamble) if (start == 0 and preamble) else bytearray()
+    should_cache = (start == 0 and len(cache_acc) < MUSIC_FAST_START_BYTES)
+    sid = _track_stream(request, track.get("title") or f"Track {tid}", owner_id) if "_track_stream" in globals() else None
+    try:
+        async for chunk in gen:
+            if should_cache and len(cache_acc) < MUSIC_FAST_START_BYTES:
+                need = MUSIC_FAST_START_BYTES - len(cache_acc)
+                cache_acc.extend(chunk[:need])
+                if len(cache_acc) >= MUSIC_FAST_START_BYTES or len(cache_acc) >= total_size:
+                    raw_c = bytes(cache_acc)
+                    MUSIC_FAST_START_CACHE.set(tid, raw_c)
+                    MUSIC_TAG_SLICE_CACHE.set(tid, raw_c[:MUSIC_TAG_SLICE_BYTES])
+                    should_cache = False
+            elif start == 0 and not MUSIC_TAG_SLICE_CACHE.has(tid):
+                MUSIC_TAG_SLICE_CACHE.set(tid, chunk[:MUSIC_TAG_SLICE_BYTES])
+            await response.write(chunk)
+        await response.write_eof()
+    except (ConnectionResetError, asyncio.CancelledError, BrokenPipeError, ConnectionAbortedError):
+        pass
+    except Exception as exc:
+        if "closing transport" not in str(exc).lower():
+            logger.debug(f"[MusicAddon] Stream ended for {tid}: {exc}")
+    finally:
+        if sid and "_untrack_stream" in globals():
+            _untrack_stream(sid)
+        if hasattr(gen, "aclose"):
+            try:
+                await asyncio.wait_for(gen.aclose(), timeout=1.0)
+            except Exception:
+                pass
+    return response
+
+
+async def _music_audio_handler(request):
+    if not _music_check_secret(request):
+        return web.Response(status=401, text="Unauthorized", headers=_music_cors_headers())
+    return await _music_stream_audio(request.match_info.get("id", ""), request)
+
+
+async def _music_m3u_handler(request):
+    if not _music_check_secret(request):
+        return web.Response(status=401, text="Unauthorized", headers=_music_cors_headers())
+    base = _music_base_url(request)
+    lines = ["#EXTM3U"]
+    for t in MUSIC_TRACK_INDEX:
+        dur = int(t.get("duration") or -1)
+        lines.append(f"#EXTINF:{dur},{t.get('artist', 'Unknown Artist')} - {t.get('title', 'Untitled')}")
+        lines.append(f"{base}/audio/{t['id']}")
+    return web.Response(
+        text="\n".join(lines),
+        content_type="audio/x-mpegurl",
+        charset="utf-8",
+        headers=_music_cors_headers({"Content-Disposition": 'inline; filename="destiny_music.m3u"'}),
+    )
+
+
+# ------------------------------------------------------------------------------
+# WebDAV Server (/music/{secret}/dav/ and /music/dav/ with Basic Auth)
+# ------------------------------------------------------------------------------
+
+def _music_dav_track_id_from_path(subpath):
+    if not subpath:
+        return None
+    decoded = unquote(subpath).strip("/")
+    segs = [s for s in decoded.split("/") if s]
+    if len(segs) >= 2:
+        key = f"{segs[-2].strip().lower()}/{segs[-1].strip().lower()}"
+        if key in MUSIC_WEBDAV_MAP:
+            return MUSIC_WEBDAV_MAP[key]
+    if segs and segs[-1].strip().lower() in MUSIC_WEBDAV_MAP:
+        return MUSIC_WEBDAV_MAP[segs[-1].strip().lower()]
+    return None
+
+
+def _music_dav_collection_xml(href, display_name):
+    return (
+        f"  <D:response><D:href>{href}</D:href><D:propstat><D:prop>"
+        f"<D:resourcetype><D:collection/></D:resourcetype>"
+        f"<D:displayname>{_html.escape(display_name)}</D:displayname>"
+        f"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>\n"
+    )
+
+
+def _music_dav_file_xml(href, filename, track):
+    size_bytes = int(track.get("sizeBytes") or 0)
+    mime = "audio/mp4" if track.get("isAtmos") else (track.get("mimeType") or "audio/flac")
+    return (
+        f"  <D:response><D:href>{href}</D:href><D:propstat><D:prop>"
+        f"<D:resourcetype/><D:displayname>{_html.escape(filename)}</D:displayname>"
+        f"<D:getcontentlength>{size_bytes}</D:getcontentlength>"
+        f"<D:getcontenttype>{mime}</D:getcontenttype>"
+        f"<D:getetag>&quot;{track['id']}-{size_bytes}&quot;</D:getetag>"
+        f"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>\n"
+    )
+
+
+async def _music_webdav_handler(request):
+    method = request.method.upper()
+    if method == "OPTIONS":
+        return web.Response(
+            status=200,
+            headers=_music_cors_headers({"DAV": "1, 2", "MS-Author-Via": "DAV", "Allow": "OPTIONS, GET, HEAD, PROPFIND"}),
+        )
+    if not _music_check_secret(request):
+        return web.Response(
+            status=401,
+            text="Unauthorized",
+            headers=_music_cors_headers({"WWW-Authenticate": 'Basic realm="DestinyMusic WebDAV"'}),
+        )
+
+    secret = request.match_info.get("secret", "")
+    base_prefix = f"/music/{secret}/dav" if secret else "/music/dav"
+    subpath = unquote(request.match_info.get("subpath", "")).strip("/")
+    depth = request.headers.get("Depth", "1")
+
+    if method == "PROPFIND":
+        if not subpath:
+            albums = sorted({_music_webdav_album(t) for t in MUSIC_TRACK_INDEX})
+            parts = ['<?xml version="1.0" encoding="utf-8" ?>\n<D:multistatus xmlns:D="DAV:">\n']
+            parts.append(_music_dav_collection_xml(f"{base_prefix}/", "DestinyMusic Library"))
+            if depth != "0":
+                for alb in albums:
+                    parts.append(_music_dav_collection_xml(f"{base_prefix}/{quote(alb, safe='')}/", alb))
+                if depth.lower() == "infinity":
+                    for t in MUSIC_TRACK_INDEX:
+                        alb = _music_webdav_album(t)
+                        fname = t.get("_webdav_filename") or f"{t['id']}.{_music_webdav_ext(t)}"
+                        parts.append(_music_dav_file_xml(f"{base_prefix}/{quote(alb, safe='')}/{quote(fname, safe='')}", fname, t))
+            parts.append("</D:multistatus>")
+            return web.Response(status=207, text="".join(parts), content_type="application/xml", charset="utf-8", headers=_music_cors_headers({"DAV": "1, 2"}))
+
+        album_tracks = [t for t in MUSIC_TRACK_INDEX if _music_webdav_album(t).lower() == subpath.lower()]
+        if album_tracks:
+            alb = _music_webdav_album(album_tracks[0])
+            parts = ['<?xml version="1.0" encoding="utf-8" ?>\n<D:multistatus xmlns:D="DAV:">\n']
+            parts.append(_music_dav_collection_xml(f"{base_prefix}/{quote(alb, safe='')}/", alb))
+            if depth != "0":
+                for t in album_tracks:
+                    fname = t.get("_webdav_filename") or f"{t['id']}.{_music_webdav_ext(t)}"
+                    parts.append(_music_dav_file_xml(f"{base_prefix}/{quote(alb, safe='')}/{quote(fname, safe='')}", fname, t))
+            parts.append("</D:multistatus>")
+            return web.Response(status=207, text="".join(parts), content_type="application/xml", charset="utf-8", headers=_music_cors_headers({"DAV": "1, 2"}))
+
+        tid = _music_dav_track_id_from_path(subpath)
+        track = MUSIC_TRACK_BY_ID.get(tid) if tid else None
+        if not track:
+            return web.Response(status=404, text="Not found", headers=_music_cors_headers())
+        alb = _music_webdav_album(track)
+        fname = track.get("_webdav_filename") or f"{track['id']}.{_music_webdav_ext(track)}"
+        xml = (
+            '<?xml version="1.0" encoding="utf-8" ?>\n<D:multistatus xmlns:D="DAV:">\n'
+            + _music_dav_file_xml(f"{base_prefix}/{quote(alb, safe='')}/{quote(fname, safe='')}", fname, track)
+            + "</D:multistatus>"
+        )
+        return web.Response(status=207, text=xml, content_type="application/xml", charset="utf-8", headers=_music_cors_headers({"DAV": "1, 2"}))
+
+    if method in ("GET", "HEAD"):
+        if not subpath:
+            return web.Response(
+                status=200,
+                text="" if method == "HEAD" else f"DestinyMusic WebDAV active ({len(MUSIC_TRACK_INDEX)} tracks).",
+                headers=_music_cors_headers(),
+            )
+        tid = _music_dav_track_id_from_path(subpath)
+        if not tid or tid not in MUSIC_TRACK_BY_ID:
+            return web.Response(status=404, text="File not found", headers=_music_cors_headers())
+        return await _music_stream_audio(tid, request)
+
+    return web.Response(status=405, text="Method Not Allowed", headers=_music_cors_headers({"Allow": "OPTIONS, GET, HEAD, PROPFIND"}))
+
+
+# ------------------------------------------------------------------------------
+# OpenSubsonic / Subsonic REST Adapter (Symfonium, Feishin, Tempo, Amperfy, DSub)
+# ------------------------------------------------------------------------------
+
+def _subsonic_envelope(request, body_dict=None, status="ok", error=None):
+    payload = {
+        "status": status,
+        "version": "1.16.1",
+        "type": "DestinyMusic",
+        "serverVersion": MUSIC_ADDON_VERSION,
+        "openSubsonic": True,
+    }
+    if error:
+        payload["error"] = error
+    if body_dict:
+        payload.update(body_dict)
+
+    fmt = (request.query.get("f") or "xml").lower()
+    if fmt == "json":
+        return web.json_response({"subsonic-response": payload}, headers=_music_cors_headers())
+
+    # Minimal XML envelope for legacy ping/license checks
+    if error:
+        xml = (
+            f'<?xml version="1.0" encoding="UTF-8"?>'
+            f'<subsonic-response xmlns="http://subsonic.org/restapi" status="failed" version="1.16.1" '
+            f'type="DestinyMusic" serverVersion="{MUSIC_ADDON_VERSION}" openSubsonic="true">'
+            f'<error code="{error.get("code", 0)}" message="{_html.escape(str(error.get("message", "")))}"/>'
+            f'</subsonic-response>'
+        )
+    else:
+        xml = (
+            f'<?xml version="1.0" encoding="UTF-8"?>'
+            f'<subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.16.1" '
+            f'type="DestinyMusic" serverVersion="{MUSIC_ADDON_VERSION}" openSubsonic="true"/>'
+        )
+    return web.Response(text=xml, content_type="application/xml", charset="utf-8", headers=_music_cors_headers())
+
+
+def _subsonic_song_obj(t):
+    alb = _music_webdav_album(t)
+    art = t.get("artist") or "Unknown Artist"
+    return {
+        "id": str(t["id"]),
+        "parent": f"alb_{hashlib.md5(alb.encode()).hexdigest()[:10]}",
+        "isDir": False,
+        "title": t.get("title") or "Untitled",
+        "album": alb,
+        "artist": art,
+        "albumId": f"alb_{hashlib.md5(alb.encode()).hexdigest()[:10]}",
+        "artistId": f"art_{hashlib.md5(art.encode()).hexdigest()[:10]}",
+        "size": int(t.get("sizeBytes") or 0),
+        "contentType": "audio/mp4" if t.get("isAtmos") else (t.get("mimeType") or "audio/flac"),
+        "suffix": _music_webdav_ext(t),
+        "duration": int(t.get("duration") or 0),
+        "bitRate": int(t.get("bitrate") or 1000),
+        "samplingRate": int(t.get("sampleRate") or 44100),
+        "bitDepth": int(t.get("bitDepth") or 16),
+        "coverArt": str(t["id"]) if t.get("hasArtwork") else None,
+        "type": "music",
+        "mediaType": "song",
+    }
+
+
+def _subsonic_catalog():
+    artists_map = {}
+    albums_map = {}
+    for t in MUSIC_TRACK_INDEX:
+        art_name = t.get("artist") or "Unknown Artist"
+        alb_name = _music_webdav_album(t)
+        art_id = f"art_{hashlib.md5(art_name.encode()).hexdigest()[:10]}"
+        alb_id = f"alb_{hashlib.md5(alb_name.encode()).hexdigest()[:10]}"
+        artists_map.setdefault(art_id, {"id": art_id, "name": art_name, "albums": set(), "coverArt": None})
+        artists_map[art_id]["albums"].add(alb_id)
+        if not artists_map[art_id]["coverArt"] and t.get("hasArtwork"):
+            artists_map[art_id]["coverArt"] = str(t["id"])
+
+        alb_entry = albums_map.setdefault(alb_id, {
+            "id": alb_id, "name": alb_name, "artist": art_name, "artistId": art_id,
+            "songs": [], "duration": 0, "coverArt": None,
+        })
+        alb_entry["songs"].append(t)
+        alb_entry["duration"] += int(t.get("duration") or 0)
+        if not alb_entry["coverArt"] and t.get("hasArtwork"):
+            alb_entry["coverArt"] = str(t["id"])
+    return artists_map, albums_map
+
+
+async def _music_subsonic_handler(request):
+    endpoint = re.sub(r"\.view$", "", request.match_info.get("endpoint", ""), flags=re.I)
+    if not _music_check_secret(request):
+        return _subsonic_envelope(request, status="failed", error={"code": 40, "message": "Wrong username or password"})
+
+    if endpoint in ("ping", "getLicense"):
+        extra = {"license": {"valid": True}} if endpoint == "getLicense" else {}
+        return _subsonic_envelope(request, extra)
+
+    if endpoint == "getOpenSubsonicExtensions":
+        return _subsonic_envelope(request, {"openSubsonicExtensions": [{"name": "apiKeyAuthentication", "versions": [1]}]})
+
+    if endpoint == "getMusicFolders":
+        return _subsonic_envelope(request, {"musicFolders": {"musicFolder": [{"id": 1, "name": "Telegram Music"}]}})
+
+    if endpoint in ("stream", "download"):
+        tid = request.query.get("id", "")
+        return await _music_stream_audio(tid, request)
+
+    if endpoint == "getCoverArt":
+        tid = request.query.get("id", "")
+        try:
+            raw_jpg = await _music_fetch_artwork_bytes(tid)
+            if raw_jpg:
+                return web.Response(body=raw_jpg, content_type="image/jpeg", headers=_music_cors_headers({"Cache-Control": "public, max-age=86400"}))
+        except Exception:
+            pass
+        return await _music_icon_handler(request)
+
+    if endpoint == "getSong":
+        t = MUSIC_TRACK_BY_ID.get(str(request.query.get("id", "")))
+        if not t:
+            return _subsonic_envelope(request, status="failed", error={"code": 70, "message": "Song not found"})
+        return _subsonic_envelope(request, {"song": _subsonic_song_obj(t)})
+
+    if endpoint in ("search3", "search2"):
+        q = (request.query.get("query") or "").strip().strip('"')
+        song_count = min(int(request.query.get("songCount", 50) or 50), 500)
+        song_offset = int(request.query.get("songOffset", 0) or 0)
+        matches, _ = _music_search_tracks(q)
+        songs = [_subsonic_song_obj(t) for t in matches[song_offset:song_offset + song_count]]
+        key = "searchResult3" if endpoint == "search3" else "searchResult2"
+        return _subsonic_envelope(request, {key: {"artist": [], "album": [], "song": songs}})
+
+    if endpoint == "getRandomSongs":
+        import random
+        size = min(int(request.query.get("size", 25) or 25), 200)
+        sample = random.sample(MUSIC_TRACK_INDEX, min(size, len(MUSIC_TRACK_INDEX))) if MUSIC_TRACK_INDEX else []
+        return _subsonic_envelope(request, {"randomSongs": {"song": [_subsonic_song_obj(t) for t in sample]}})
+
+    artists_map, albums_map = _subsonic_catalog()
+
+    if endpoint == "getArtists":
+        grouped = {}
+        for a in sorted(artists_map.values(), key=lambda x: x["name"].lower()):
+            ch = a["name"][0].upper() if a["name"] and a["name"][0].isalpha() else "#"
+            grouped.setdefault(ch, []).append({
+                "id": a["id"], "name": a["name"], "albumCount": len(a["albums"]), "coverArt": a["coverArt"],
+            })
+        indexes = [{"name": k, "artist": v} for k, v in sorted(grouped.items())]
+        return _subsonic_envelope(request, {"artists": {"ignoredArticles": "The El La Los Las Le Les", "index": indexes}})
+
+    if endpoint == "getArtist":
+        art = artists_map.get(request.query.get("id", ""))
+        if not art:
+            return _subsonic_envelope(request, status="failed", error={"code": 70, "message": "Artist not found"})
+        albs = [
+            {
+                "id": albums_map[aid]["id"], "name": albums_map[aid]["name"], "artist": art["name"],
+                "artistId": art["id"], "songCount": len(albums_map[aid]["songs"]),
+                "duration": albums_map[aid]["duration"], "coverArt": albums_map[aid]["coverArt"],
+            }
+            for aid in art["albums"] if aid in albums_map
+        ]
+        return _subsonic_envelope(request, {"artist": {"id": art["id"], "name": art["name"], "albumCount": len(albs), "album": albs}})
+
+    if endpoint in ("getAlbumList2", "getAlbumList"):
+        size = min(int(request.query.get("size", 40) or 40), 500)
+        offset = int(request.query.get("offset", 0) or 0)
+        albs = [
+            {
+                "id": a["id"], "name": a["name"], "artist": a["artist"], "artistId": a["artistId"],
+                "songCount": len(a["songs"]), "duration": a["duration"], "coverArt": a["coverArt"],
+            }
+            for a in sorted(albums_map.values(), key=lambda x: x["name"].lower())
+        ][offset:offset + size]
+        key = "albumList2" if endpoint == "getAlbumList2" else "albumList"
+        return _subsonic_envelope(request, {key: {"album": albs}})
+
+    if endpoint == "getAlbum":
+        alb = albums_map.get(request.query.get("id", ""))
+        if not alb:
+            return _subsonic_envelope(request, status="failed", error={"code": 70, "message": "Album not found"})
+        return _subsonic_envelope(request, {
+            "album": {
+                "id": alb["id"], "name": alb["name"], "artist": alb["artist"], "artistId": alb["artistId"],
+                "songCount": len(alb["songs"]), "duration": alb["duration"], "coverArt": alb["coverArt"],
+                "song": [_subsonic_song_obj(t) for t in alb["songs"]],
+            }
+        })
+
+    if endpoint == "getScanStatus":
+        return _subsonic_envelope(request, {"scanStatus": {"scanning": MUSIC_STATE["scanning"], "count": len(MUSIC_TRACK_INDEX)}})
+
+    if endpoint == "startScan":
+        await run_music_scan_queue(mode="resume")
+        return _subsonic_envelope(request, {"scanStatus": {"scanning": MUSIC_STATE["scanning"], "count": len(MUSIC_TRACK_INDEX)}})
+
+    return _subsonic_envelope(request, {})
+
+
+# ------------------------------------------------------------------------------
+# Dashboard Authenticated Admin APIs (/api/music/*) + Backup & Restore
+# ------------------------------------------------------------------------------
+
+async def _music_get_mongo_size_bytes():
+    try:
+        stats = await db.db.command("collStats", "music_tracks")
+        return int(stats.get("size", 0)) + int(stats.get("totalIndexSize", 0))
+    except Exception:
+        count = len(MUSIC_TRACK_INDEX) if MUSIC_TRACK_INDEX else await db.db.music_tracks.count_documents({})
+        return count * 480
+        
+async def _api_music_get_config(request):
+    uid = request["authenticated_user_id"]
+    if not await db.is_user_admin(uid):
+        return web.json_response({"status": "error", "message": "Admin access required."}, status=403)
+    cfg = await db.get_music_addon_config()
+    if not cfg.get("url_secret"):
+        cfg["url_secret"] = secrets.token_hex(6)
+        await db.set_music_addon_config(cfg)
+    cfg.setdefault("sources", [])
+    MUSIC_STATE["config"] = cfg
+    base = _music_base_url(request)
+    owner_id = int(cfg.get("owner_user_id") or uid)
+    return web.json_response({
+        "status": "success",
+        "enabled": bool(cfg.get("enabled", False)),
+        "url_secret": cfg.get("url_secret", ""),
+        "public_url": cfg.get("public_url", ""),
+        "auto_scan_new": bool(cfg.get("auto_scan_new", True)),
+        "auto_dedupe": bool(cfg.get("auto_dedupe", False)),
+        "sources": cfg.get("sources", []),
+        "ready": MUSIC_STATE["ready"],
+        "scanning": MUSIC_STATE["scanning"],
+        "active_source_key": MUSIC_STATE["active_source_key"],
+        "active_source_title": MUSIC_STATE["active_source_title"],
+        "current_item": MUSIC_STATE.get("current_item", ""),
+        "tracks_count": len(MUSIC_TRACK_INDEX) if MUSIC_TRACK_INDEX else await db.db.music_tracks.count_documents({}),
+        "tagged_count": sum(
+            1 for t in MUSIC_TRACK_INDEX
+            if t.get("tagged") is True
+            or (t.get("tagged") is None and (t.get("artist") or "").strip().lower() != "unknown artist")
+        ) if MUSIC_TRACK_INDEX else await db.db.music_tracks.count_documents({"tagged": True}),
+        "untagged_count": sum(
+            1 for t in MUSIC_TRACK_INDEX
+            if t.get("tagged") is False
+            or (t.get("tagged") is None and (t.get("artist") or "").strip().lower() == "unknown artist")
+        ) if MUSIC_TRACK_INDEX else await db.db.music_tracks.count_documents({"tagged": False}),
+        "total_errors": sum(int(s.get("error_count") or 0) for s in cfg.get("sources", [])),
+        "recent_errors": MUSIC_STATE.get("recent_errors", [])[:30],
+        "mongo_size_bytes": await _music_get_mongo_size_bytes(),
+        "faststart_cached": len(MUSIC_FAST_START_CACHE),
+        "stream_bots_count": len(USER_STREAM_BOTS.get(owner_id, [])),
+        "manifest_url": f"{base}/manifest.json",
+        "webdav_url": f"{base}/dav/",
+        "subsonic_url": base,
+        "m3u_url": f"{base}/playlist.m3u",
+    })
+
+
+async def _api_music_save_settings(request):
+    uid = request["authenticated_user_id"]
+    if not await db.is_user_admin(uid):
+        return web.json_response({"status": "error", "message": "Admin access required."}, status=403)
+    data = await request.json()
+    cfg = await db.get_music_addon_config()
+    cfg.setdefault("sources", [])
+
+    raw_secret = str(data.get("url_secret", "")).strip()
+    if raw_secret and not re.fullmatch(r"[A-Za-z0-9._-]{3,64}", raw_secret):
+        return web.json_response(
+            {"status": "error", "message": "Secret must be 3-64 URL-safe characters (letters, numbers, -, _, .)."},
+            status=400,
+        )
+
+    cfg["enabled"] = bool(data.get("enabled", cfg.get("enabled", True)))
+    cfg["url_secret"] = raw_secret or cfg.get("url_secret") or secrets.token_hex(6)
+    cfg["public_url"] = str(data.get("public_url", "")).strip().rstrip("/")
+    cfg["auto_scan_new"] = bool(data.get("auto_scan_new", True))
+    cfg["auto_dedupe"] = bool(data.get("auto_dedupe", False))
+    cfg["owner_user_id"] = int(uid)
+
+    await db.set_music_addon_config(cfg)
+    MUSIC_STATE["config"] = cfg
+    MUSIC_STATE["owner_user_id"] = int(uid)
+    MUSIC_STATE["ready"] = bool(cfg["enabled"])
+
+    if cfg["enabled"]:
+        if not MUSIC_TRACK_INDEX:
+            stored = await db.get_all_music_tracks()
+            if stored:
+                MUSIC_TRACK_INDEX[:] = stored
+                _music_sync_memory_structures()
+        _music_refresh_source_chat_set()
+        await _music_bind_listeners()
+    else:
+        if MUSIC_STATE["scanning"]:
+            await stop_music_scan()
+        MUSIC_SOURCE_CHAT_IDS.clear()
+        MUSIC_FAST_START_CACHE.clear()
+        MUSIC_TAG_SLICE_CACHE.clear()
+        MUSIC_ARTWORK_CACHE.clear()
+        MUSIC_TRACK_INDEX.clear()
+        MUSIC_TRACK_BY_ID.clear()
+        MUSIC_WEBDAV_MAP.clear()
+
+    base = _music_base_url(request)
+    return web.json_response({
+        "status": "success",
+        "message": "Music server settings saved & active immediately!",
+        "manifest_url": f"{base}/manifest.json",
+        "webdav_url": f"{base}/dav/",
+        "subsonic_url": base,
+        "m3u_url": f"{base}/playlist.m3u",
+    })
+
+
+async def _api_music_add_source(request):
+    uid = request["authenticated_user_id"]
+    if not await db.is_user_admin(uid):
+        return web.json_response({"status": "error", "message": "Admin access required."}, status=403)
+    data = await request.json()
+    raw_input = str(data.get("source", "")).strip()
+    if not raw_input:
+        return web.json_response({"status": "error", "message": "Enter a channel ID, group ID, topic ID (-100.../topic), @username, or link."}, status=400)
+
+    MUSIC_STATE["owner_user_id"] = int(uid)
+    cfg = await db.get_music_addon_config()
+    cfg.setdefault("sources", [])
+
+    # Support comma or newline separated bulk additions (e.g. channel1, channel2, -100.../42)
+    raw_items = [x.strip() for x in re.split(r"[\n,]+", raw_input) if x.strip()]
+    added, errors = [], []
+    existing_keys = {s["key"] for s in cfg["sources"]}
+
+    for item in raw_items:
+        src, err = await _music_resolve_source(item)
+        if err:
+            errors.append(err)
+            continue
+        if src["key"] in existing_keys:
+            errors.append(f"Already added: {src['title']}")
+            continue
+        cfg["sources"].append(src)
+        existing_keys.add(src["key"])
+        added.append(src["title"])
+
+    if added:
+        cfg["owner_user_id"] = int(uid)
+        await db.set_music_addon_config(cfg)
+        MUSIC_STATE["config"] = cfg
+        _music_refresh_source_chat_set()
+        if cfg.get("enabled"):
+            await _music_bind_listeners()
+
+    if not added and errors:
+        return web.json_response({"status": "error", "message": "; ".join(errors)}, status=400)
+
+    msg = f"Added {len(added)} source(s): {', '.join(added)}"
+    if errors:
+        msg += f" | Skipped: {'; '.join(errors)}"
+    return web.json_response({"status": "success", "message": msg, "sources": cfg["sources"]})
+
+
+async def _api_music_remove_source(request):
+    uid = request["authenticated_user_id"]
+    if not await db.is_user_admin(uid):
+        return web.json_response({"status": "error", "message": "Admin access required."}, status=403)
+    data = await request.json()
+    key = str(data.get("key", "")).strip()
+    delete_tracks = bool(data.get("delete_tracks", True))
+
+    cfg = await db.get_music_addon_config()
+    cfg["sources"] = [s for s in cfg.get("sources", []) if s.get("key") != key]
+    await db.set_music_addon_config(cfg)
+    MUSIC_STATE["config"] = cfg
+    _music_refresh_source_chat_set()
+
+    if delete_tracks and key:
+        removed_ids = [t["id"] for t in MUSIC_TRACK_INDEX if t.get("source_key") == key]
+        if removed_ids:
+            MUSIC_TRACK_INDEX[:] = [t for t in MUSIC_TRACK_INDEX if t.get("source_key") != key]
+            _music_sync_memory_structures()
+            await db.delete_music_tracks(removed_ids)
+
+    return web.json_response({"status": "success", "message": f"Source removed ({key})."})
+
+
+async def _api_music_scan_control(request):
+    uid = request["authenticated_user_id"]
+    if not await db.is_user_admin(uid):
+        return web.json_response({"status": "error", "message": "Admin access required."}, status=403)
+    data = await request.json() if request.can_read_body else {}
+    action = str(data.get("action", "resume")).lower()
+    source_key = data.get("source_key") or None
+    MUSIC_STATE["owner_user_id"] = int(uid)
+
+    if action == "stop":
+        res = await stop_music_scan()
+        return web.json_response(res)
+    if action in ("resume", "catchup", "full"):
+        res = await run_music_scan_queue(mode=action, target_source_key=source_key)
+        status_code = 200 if res.get("status") != "error" else 400
+        return web.json_response(res, status=status_code)
+    return web.json_response({"status": "error", "message": f"Unknown scan action: {action}"}, status=400)
+
+
+async def _api_music_deduplicate(request):
+    uid = request["authenticated_user_id"]
+    if not await db.is_user_admin(uid):
+        return web.json_response({"status": "error", "message": "Admin access required."}, status=403)
+    data = await request.json() if request.can_read_body else {}
+    confirm = bool(data.get("confirm", False))
+    res = await deduplicate_music_library(delete_from_telegram=confirm)
+    return web.json_response({"status": "success", "dry_run": not confirm, **res})
+
+
+async def _api_music_backup_download(request):
+    uid = request["authenticated_user_id"]
+    if not await db.is_user_admin(uid):
+        return web.Response(status=403, text="Admin access required")
+    cfg = await db.get_music_addon_config()
+    raw_tracks = MUSIC_TRACK_INDEX if MUSIC_TRACK_INDEX else await db.get_all_music_tracks()
+    tracks = [_music_strip_internal_fields(t) for t in raw_tracks]
+    payload = {
+        "schema_version": 2,
+        "exported_at": int(time.time()),
+        "config": cfg,
+        "tracks": tracks,
+    }
+    gz_bytes = await asyncio.to_thread(lambda: gzip.compress(json.dumps(payload, ensure_ascii=False).encode("utf-8")))
+    stamp = datetime.now().strftime("%Y%m%d_%H%M")
+    return web.Response(
+        body=gz_bytes,
+        content_type="application/gzip",
+        headers={"Content-Disposition": f'attachment; filename="destiny_music_backup_{stamp}.json.gz"'},
+    )
+
+
+async def _api_music_backup_restore(request):
+    uid = request["authenticated_user_id"]
+    if not await db.is_user_admin(uid):
+        return web.json_response({"status": "error", "message": "Admin access required."}, status=403)
+    data = await request.post()
+    file_field = data.get("file")
+    if not file_field:
+        return web.json_response({"status": "error", "message": "No backup file uploaded."}, status=400)
+
+    raw_bytes = file_field.file.read()
+    try:
+        if raw_bytes[:2] == b"\x1f\x8b":
+            raw_bytes = await asyncio.to_thread(gzip.decompress, raw_bytes)
+        parsed = json.loads(raw_bytes.decode("utf-8"))
+    except Exception as exc:
+        return web.json_response({"status": "error", "message": f"Invalid backup file: {exc}"}, status=400)
+
+    tracks = parsed.get("tracks") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else None)
+    if not isinstance(tracks, list):
+        return web.json_response({"status": "error", "message": "Backup file contains no track array."}, status=400)
+
+    if isinstance(parsed, dict) and isinstance(parsed.get("config"), dict):
+        restored_cfg = parsed["config"]
+        restored_cfg["owner_user_id"] = int(uid)
+        if not restored_cfg.get("url_secret"):
+            restored_cfg["url_secret"] = (MUSIC_STATE.get("config") or {}).get("url_secret") or secrets.token_hex(6)
+        await db.set_music_addon_config(restored_cfg)
+        MUSIC_STATE["config"] = restored_cfg
+        _music_refresh_source_chat_set()
+
+    clean_tracks = []
+    for t in tracks:
+        if isinstance(t, dict) and t.get("id") and t.get("chat_id") and t.get("msg_id"):
+            clean_tracks.append(_music_strip_internal_fields(t))
+
+    if clean_tracks:
+        await db.clear_music_tracks()
+        for i in range(0, len(clean_tracks), 500):
+            await db.bulk_upsert_music_tracks(clean_tracks[i:i + 500])
+        MUSIC_TRACK_INDEX[:] = clean_tracks
+        _music_sync_memory_structures()
+
+    return web.json_response({
+        "status": "success",
+        "message": f"Restored {len(clean_tracks)} tracks and {len(MUSIC_STATE['config'].get('sources', []))} source(s) into MongoDB!",
+    })
+
+
+@web.middleware
+async def _music_enabled_middleware(request, handler):
+    if request.path.startswith("/music/"):
+        if not (MUSIC_STATE.get("config") or {}).get("enabled", False):
+            return web.json_response(
+                {"error": "Music server is currently disabled."},
+                status=503,
+                headers=_music_cors_headers({"Cache-Control": "no-store"}),
+            )
+    return await handler(request)
+
+
+def register_music_addon_routes(app_web):
+    app_web.middlewares.append(_music_enabled_middleware)
+    app_web.router.add_route("OPTIONS", "/music/{tail:.*}", _music_cors_preflight_handler)
+
+    # BitChord Addon & M3U
+    app_web.router.add_get("/music/{secret}/manifest.json", _music_manifest_handler)
+    app_web.router.add_get("/music/{secret}/icon.png", _music_icon_handler)
+    app_web.router.add_get("/music/{secret}/search", _music_search_handler)
+    app_web.router.add_get("/music/{secret}/isrc/{code}", _music_isrc_handler)
+    app_web.router.add_get("/music/{secret}/isrc", _music_isrc_handler)
+    app_web.router.add_get("/music/{secret}/resolve-isrc", _music_isrc_handler)
+    app_web.router.add_get("/music/{secret}/stream/{id}", _music_stream_meta_handler)
+    app_web.router.add_get("/music/{secret}/audio/{id}", _music_audio_handler)
+    app_web.router.add_head("/music/{secret}/audio/{id}", _music_audio_handler)
+    app_web.router.add_get("/music/{secret}/artwork/{id}", _music_artwork_handler)
+    app_web.router.add_get("/music/{secret}/playlist.m3u", _music_m3u_handler)
+
+    # WebDAV (URL-secret or Basic Auth)
+    app_web.router.add_route("*", "/music/{secret}/dav", _music_webdav_handler)
+    app_web.router.add_route("*", "/music/{secret}/dav/{subpath:.*}", _music_webdav_handler)
+    app_web.router.add_route("*", "/music/dav", _music_webdav_handler)
+    app_web.router.add_route("*", "/music/dav/{subpath:.*}", _music_webdav_handler)
+
+    # OpenSubsonic / Subsonic REST API (supports both GET & POST)
+    app_web.router.add_route("*", "/music/{secret}/rest/{endpoint}", _music_subsonic_handler)
+    app_web.router.add_route("*", "/music/rest/{endpoint}", _music_subsonic_handler)
+
+    # Dashboard Admin APIs
+    app_web.router.add_get("/api/music/config", _api_music_get_config)
+    app_web.router.add_post("/api/music/settings", _api_music_save_settings)
+    app_web.router.add_post("/api/music/sources/add", _api_music_add_source)
+    app_web.router.add_post("/api/music/sources/remove", _api_music_remove_source)
+    app_web.router.add_post("/api/music/scan", _api_music_scan_control)
+    app_web.router.add_post("/api/music/deduplicate", _api_music_deduplicate)
+    app_web.router.add_get("/api/music/backup", _api_music_backup_download)
+    app_web.router.add_post("/api/music/restore", _api_music_backup_restore)
