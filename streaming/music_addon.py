@@ -34,7 +34,7 @@ MUSIC_AUDIO_EXTS = {
     "mp3", "m4a", "m4b", "m4p", "aac", "ogg", "oga", "opus", "spx",
     "wma", "asf", "mpc", "mp+", "mpp", "mp2", "mp1",
     "ec3", "eac3", "ac3", "ac4", "dts", "dtshd", "thd", "mlp",
-    "amr", "awb", "ra", "rm", "mid", "midi",
+    "mha1", "mhm1", "amr", "awb", "ra", "rm", "mid", "midi",
 }
 MUSIC_VIDEO_EXTS = {
     "mp4", "mkv", "avi", "mov", "webm", "flv", "m4v", "ts", "m2ts",
@@ -52,6 +52,7 @@ MUSIC_EXT_TO_FORMAT = {
     "wma": "wma", "asf": "wma", "mpc": "mpc", "mp+": "mpc", "mpp": "mpc",
     "mp2": "mp2", "mp1": "mp1", "ec3": "eac3", "eac3": "eac3",
     "ac3": "ac3", "ac4": "ac4", "dts": "dts", "dtshd": "dts", "thd": "thd", "mlp": "mlp",
+    "mha1": "360ra", "mhm1": "360ra",
     "amr": "amr", "awb": "awb", "ra": "ra", "rm": "ra", "mid": "mid", "midi": "mid",
 }
 MUSIC_EXT_TO_MIME = {
@@ -63,12 +64,21 @@ MUSIC_EXT_TO_MIME = {
     "mka": "audio/x-matroska", "wma": "audio/x-ms-wma", "asf": "audio/x-ms-wma",
     "ac3": "audio/ac3", "ac4": "audio/ac4", "ec3": "audio/eac3", "eac3": "audio/eac3",
     "dts": "audio/vnd.dts", "dtshd": "audio/vnd.dts.hd", "thd": "audio/truehd",
+    "mha1": "audio/mp4", "mhm1": "audio/mp4",
     "caf": "audio/x-caf", "mpc": "audio/x-musepack", "tta": "audio/x-tta", "amr": "audio/amr",
 }
 MUSIC_ZIP_COVER_EXTS = (".jpg", ".jpeg", ".png", ".webp")
 
 MUSIC_ATMOS_RE = re.compile(
-    r"\b(atmos|dolby\s*atmos|eac3[-\s]?joc|eac3|ec3|e-ac-3|spatial\s*audio)\b|\[atmos\]|\(atmos\)",
+    r"\b(atmos|dolby\s*atmos|eac3[-\s]?joc|ec3[-\s]?joc|ddp[-\s]?atmos|dd\+[-\s]?atmos|truehd[-\s]?atmos)\b|\[atmos\]|\(atmos\)",
+    re.IGNORECASE,
+)
+MUSIC_360RA_RE = re.compile(
+    r"\b(360\s*reality\s*audio|360ra|sony\s*360|mha1|mhm1|mpeg[-\s]?h\s*3d)\b|\[360ra\]|\(360ra\)",
+    re.IGNORECASE,
+)
+MUSIC_SPATIAL_360_RE = re.compile(
+    r"\b(360\s*degree|360°|360\s*audio|spatial\s*audio|binaural|ambisonic|ambisonics|8d\s*audio)\b|\[360[^\]]*\]|\(360[^)]*\)",
     re.IGNORECASE,
 )
 
@@ -177,6 +187,9 @@ MUSIC_TRACK_INDEX = []            # list[dict]
 MUSIC_TRACK_BY_ID = {}            # dict[str, dict]
 MUSIC_INDEXED_ZIP_MSGS = set()    # set[(chat_id, msg_id)] for O(1) skip on rescan
 MUSIC_WEBDAV_MAP = {}             # dict[str, str] -> track_id
+MUSIC_WEBDAV_TREE = {}            # dict[source_dir, dict[quality_dir, dict[album_dir, list[track]]]]
+MUSIC_WEBDAV_DIR_LOOKUP = {}      # dict[lower_path, tuple[str, ...]]
+MUSIC_SUBSONIC_DIRS = {}          # dict[dir_id, dict] for Subsonic folder browsing
 MUSIC_FAST_START_CACHE = _MusicLRU(2 if _MUSIC_LOW_RAM else 6)
 MUSIC_TAG_SLICE_CACHE = _MusicLRU(40 if _MUSIC_LOW_RAM else 150)
 MUSIC_TAIL_SLICE_CACHE = _MusicLRU(20 if _MUSIC_LOW_RAM else 80)
@@ -371,37 +384,158 @@ def _music_webdav_album(track):
 
 
 def _music_webdav_ext(track):
+    fname = str(track.get("fileName") or "")
+    if "." in fname:
+        orig_ext = fname.rsplit(".", 1)[-1].lower()
+        if orig_ext in MUSIC_AUDIO_EXTS:
+            return orig_ext
     fmt = (track.get("format") or "flac").lower()
-    if fmt == "flac":
-        return "flac"
-    if fmt == "alac" or track.get("isAtmos") or fmt == "eac3-joc":
+    if fmt in ("alac", "eac3-joc", "360ra") or track.get("isAtmos") or track.get("is360"):
         return "m4a"
     return fmt or "flac"
 
 
+def _music_get_source_folder_name(source_key=None, chat_id=None, fallback_saved=None):
+    sources = (MUSIC_STATE.get("config") or {}).get("sources", [])
+    skey = str(source_key or "")
+    cid_str = str(chat_id or "")
+    for src in sources:
+        if skey and str(src.get("key") or "") == skey:
+            return _music_sanitize_webdav(src.get("title") or skey) or "Music Library"
+    for src in sources:
+        if cid_str and str(src.get("chat_id") or "") == cid_str:
+            return _music_sanitize_webdav(src.get("title") or cid_str) or "Music Library"
+    if fallback_saved:
+        return _music_sanitize_webdav(fallback_saved) or "Music Library"
+    return _music_sanitize_webdav(f"Chat {cid_str}" if cid_str else "Music Library")
+
+
+def _music_classify_quality_folder(track) -> str:
+    fmt = (track.get("format") or "").lower()
+    fname = str(track.get("fileName") or "")
+    ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
+    q_txt = str(track.get("quality") or "").lower()
+    title = str(track.get("title") or "")
+    bd = int(track.get("bitDepth") or 0)
+    sr = int(track.get("sampleRate") or 0)
+    is_hires = (bd > 16) or (sr > 48000)
+
+    # 1. DSD
+    if fmt in ("dsf", "dff") or ext in ("dsf", "dff") or "dsd" in q_txt:
+        return "01 - DSD (DSF & DFF)"
+
+    # 2. 360 & Spatial variants
+    if (
+        track.get("is360")
+        or fmt in ("360ra", "mha1", "mhm1")
+        or ext in ("mha1", "mhm1")
+        or MUSIC_360RA_RE.search(fname)
+        or MUSIC_360RA_RE.search(title)
+    ):
+        return "02 - Sony 360 Reality Audio"
+    if (
+        track.get("isSpatial360")
+        or (not track.get("isAtmos") and (MUSIC_SPATIAL_360_RE.search(fname) or MUSIC_SPATIAL_360_RE.search(title)))
+    ):
+        return "03 - Spatial & 360 Audio"
+
+    # 3. Dolby & Surround variants
+    if fmt == "truehd-atmos" or (track.get("isAtmos") and (fmt in ("thd", "mlp") or ext in ("thd", "mlp") or "truehd" in q_txt)):
+        return "04 - Dolby Atmos (TrueHD)"
+    if fmt == "ac4" or ext == "ac4":
+        return "06 - Dolby AC-4"
+    if track.get("isAtmos") or fmt == "eac3-joc" or "dolby atmos" in q_txt:
+        return "05 - Dolby Atmos (E-AC-3 JOC)"
+    if fmt in ("eac3", "ec3") or ext in ("eac3", "ec3"):
+        return "07 - Dolby Digital Plus (E-AC-3)"
+    if fmt == "ac3" or ext == "ac3":
+        return "08 - Dolby Digital (AC-3)"
+    if fmt in ("dts", "dtshd", "thd", "mlp") or ext in ("dts", "dtshd", "thd", "mlp"):
+        return "09 - DTS & TrueHD"
+
+    # 4. Separate Lossless & Hi-Res buckets by codec
+    if fmt == "flac" or ext == "flac":
+        return "10 - FLAC Hi-Res" if is_hires else "11 - FLAC Lossless"
+    if fmt == "alac" or ext == "alac":
+        return "12 - ALAC Hi-Res" if is_hires else "13 - ALAC Lossless"
+    if fmt in ("wav", "aiff") or ext in ("wav", "aiff", "aif", "aifc"):
+        return "14 - WAV & AIFF Hi-Res" if is_hires else "15 - WAV & AIFF Lossless"
+    if fmt in MUSIC_LOSSLESS_FORMATS or ext in MUSIC_LOSSLESS_FORMATS or fmt in ("mka", "caf", "au", "snd") or ext in ("mka", "caf", "au", "snd"):
+        return "16 - Other Lossless Hi-Res" if is_hires else "17 - Other Lossless"
+
+    # 5. Lossy formats
+    if fmt in ("aac", "m4a", "m4b", "m4p") or ext in ("aac", "m4a", "m4b", "m4p"):
+        return "18 - AAC & M4A"
+    if fmt in ("mp3", "mp2", "mp1") or ext in ("mp3", "mp2", "mp1"):
+        return "19 - MP3"
+    if fmt in ("opus", "ogg", "oga", "spx") or ext in ("opus", "ogg", "oga", "spx"):
+        return "20 - Opus & Ogg"
+    return "21 - Other Audio"
+
+def _music_dir_id(prefix: str, *parts: str) -> str:
+    raw_k = "::".join(parts)
+    return f"{prefix}_{hashlib.md5(raw_k.encode('utf-8')).hexdigest()[:12]}"
+
+
 def _music_rebuild_webdav_map():
     MUSIC_WEBDAV_MAP.clear()
+    MUSIC_WEBDAV_TREE.clear()
+    MUSIC_WEBDAV_DIR_LOOKUP.clear()
+    MUSIC_SUBSONIC_DIRS.clear()
+
+    sources = (MUSIC_STATE.get("config") or {}).get("sources", [])
+    by_key = {str(s.get("key") or ""): _music_sanitize_webdav(s.get("title") or s.get("key") or "Music Library") for s in sources}
+    by_cid = {str(s.get("chat_id") or ""): _music_sanitize_webdav(s.get("title") or str(s.get("chat_id"))) for s in sources}
+
     seen_count = {}
     for track in MUSIC_TRACK_INDEX:
+        skey = str(track.get("source_key") or "")
+        cid_s = str(track.get("chat_id") or "")
+        src_dir = (
+            by_key.get(skey)
+            or by_cid.get(cid_s)
+            or _music_sanitize_webdav(track.get("sourceFolder") or "")
+            or _music_sanitize_webdav(f"Chat {cid_s}" if cid_s else "Music Library")
+        )
+        qual_dir = _music_classify_quality_folder(track)
+        album = _music_webdav_album(track)
         ext = _music_webdav_ext(track)
         artist = _music_sanitize_webdav(track.get("artist") or "Unknown Artist")
         title = _music_sanitize_webdav(track.get("title") or "Untitled")
-        album = _music_webdav_album(track)
-        base_clean = f"{artist} - {title}"
-        base_key = f"{album.lower()}:::{base_clean.lower()}"
 
+        base_clean = f"{artist} - {title}"
+        base_key = f"{src_dir.lower()}:::{qual_dir.lower()}:::{album.lower()}:::{base_clean.lower()}"
         cnt = seen_count.get(base_key, 0) + 1
         seen_count[base_key] = cnt
         final_name = f"{base_clean}.{ext}" if cnt == 1 else f"{base_clean} ({cnt}).{ext}"
 
-        track["_webdav_filename"] = final_name
+        track["_webdav_source"] = src_dir
+        track["_webdav_quality"] = qual_dir
         track["_webdav_album"] = album
+        track["_webdav_filename"] = final_name
+
+        MUSIC_WEBDAV_TREE.setdefault(src_dir, {}).setdefault(qual_dir, {}).setdefault(album, []).append(track)
+        MUSIC_WEBDAV_DIR_LOOKUP[src_dir.lower()] = (src_dir,)
+        MUSIC_WEBDAV_DIR_LOOKUP[f"{src_dir.lower()}/{qual_dir.lower()}"] = (src_dir, qual_dir)
+        MUSIC_WEBDAV_DIR_LOOKUP[f"{src_dir.lower()}/{qual_dir.lower()}/{album.lower()}"] = (src_dir, qual_dir, album)
 
         tid = str(track["id"])
-        MUSIC_WEBDAV_MAP[f"{album.lower()}/{final_name.lower()}"] = tid
-        MUSIC_WEBDAV_MAP[f"{quote(album, safe='').lower()}/{quote(final_name, safe='').lower()}"] = tid
-        MUSIC_WEBDAV_MAP[final_name.lower()] = tid
-        MUSIC_WEBDAV_MAP[quote(final_name, safe="").lower()] = tid
+        full_norm = f"{src_dir.lower()}/{qual_dir.lower()}/{album.lower()}/{final_name.lower()}"
+        MUSIC_WEBDAV_MAP[full_norm] = tid
+        MUSIC_WEBDAV_MAP.setdefault(f"{album.lower()}/{final_name.lower()}", tid)
+        MUSIC_WEBDAV_MAP.setdefault(final_name.lower(), tid)
+
+    # Sort tracks within each album & pre-index Subsonic folder directory map
+    for src_dir, quals in MUSIC_WEBDAV_TREE.items():
+        s_id = _music_dir_id("dir_src", src_dir)
+        MUSIC_SUBSONIC_DIRS[s_id] = {"id": s_id, "name": src_dir, "parent": None, "level": 1, "path": (src_dir,)}
+        for qual_dir, albums in quals.items():
+            q_id = _music_dir_id("dir_q", src_dir, qual_dir)
+            MUSIC_SUBSONIC_DIRS[q_id] = {"id": q_id, "name": qual_dir, "parent": s_id, "level": 2, "path": (src_dir, qual_dir)}
+            for alb_dir, tracks in albums.items():
+                tracks.sort(key=lambda x: (str(x.get("_webdav_filename") or "").lower(), int(x.get("msg_id") or 0)))
+                a_id = _music_dir_id("dir_a", src_dir, qual_dir, alb_dir)
+                MUSIC_SUBSONIC_DIRS[a_id] = {"id": a_id, "name": alb_dir, "parent": q_id, "level": 3, "path": (src_dir, qual_dir, alb_dir)}
 
 
 def _music_refresh_source_chat_set():
@@ -423,19 +557,36 @@ def _music_sync_memory_structures():
         if t.get("artist"):
             t["artist"] = _music_format_artist(t["artist"])
         if (
-            t.get("format") == "eac3-joc"
-            or t.get("quality") == "Dolby Atmos"
-            or MUSIC_ATMOS_RE.search(str(t.get("title") or ""))
-            or MUSIC_ATMOS_RE.search(str(t.get("fileName") or ""))
+            t.get("is360")
+            or t.get("format") in ("360ra", "mha1", "mhm1")
+            or MUSIC_360RA_RE.search(str(t.get("title") or ""))
+            or MUSIC_360RA_RE.search(str(t.get("fileName") or ""))
+        ):
+            t["is360"] = True
+            t["audioModes"] = ["SONY_360RA"]
+            t["audioMode"] = "SONY_360RA"
+        elif (
+            t.get("format") in ("eac3-joc", "truehd-atmos")
+            or t.get("quality") in ("Dolby Atmos", "Dolby TrueHD Atmos")
+            or (t.get("format") != "ac4" and (
+                MUSIC_ATMOS_RE.search(str(t.get("title") or ""))
+                or MUSIC_ATMOS_RE.search(str(t.get("fileName") or ""))
+            ))
         ):
             t["isAtmos"] = True
-            t["format"] = "eac3-joc"
+            if t.get("format") not in ("truehd-atmos", "thd", "mlp", "ac4"):
+                t["format"] = "eac3-joc"
             t["audioModes"] = ["DOLBY_ATMOS"]
             t["audioMode"] = "DOLBY_ATMOS"
+        elif (
+            t.get("isSpatial360")
+            or MUSIC_SPATIAL_360_RE.search(str(t.get("title") or ""))
+            or MUSIC_SPATIAL_360_RE.search(str(t.get("fileName") or ""))
+        ):
+            t["isSpatial360"] = True
         _music_index_keywords(t)
         MUSIC_TRACK_BY_ID[tid] = t
     _music_rebuild_webdav_map()
-
 
 # ------------------------------------------------------------------------------
 # Audio Metadata & Atmos Binary Inspection
@@ -480,6 +631,23 @@ def _parse_mp4_duration(buf: bytes):
     except Exception:
         pass
     return None
+
+
+def _parse_alac_config_sync(buf: bytes):
+    """Reads exact ALAC bitDepth (16/24/32) and sampleRate from MP4 ALACSpecificConfig in head or tail chunks."""
+    out = {}
+    if not buf:
+        return out
+    idx = buf.find(b"\x00\x00\x00\x24alac\x00\x00\x00\x00")
+    if idx != -1 and idx + 36 <= len(buf):
+        cfg = buf[idx + 12:idx + 36]
+        bd = cfg[5]
+        sr = int.from_bytes(cfg[20:24], "big")
+        if bd in (16, 20, 24, 32):
+            out["bitDepth"] = bd
+        if 8000 <= sr <= 384000:
+            out["sampleRate"] = sr
+    return out
 
 
 def _parse_flac_blocks_sync(buf: bytes, has_magic: bool = True):
@@ -777,9 +945,8 @@ async def _music_sniff_once(client, chat_id, msg_id, offset, limit):
             if len(data) >= limit:
                 break
 
-    await asyncio.wait_for(_pull(), timeout=25.0)
+    await asyncio.wait_for(_pull(), timeout=45.0)
     return bytes(data[:limit])
-
 
 async def _music_sniff_chunk_with_pool(owner_id, chat_id, msg_id, offset, limit, fallback_client):
     """Rotates header reads across all healthy stream bots + fallback without triggering FloodWaits."""
@@ -880,13 +1047,15 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
     parsed_codec = None
     has_ec3_atom = False
     has_alac_atom = False
+    has_360_atom = False
+    has_ac4_atom = False
 
-    is_mp4 = ext in ("m4a", "m4b", "m4p")
+    is_mp4 = ext in ("m4a", "m4b", "m4p", "alac")
     should_sniff = (
         size_bytes > 0
         and (
             is_mp4
-            or ext in ("flac", "wav", "wv", "ape", "aiff", "aif", "ogg", "opus", "wma", "asf", "mpc", "tta", "dsf", "dff", "ec3", "eac3")
+            or ext in ("flac", "wav", "wv", "ape", "aiff", "aif", "ogg", "opus", "wma", "asf", "mpc", "tta", "dsf", "dff", "ec3", "eac3", "ac3", "ac4", "dts", "dtshd", "thd", "mlp", "mha1", "mhm1")
             or not audio_obj
             or not has_title_tag
             or not has_artist_tag
@@ -903,11 +1072,18 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
             if header_buf:
                 MUSIC_TAG_SLICE_CACHE.set(tid, header_buf[:MUSIC_TAG_SLICE_BYTES])
                 if is_mp4:
+                    if any(atom in header_buf for atom in (b"mha1", b"mhm1", b"mhaC")):
+                        has_360_atom = True
+                    if any(atom in header_buf for atom in (b"ac-4", b"dac4")):
+                        has_ac4_atom = True
                     if any(atom in header_buf for atom in (b"ec-3", b"dec3", b"damf", b"SpatialAudio")):
                         has_ec3_atom = True
                     elif b"alac" in header_buf:
                         has_alac_atom = True
-                    if not has_ec3_atom and _has_eac3_sync_words(header_buf):
+                        alac_cfg = _parse_alac_config_sync(header_buf)
+                        bit_depth = bit_depth or alac_cfg.get("bitDepth")
+                        sample_rate = sample_rate or alac_cfg.get("sampleRate")
+                    if not has_ec3_atom and not has_360_atom and not has_ac4_atom and _has_eac3_sync_words(header_buf):
                         has_ec3_atom = True
                     if not duration:
                         duration = _parse_mp4_duration(header_buf)
@@ -915,10 +1091,17 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
                         tail_len = min(524288, size_bytes)
                         tail_buf = await _music_sniff_chunk_with_pool(owner_id, chat_id, msg.id, size_bytes - tail_len, tail_len, fallback_client)
                         if tail_buf:
+                            if any(atom in tail_buf for atom in (b"mha1", b"mhm1", b"mhaC")):
+                                has_360_atom = True
+                            if any(atom in tail_buf for atom in (b"ac-4", b"dac4")):
+                                has_ac4_atom = True
                             if any(atom in tail_buf for atom in (b"ec-3", b"dec3", b"damf", b"SpatialAudio")):
                                 has_ec3_atom = True
                             elif b"alac" in tail_buf:
                                 has_alac_atom = True
+                                alac_cfg = _parse_alac_config_sync(tail_buf)
+                                bit_depth = bit_depth or alac_cfg.get("bitDepth")
+                                sample_rate = sample_rate or alac_cfg.get("sampleRate")
                             if not duration:
                                 duration = _parse_mp4_duration(tail_buf)
 
@@ -996,18 +1179,42 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
     msg_text = msg.caption or msg.text or ""
     raw_kbps = round((size_bytes * 8) / (duration * 1000)) if (size_bytes and duration) else 0
 
-    is_atmos = bool(
+    is_360 = bool(
+        has_360_atom
+        or ext in ("mha1", "mhm1")
+        or MUSIC_360RA_RE.search(file_name)
+        or MUSIC_360RA_RE.search(msg_text)
+        or MUSIC_360RA_RE.search(title)
+        or (parsed_codec and MUSIC_360RA_RE.search(parsed_codec))
+    )
+    is_ac4 = (not is_360) and bool(has_ac4_atom or ext == "ac4")
+    is_atmos = (not is_360) and (not is_ac4) and bool(
         has_ec3_atom
         or MUSIC_ATMOS_RE.search(file_name)
         or MUSIC_ATMOS_RE.search(msg_text)
         or MUSIC_ATMOS_RE.search(title)
         or (parsed_codec and MUSIC_ATMOS_RE.search(parsed_codec))
-        or ext in ("ec3", "eac3")
         or (is_mp4 and 650 <= raw_kbps <= 950 and not has_alac_atom)
+    )
+    is_truehd_atmos = is_atmos and (ext in ("thd", "mlp") or "truehd" in (file_name + " " + msg_text + " " + (parsed_codec or "")).lower())
+    is_spatial_360 = (not is_360) and (not is_atmos) and bool(
+        MUSIC_SPATIAL_360_RE.search(file_name)
+        or MUSIC_SPATIAL_360_RE.search(msg_text)
+        or MUSIC_SPATIAL_360_RE.search(title)
     )
 
     fmt_name = MUSIC_EXT_TO_FORMAT.get(resolved_ext, resolved_ext)
-    if is_atmos:
+    if is_360:
+        fmt_name = "360ra" if fmt_name in ("m4a", "mha1", "mhm1") else fmt_name
+        sample_rate = sample_rate or 48000
+    elif is_ac4:
+        fmt_name = "ac4"
+        sample_rate = sample_rate or 48000
+    elif is_truehd_atmos:
+        fmt_name = "truehd-atmos"
+        sample_rate = sample_rate or 48000
+        bit_depth = bit_depth or 24
+    elif is_atmos:
         fmt_name = "eac3-joc"
         sample_rate = sample_rate or 48000
         bit_depth = bit_depth or 16
@@ -1015,13 +1222,21 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
         has_alac_atom
         or (parsed_codec and "alac" in parsed_codec.lower())
         or raw_kbps > 500
-        or bit_depth in (16, 24)
+        or bit_depth in (16, 20, 24, 32)
     ):
         fmt_name = "alac"
         bit_depth = bit_depth or (24 if raw_kbps > 2000 else 16)
         sample_rate = sample_rate or 48000
 
-    if is_atmos:
+    if is_360:
+        quality_text = "Sony 360 Reality Audio"
+    elif is_spatial_360:
+        quality_text = "Spatial & 360 Audio"
+    elif is_ac4:
+        quality_text = "Dolby AC-4"
+    elif is_truehd_atmos:
+        quality_text = "Dolby TrueHD Atmos"
+    elif is_atmos:
         quality_text = "Dolby Atmos"
     elif fmt_name in ("dsf", "dff"):
         quality_text = f"DSD ({fmt_name.upper()}) Hi-Res"
@@ -1034,13 +1249,15 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
 
     lower_txt = msg_text.lower()
     keep = any(flag in lower_txt for flag in ("/keep", "/ig", "#keep"))
+    skey_final = source_key or _make_source_key(chat_id, topic_id)
 
     track = {
         "id": tid,
         "chat_id": int(chat_id),
         "msg_id": int(msg.id),
         "topic_id": int(topic_id) if topic_id is not None else None,
-        "source_key": source_key or _make_source_key(chat_id, topic_id),
+        "source_key": skey_final,
+        "sourceFolder": _music_get_source_folder_name(skey_final, chat_id),
         "title": title or fallback_title,
         "artist": _music_format_artist(artist or "Unknown Artist"),
         "album": album,
@@ -1054,14 +1271,17 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
         "hasArtwork": has_artwork,
         "sizeBytes": size_bytes,
         "fileName": file_name,
-        "mimeType": _music_guess_mime(resolved_ext, is_atmos=is_atmos, fallback_mime=getattr(media, "mime_type", None)),
+        "mimeType": _music_guess_mime(resolved_ext, is_atmos=(is_atmos and not is_truehd_atmos), fallback_mime=getattr(media, "mime_type", None)),
         "isAtmos": True if is_atmos else None,
-        "audioModes": ["DOLBY_ATMOS"] if is_atmos else None,
-        "audioMode": "DOLBY_ATMOS" if is_atmos else None,
+        "is360": True if is_360 else None,
+        "isSpatial360": True if is_spatial_360 else None,
+        "audioModes": ["SONY_360RA"] if is_360 else (["DOLBY_ATMOS"] if is_atmos else None),
+        "audioMode": "SONY_360RA" if is_360 else ("DOLBY_ATMOS" if is_atmos else None),
         "tagged": bool(has_title_tag and has_artist_tag),
         "tag_source": tag_source,
         "keep": True if keep else None,
     }
+    track["qualityFolder"] = _music_classify_quality_folder(track)
     return _music_index_keywords({k: v for k, v in track.items() if v is not None})
 
 async def _music_read_parts_range(owner_id, chat_id, parts_map, off, length, fallback_client):
@@ -1264,7 +1484,9 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
         parsed_codec = None
         has_ec3_atom = False
         has_alac_atom = False
-        is_mp4 = ext in ("m4a", "m4b", "m4p")
+        has_360_atom = False
+        has_ac4_atom = False
+        is_mp4 = ext in ("m4a", "m4b", "m4p", "alac")
 
         try:
             if method == 8:
@@ -1284,28 +1506,46 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
                 sniff_len = min(1048576, track_size)
                 header_buf = await zip_read(data_offset, sniff_len)
 
+            t_buf_mp4 = b""
             if header_buf:
                 MUSIC_TAG_SLICE_CACHE.set(tid, header_buf[:MUSIC_TAG_SLICE_BYTES])
                 if is_mp4:
+                    if any(atom in header_buf for atom in (b"mha1", b"mhm1", b"mhaC")):
+                        has_360_atom = True
+                    if any(atom in header_buf for atom in (b"ac-4", b"dac4")):
+                        has_ac4_atom = True
                     if any(atom in header_buf for atom in (b"ec-3", b"dec3", b"damf", b"SpatialAudio")):
                         has_ec3_atom = True
                     elif b"alac" in header_buf:
                         has_alac_atom = True
-                    if not has_ec3_atom and _has_eac3_sync_words(header_buf):
+                        alac_cfg = _parse_alac_config_sync(header_buf)
+                        bit_depth = bit_depth or alac_cfg.get("bitDepth")
+                        sample_rate = sample_rate or alac_cfg.get("sampleRate")
+                    if not has_ec3_atom and not has_360_atom and not has_ac4_atom and _has_eac3_sync_words(header_buf):
                         has_ec3_atom = True
                     duration = _parse_mp4_duration(header_buf)
-                    if method == 0 and (not has_ec3_atom or not duration) and track_size > 131072 and b"moov" not in header_buf:
-                        t_len = min(131072, track_size)
-                        t_buf = await zip_read(data_offset + track_size - t_len, t_len)
-                        if t_buf:
-                            if any(atom in t_buf for atom in (b"ec-3", b"dec3", b"damf", b"SpatialAudio")):
+                    if method == 0 and track_size > len(header_buf) and b"moov" not in header_buf:
+                        t_len = min(524288, track_size)
+                        t_buf_mp4 = await zip_read(data_offset + track_size - t_len, t_len)
+                        if t_buf_mp4:
+                            if any(atom in t_buf_mp4 for atom in (b"mha1", b"mhm1", b"mhaC")):
+                                has_360_atom = True
+                            if any(atom in t_buf_mp4 for atom in (b"ac-4", b"dac4")):
+                                has_ac4_atom = True
+                            if any(atom in t_buf_mp4 for atom in (b"ec-3", b"dec3", b"damf", b"SpatialAudio")):
                                 has_ec3_atom = True
-                            elif b"alac" in t_buf:
+                            elif b"alac" in t_buf_mp4:
                                 has_alac_atom = True
+                                alac_cfg = _parse_alac_config_sync(t_buf_mp4)
+                                bit_depth = bit_depth or alac_cfg.get("bitDepth")
+                                sample_rate = sample_rate or alac_cfg.get("sampleRate")
                             if not duration:
-                                duration = _parse_mp4_duration(t_buf)
+                                duration = _parse_mp4_duration(t_buf_mp4)
 
                 meta = await asyncio.to_thread(_parse_audio_header_sync, header_buf, base_file)
+                if is_mp4 and t_buf_mp4 and (not meta.get("title") or not meta.get("artist")):
+                    for k, v in (await asyncio.to_thread(_parse_mp4_atoms_sync, t_buf_mp4)).items():
+                        meta.setdefault(k, v)
                 if meta.get("title"):
                     title = meta["title"]
                     has_title_tag = True
@@ -1350,17 +1590,42 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
             pass
 
         raw_kbps = round((track_size * 8) / (duration * 1000)) if (track_size and duration) else 0
-        is_atmos = bool(
+        is_360 = bool(
+            has_360_atom
+            or ext in ("mha1", "mhm1")
+            or MUSIC_360RA_RE.search(base_file)
+            or MUSIC_360RA_RE.search(title)
+            or MUSIC_360RA_RE.search(zip_name)
+            or (parsed_codec and MUSIC_360RA_RE.search(parsed_codec))
+        )
+        is_ac4 = (not is_360) and bool(has_ac4_atom or ext == "ac4")
+        is_atmos = (not is_360) and (not is_ac4) and bool(
             has_ec3_atom
             or MUSIC_ATMOS_RE.search(base_file)
             or MUSIC_ATMOS_RE.search(title)
+            or MUSIC_ATMOS_RE.search(zip_name)
             or (parsed_codec and MUSIC_ATMOS_RE.search(parsed_codec))
-            or ext in ("ec3", "eac3")
             or (is_mp4 and 650 <= raw_kbps <= 950 and not has_alac_atom)
+        )
+        is_truehd_atmos = is_atmos and (ext in ("thd", "mlp") or "truehd" in (base_file + " " + zip_name + " " + (parsed_codec or "")).lower())
+        is_spatial_360 = (not is_360) and (not is_atmos) and bool(
+            MUSIC_SPATIAL_360_RE.search(base_file)
+            or MUSIC_SPATIAL_360_RE.search(title)
+            or MUSIC_SPATIAL_360_RE.search(zip_name)
         )
 
         fmt_name = MUSIC_EXT_TO_FORMAT.get(ext, ext)
-        if is_atmos:
+        if is_360:
+            fmt_name = "360ra" if fmt_name in ("m4a", "mha1", "mhm1") else fmt_name
+            sample_rate = sample_rate or 48000
+        elif is_ac4:
+            fmt_name = "ac4"
+            sample_rate = sample_rate or 48000
+        elif is_truehd_atmos:
+            fmt_name = "truehd-atmos"
+            sample_rate = sample_rate or 48000
+            bit_depth = bit_depth or 24
+        elif is_atmos:
             fmt_name = "eac3-joc"
             sample_rate = sample_rate or 48000
             bit_depth = bit_depth or 16
@@ -1368,13 +1633,21 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
             has_alac_atom
             or (parsed_codec and "alac" in parsed_codec.lower())
             or raw_kbps > 500
-            or bit_depth in (16, 24)
+            or bit_depth in (16, 20, 24, 32)
         ):
             fmt_name = "alac"
             bit_depth = bit_depth or (24 if raw_kbps > 2000 else 16)
             sample_rate = sample_rate or 48000
 
-        if is_atmos:
+        if is_360:
+            quality_text = "Sony 360 Reality Audio"
+        elif is_spatial_360:
+            quality_text = "Spatial & 360 Audio"
+        elif is_ac4:
+            quality_text = "Dolby AC-4"
+        elif is_truehd_atmos:
+            quality_text = "Dolby TrueHD Atmos"
+        elif is_atmos:
             quality_text = "Dolby Atmos"
         elif fmt_name in ("dsf", "dff"):
             quality_text = f"DSD ({fmt_name.upper()}) Hi-Res"
@@ -1385,12 +1658,14 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
         else:
             quality_text = f"{fmt_name.upper()} ({raw_kbps or 320}kbps)"
 
+        skey_final = source_key or _make_source_key(chat_id, topic_id)
         track = {
             "id": tid,
             "chat_id": int(chat_id),
             "msg_id": int(msg.id),
             "topic_id": int(topic_id) if topic_id is not None else None,
-            "source_key": source_key or _make_source_key(chat_id, topic_id),
+            "source_key": skey_final,
+            "sourceFolder": _music_get_source_folder_name(skey_final, chat_id),
             "is_zip_entry": True,
             "zip_idx": int(idx),
             "zip_data_offset": data_offset,
@@ -1415,14 +1690,17 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
             "hasArtwork": bool(zip_cover or getattr(doc, "thumbs", None)),
             "sizeBytes": track_size,
             "fileName": base_file,
-            "mimeType": _music_guess_mime(ext, is_atmos=is_atmos),
+            "mimeType": _music_guess_mime(ext, is_atmos=(is_atmos and not is_truehd_atmos)),
             "isAtmos": True if is_atmos else None,
-            "audioModes": ["DOLBY_ATMOS"] if is_atmos else None,
-            "audioMode": "DOLBY_ATMOS" if is_atmos else None,
+            "is360": True if is_360 else None,
+            "isSpatial360": True if is_spatial_360 else None,
+            "audioModes": ["SONY_360RA"] if is_360 else (["DOLBY_ATMOS"] if is_atmos else None),
+            "audioMode": "SONY_360RA" if is_360 else ("DOLBY_ATMOS" if is_atmos else None),
             "tagged": bool(has_title_tag and has_artist_tag),
             "tag_source": tag_source,
             "keep": True if keep else None,
         }
+        track["qualityFolder"] = _music_classify_quality_folder(track)
         results.append(_music_index_keywords({k: v for k, v in track.items() if v is not None}))
 
     return results
@@ -1456,9 +1734,11 @@ def _music_quality_score(track):
 def _music_is_duplicate(a, b):
     if str(a.get("id")) == str(b.get("id")):
         return False
-    atmos_a = bool(a.get("isAtmos") or a.get("format") == "eac3-joc" or a.get("quality") == "Dolby Atmos")
-    atmos_b = bool(b.get("isAtmos") or b.get("format") == "eac3-joc" or b.get("quality") == "Dolby Atmos")
+    atmos_a = bool(a.get("isAtmos") or a.get("format") in ("eac3-joc", "truehd-atmos") or a.get("quality") in ("Dolby Atmos", "Dolby TrueHD Atmos"))
+    atmos_b = bool(b.get("isAtmos") or b.get("format") in ("eac3-joc", "truehd-atmos") or b.get("quality") in ("Dolby Atmos", "Dolby TrueHD Atmos"))
     if atmos_a != atmos_b:
+        return False
+    if bool(a.get("is360")) != bool(b.get("is360")) or bool(a.get("isSpatial360")) != bool(b.get("isSpatial360")):
         return False
     if a.get("isrc") and b.get("isrc") and str(a["isrc"]).strip().upper() == str(b["isrc"]).strip().upper():
         return True
@@ -3057,7 +3337,7 @@ async def _music_stream_audio(track_id, request):
 
     content_type = (
         "audio/mp4"
-        if track.get("isAtmos")
+        if track.get("format") == "eac3-joc"
         else (track.get("mimeType") or ("audio/flac" if track.get("format") == "flac" else "application/octet-stream"))
     )
     resp_headers = _music_cors_headers({
@@ -3170,9 +3450,19 @@ async def _music_m3u_handler(request):
         return web.Response(status=401, text="Unauthorized", headers=_music_cors_headers())
     base = _music_base_url(request)
     lines = ["#EXTM3U"]
-    for t in MUSIC_TRACK_INDEX:
+    ordered = sorted(
+        MUSIC_TRACK_INDEX,
+        key=lambda t: (
+            str(t.get("_webdav_source") or "").lower(),
+            str(t.get("_webdav_quality") or ""),
+            str(_music_webdav_album(t)).lower(),
+            str(t.get("title") or "").lower(),
+        ),
+    )
+    for t in ordered:
         dur = int(t.get("duration") or -1)
-        lines.append(f"#EXTINF:{dur},{t.get('artist', 'Unknown Artist')} - {t.get('title', 'Untitled')}")
+        grp = f"{t.get('_webdav_source') or 'Library'} / {t.get('_webdav_quality') or 'Audio'}"
+        lines.append(f'#EXTINF:{dur} group-title="{grp}",{t.get("artist", "Unknown Artist")} - {t.get("title", "Untitled")}')
         lines.append(f"{base}/audio/{t['id']}")
     return web.Response(
         text="\n".join(lines),
@@ -3186,19 +3476,31 @@ async def _music_m3u_handler(request):
 # WebDAV Server (/music/{secret}/dav/ and /music/dav/ with Basic Auth)
 # ------------------------------------------------------------------------------
 
+def _music_dav_href(base_prefix, *segs, is_dir=False):
+    clean = "/".join(quote(s, safe="") for s in segs if s)
+    href = f"{base_prefix}/{clean}" if clean else f"{base_prefix}/"
+    if is_dir and not href.endswith("/"):
+        href += "/"
+    return href
+
+
 def _music_dav_track_id_from_path(subpath):
     if not subpath:
         return None
     decoded = unquote(subpath).strip("/")
-    segs = [s for s in decoded.split("/") if s]
+    segs = [s.strip().lower() for s in decoded.split("/") if s]
+    if not segs:
+        return None
+    full_key = "/".join(segs)
+    if full_key in MUSIC_WEBDAV_MAP:
+        return MUSIC_WEBDAV_MAP[full_key]
     if len(segs) >= 2:
-        key = f"{segs[-2].strip().lower()}/{segs[-1].strip().lower()}"
+        key = f"{segs[-2]}/{segs[-1]}"
         if key in MUSIC_WEBDAV_MAP:
             return MUSIC_WEBDAV_MAP[key]
-    if segs and segs[-1].strip().lower() in MUSIC_WEBDAV_MAP:
-        return MUSIC_WEBDAV_MAP[segs[-1].strip().lower()]
+    if segs[-1] in MUSIC_WEBDAV_MAP:
+        return MUSIC_WEBDAV_MAP[segs[-1]]
     return None
-
 
 def _music_dav_collection_xml(href, display_name):
     return (
@@ -3242,30 +3544,47 @@ async def _music_webdav_handler(request):
     depth = request.headers.get("Depth", "1")
 
     if method == "PROPFIND":
+        is_inf = depth.lower() == "infinity"
+        parts = ['<?xml version="1.0" encoding="utf-8" ?>\n<D:multistatus xmlns:D="DAV:">\n']
+
+        def _append_album_files(s_dir, q_dir, a_dir):
+            for t in MUSIC_WEBDAV_TREE.get(s_dir, {}).get(q_dir, {}).get(a_dir, []):
+                fn = t.get("_webdav_filename") or f"{t['id']}.{_music_webdav_ext(t)}"
+                parts.append(_music_dav_file_xml(_music_dav_href(base_prefix, s_dir, q_dir, a_dir, fn), fn, t))
+
+        def _append_quality_children(s_dir, q_dir, recursive):
+            for a_dir in sorted(MUSIC_WEBDAV_TREE.get(s_dir, {}).get(q_dir, {}).keys(), key=str.lower):
+                parts.append(_music_dav_collection_xml(_music_dav_href(base_prefix, s_dir, q_dir, a_dir, is_dir=True), a_dir))
+                if recursive:
+                    _append_album_files(s_dir, q_dir, a_dir)
+
+        def _append_source_children(s_dir, recursive):
+            for q_dir in sorted(MUSIC_WEBDAV_TREE.get(s_dir, {}).keys()):
+                parts.append(_music_dav_collection_xml(_music_dav_href(base_prefix, s_dir, q_dir, is_dir=True), q_dir))
+                if recursive:
+                    _append_quality_children(s_dir, q_dir, True)
+
         if not subpath:
-            albums = sorted({_music_webdav_album(t) for t in MUSIC_TRACK_INDEX})
-            parts = ['<?xml version="1.0" encoding="utf-8" ?>\n<D:multistatus xmlns:D="DAV:">\n']
             parts.append(_music_dav_collection_xml(f"{base_prefix}/", "DestinyMusic Library"))
             if depth != "0":
-                for alb in albums:
-                    parts.append(_music_dav_collection_xml(f"{base_prefix}/{quote(alb, safe='')}/", alb))
-                if depth.lower() == "infinity":
-                    for t in MUSIC_TRACK_INDEX:
-                        alb = _music_webdav_album(t)
-                        fname = t.get("_webdav_filename") or f"{t['id']}.{_music_webdav_ext(t)}"
-                        parts.append(_music_dav_file_xml(f"{base_prefix}/{quote(alb, safe='')}/{quote(fname, safe='')}", fname, t))
+                for s_dir in sorted(MUSIC_WEBDAV_TREE.keys(), key=str.lower):
+                    parts.append(_music_dav_collection_xml(_music_dav_href(base_prefix, s_dir, is_dir=True), s_dir))
+                    if is_inf:
+                        _append_source_children(s_dir, True)
             parts.append("</D:multistatus>")
             return web.Response(status=207, text="".join(parts), content_type="application/xml", charset="utf-8", headers=_music_cors_headers({"DAV": "1, 2"}))
 
-        album_tracks = [t for t in MUSIC_TRACK_INDEX if _music_webdav_album(t).lower() == subpath.lower()]
-        if album_tracks:
-            alb = _music_webdav_album(album_tracks[0])
-            parts = ['<?xml version="1.0" encoding="utf-8" ?>\n<D:multistatus xmlns:D="DAV:">\n']
-            parts.append(_music_dav_collection_xml(f"{base_prefix}/{quote(alb, safe='')}/", alb))
+        norm_sub = "/".join(s.strip().lower() for s in subpath.split("/") if s)
+        dir_tuple = MUSIC_WEBDAV_DIR_LOOKUP.get(norm_sub)
+        if dir_tuple:
+            parts.append(_music_dav_collection_xml(_music_dav_href(base_prefix, *dir_tuple, is_dir=True), dir_tuple[-1]))
             if depth != "0":
-                for t in album_tracks:
-                    fname = t.get("_webdav_filename") or f"{t['id']}.{_music_webdav_ext(t)}"
-                    parts.append(_music_dav_file_xml(f"{base_prefix}/{quote(alb, safe='')}/{quote(fname, safe='')}", fname, t))
+                if len(dir_tuple) == 1:
+                    _append_source_children(dir_tuple[0], is_inf)
+                elif len(dir_tuple) == 2:
+                    _append_quality_children(dir_tuple[0], dir_tuple[1], is_inf)
+                elif len(dir_tuple) == 3:
+                    _append_album_files(dir_tuple[0], dir_tuple[1], dir_tuple[2])
             parts.append("</D:multistatus>")
             return web.Response(status=207, text="".join(parts), content_type="application/xml", charset="utf-8", headers=_music_cors_headers({"DAV": "1, 2"}))
 
@@ -3273,14 +3592,13 @@ async def _music_webdav_handler(request):
         track = MUSIC_TRACK_BY_ID.get(tid) if tid else None
         if not track:
             return web.Response(status=404, text="Not found", headers=_music_cors_headers())
-        alb = _music_webdav_album(track)
+        s_dir = track.get("_webdav_source") or "Music Library"
+        q_dir = track.get("_webdav_quality") or _music_classify_quality_folder(track)
+        a_dir = _music_webdav_album(track)
         fname = track.get("_webdav_filename") or f"{track['id']}.{_music_webdav_ext(track)}"
-        xml = (
-            '<?xml version="1.0" encoding="utf-8" ?>\n<D:multistatus xmlns:D="DAV:">\n'
-            + _music_dav_file_xml(f"{base_prefix}/{quote(alb, safe='')}/{quote(fname, safe='')}", fname, track)
-            + "</D:multistatus>"
-        )
-        return web.Response(status=207, text=xml, content_type="application/xml", charset="utf-8", headers=_music_cors_headers({"DAV": "1, 2"}))
+        parts.append(_music_dav_file_xml(_music_dav_href(base_prefix, s_dir, q_dir, a_dir, fname), fname, track))
+        parts.append("</D:multistatus>")
+        return web.Response(status=207, text="".join(parts), content_type="application/xml", charset="utf-8", headers=_music_cors_headers({"DAV": "1, 2"}))
 
     if method in ("GET", "HEAD"):
         if not subpath:
@@ -3356,10 +3674,11 @@ def _subsonic_song_obj(t):
         "samplingRate": int(t.get("sampleRate") or 44100),
         "bitDepth": int(t.get("bitDepth") or 16),
         "coverArt": str(t["id"]) if t.get("hasArtwork") else None,
+        "genre": re.sub(r"^\d+\s*-\s*", "", t.get("_webdav_quality") or _music_classify_quality_folder(t)),
+        "path": f"{t.get('_webdav_source') or 'Library'}/{t.get('_webdav_quality') or 'Audio'}/{alb}/{t.get('_webdav_filename') or t['id']}",
         "type": "music",
         "mediaType": "song",
     }
-
 
 def _subsonic_catalog():
     artists_map = {}
@@ -3398,7 +3717,40 @@ async def _music_subsonic_handler(request):
         return _subsonic_envelope(request, {"openSubsonicExtensions": [{"name": "apiKeyAuthentication", "versions": [1]}]})
 
     if endpoint == "getMusicFolders":
-        return _subsonic_envelope(request, {"musicFolders": {"musicFolder": [{"id": 1, "name": "Telegram Music"}]}})
+        src_names = sorted(MUSIC_WEBDAV_TREE.keys(), key=str.lower)
+        folders = [{"id": i, "name": name} for i, name in enumerate(src_names, start=1)] or [{"id": 1, "name": "Telegram Music"}]
+        return _subsonic_envelope(request, {"musicFolders": {"musicFolder": folders}})
+
+    if endpoint == "getIndexes":
+        src_names = sorted(MUSIC_WEBDAV_TREE.keys(), key=str.lower)
+        folder_id = request.query.get("musicFolderId")
+        if folder_id and str(folder_id).isdigit() and 1 <= int(folder_id) <= len(src_names):
+            chosen_src = src_names[int(folder_id) - 1]
+            items = [
+                {"id": _music_dir_id("dir_q", chosen_src, q), "name": q}
+                for q in sorted(MUSIC_WEBDAV_TREE.get(chosen_src, {}).keys())
+            ]
+        else:
+            items = [{"id": _music_dir_id("dir_src", s), "name": s} for s in src_names]
+        return _subsonic_envelope(request, {"indexes": {"lastModified": int(time.time() * 1000), "index": [{"name": "#", "artist": items}]}})
+
+    if endpoint == "getMusicDirectory":
+        dir_id = str(request.query.get("id", ""))
+        dinfo = MUSIC_SUBSONIC_DIRS.get(dir_id)
+        if not dinfo:
+            return _subsonic_envelope(request, status="failed", error={"code": 70, "message": "Directory not found"})
+        children = []
+        p = dinfo["path"]
+        if dinfo["level"] == 1:
+            for q in sorted(MUSIC_WEBDAV_TREE.get(p[0], {}).keys()):
+                children.append({"id": _music_dir_id("dir_q", p[0], q), "parent": dir_id, "title": q, "isDir": True})
+        elif dinfo["level"] == 2:
+            for alb in sorted(MUSIC_WEBDAV_TREE.get(p[0], {}).get(p[1], {}).keys(), key=str.lower):
+                children.append({"id": _music_dir_id("dir_a", p[0], p[1], alb), "parent": dir_id, "title": alb, "isDir": True})
+        elif dinfo["level"] == 3:
+            for t in MUSIC_WEBDAV_TREE.get(p[0], {}).get(p[1], {}).get(p[2], []):
+                children.append(_subsonic_song_obj(t))
+        return _subsonic_envelope(request, {"directory": {"id": dir_id, "parent": dinfo.get("parent"), "name": dinfo["name"], "child": children}})
 
     if endpoint in ("stream", "download"):
         tid = request.query.get("id", "")
