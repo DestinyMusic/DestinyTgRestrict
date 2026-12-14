@@ -8867,8 +8867,9 @@
                             <div style="font-size: 11px; font-weight: 700; color: ${badgeColor}; margin-top: 4px;">${statusTxt}</div>
                         </div>
                         <div style="display: flex; gap: 6px; flex-shrink: 0;">
-                            <button type="button" class="task-kill" style="color: #10b981; border-color: rgba(16,185,129,0.4); background: rgba(16,185,129,0.12);" onclick="controlVideoScan('resume', '${s.key}')">▶️</button>
-                            <button type="button" class="task-kill" onclick="removeVideoSource('${s.key}')">🗑️</button>
+                            <button type="button" class="task-kill" title="Resume / Check New" style="color: #10b981; border-color: rgba(16,185,129,0.4); background: rgba(16,185,129,0.12);" onclick="controlVideoScan('resume', '${s.key}')">▶️</button>
+                            <button type="button" class="task-kill" title="Rescan This Channel" style="color: #a78bfa; border-color: rgba(139,92,246,0.4); background: rgba(139,92,246,0.12);" onclick="controlVideoScan('full', '${s.key}')">🔄</button>
+                            <button type="button" class="task-kill" title="Remove Channel" onclick="removeVideoSource('${s.key}')">🗑️</button>
                         </div>
                     </div>
                 `;
