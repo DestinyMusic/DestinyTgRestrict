@@ -3144,11 +3144,16 @@
                     <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 10px; margin-bottom: 12px;">
                         <div class="input-group" style="margin-bottom: 0;">
                             <label>Upstream Repo URL</label>
-                            <input type="text" id="upd-repo-url" placeholder="https://github.com/username/DestinyTgRestrict">
+                            <input type="text" id="upd-repo-url" placeholder="https://github.com/username/DestinyTgRestrict" onchange="fetchUpstreamBranches()">
                         </div>
                         <div class="input-group" style="margin-bottom: 0;">
-                            <label>Branch</label>
-                            <input type="text" id="upd-repo-branch" placeholder="main" value="main">
+                            <label style="display: flex; justify-content: space-between; align-items: center;">
+                                <span>Branch</span>
+                                <a href="#" onclick="event.preventDefault(); fetchUpstreamBranches(true);" style="color: var(--accent); text-decoration: none; font-size: 10.5px;">🔄 Load</a>
+                            </label>
+                            <select id="upd-repo-branch">
+                                <option value="main">main</option>
+                            </select>
                         </div>
                     </div>
                     <div class="input-group" style="margin-bottom: 12px;">
@@ -4688,6 +4693,39 @@
             } catch (e) { alert("Network error."); }
         }
 
+        function _setBranchOptions(branches, selectedBranch) {
+            const sel = document.getElementById('upd-repo-branch');
+            if (!sel) return;
+            const target = selectedBranch || sel.value || 'main';
+            const list = Array.from(new Set([...(branches || []), target].filter(Boolean)));
+            sel.innerHTML = list.map(b => `<option value="${_escHtml(b)}"${b === target ? ' selected' : ''}>${_escHtml(b)}</option>`).join('');
+            sel.value = target;
+        }
+
+        async function fetchUpstreamBranches(notify = false) {
+            const repo = (document.getElementById('upd-repo-url')?.value || '').trim();
+            const token = (document.getElementById('upd-repo-token')?.value || '').trim();
+            if (!repo) return;
+            const sel = document.getElementById('upd-repo-branch');
+            const currentVal = sel?.value || 'main';
+            try {
+                const res = await fetch('/api/admin/update/branches', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ user_id: currentUser, upstream_repo: repo, upstream_token: token })
+                });
+                const data = await res.json();
+                if (data.status === 'success' && Array.isArray(data.branches) && data.branches.length) {
+                    _setBranchOptions(data.branches, currentVal);
+                    if (notify) showToast(`Loaded ${data.branches.length} branch(es)`, 'success');
+                } else if (notify) {
+                    showToast(data.message || 'Could not load branches', 'error');
+                }
+            } catch (_) {
+                if (notify) showToast('Failed to fetch branches', 'error');
+            }
+        }
+
         async function loadUpdateStatus() {
             try {
                 const res = await fetch(`/api/admin/update/status?user_id=${currentUser}`);
@@ -4696,7 +4734,8 @@
                     const badge = document.getElementById('upd-current-commit');
                     if (badge) badge.innerText = `Commit: ${data.commit}${data.commit_msg ? ' • ' + data.commit_msg.slice(0, 35) : ''}`;
                     if (data.upstream_repo) document.getElementById('upd-repo-url').value = data.upstream_repo;
-                    if (data.upstream_branch) document.getElementById('upd-repo-branch').value = data.upstream_branch;
+                    _setBranchOptions([], data.upstream_branch || 'main');
+                    if (data.upstream_repo) fetchUpstreamBranches(false);
                 }
             } catch (_) {}
         }
