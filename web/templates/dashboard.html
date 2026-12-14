@@ -2136,6 +2136,7 @@
                             <option value="movie">🎬 Movies</option>
                             <option value="series">📺 Series</option>
                             <option value="anime">🎌 Anime</option>
+                            <option value="asian_drama">🎭 Asian Dramas</option>
                         </select>
                         <input type="text" id="video-add-source-input" placeholder="-100123456, @movies_chan, -100999/42" style="flex: 1; min-width: 180px; padding: 11px 14px; border-radius: 12px; border: 1.5px solid var(--card-border); background: var(--bg); color: var(--text);">
                         <button type="button" class="primary-btn" style="width: auto; padding: 0 18px;" onclick="addVideoSource()">➕ Add</button>
@@ -2184,9 +2185,27 @@
                         </label>
                     </div>
 
-                    <div class="input-group">
-                        <label>Addon Display Name (Shows as [Name] 1080p in Stremio / Nuvio)</label>
-                        <input type="text" id="video-addon-name" placeholder="Destiny TG" maxlength="32">
+                    <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--subtext); cursor: pointer; margin-bottom: 14px;">
+                        <input type="checkbox" id="video-auto-catalogs" style="width: 18px; height: 18px; accent-color: var(--accent);" checked>
+                        Enable Smart Auto-Catalogs (Telugu, South Indian, Bollywood, Hollywood, K-Drama, Top Rated, OTT)
+                    </label>
+
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                        <div class="input-group">
+                            <label>Addon Display Name</label>
+                            <input type="text" id="video-addon-name" placeholder="Destiny TG" maxlength="32">
+                        </div>
+                        <div class="input-group">
+                            <label>Stream Card Preset (Stremio / Nuvio)</label>
+                            <select id="video-formatter-preset">
+                                <option value="gdrive">GDrive 5.2 (Rich Detailed)</option>
+                                <option value="lightgdrive">Light GDrive (Compact)</option>
+                                <option value="prism">Prism (Colorful Badges)</option>
+                                <option value="torrentio">Torrentio Style</option>
+                                <option value="minimalistic">Minimalistic (4K/FHD)</option>
+                                <option value="torbox">TorBox Labeled</option>
+                            </select>
+                        </div>
                     </div>
 
                     <div class="input-group">
@@ -2246,6 +2265,13 @@
                         <div style="display: flex; gap: 8px;">
                             <input type="text" id="video-manifest-url" readonly style="flex: 1; font-family: monospace; font-size: 12px;">
                             <button type="button" class="primary-btn" style="width: auto; padding: 0 14px;" onclick="copyMusicField('video-manifest-url')">📋 Copy</button>
+                        </div>
+                    </div>
+                    <div class="input-group">
+                        <label>Nuvio Collection URL (Import in Nuvio → Settings → Collections)</label>
+                        <div style="display: flex; gap: 8px;">
+                            <input type="text" id="video-nuvio-url" readonly style="flex: 1; font-family: monospace; font-size: 12px;">
+                            <button type="button" class="primary-btn" style="width: auto; padding: 0 14px;" onclick="copyMusicField('video-nuvio-url')">📋 Copy</button>
                         </div>
                     </div>
                     <div class="input-group">
@@ -8811,7 +8837,7 @@
                 list.innerHTML = '<div style="color: var(--subtext); font-size: 12px;">No cinema sources added yet.</div>';
                 return;
             }
-            const catIcons = { movie: '🎬 MOVIES', series: '📺 SERIES', anime: '🎌 ANIME', auto: '🤖 AUTO' };
+            const catIcons = { movie: '🎬 MOVIES', series: '📺 SERIES', anime: '🎌 ANIME', asian_drama: '🎭 ASIAN DRAMAS', auto: '🤖 AUTO' };
             list.innerHTML = sources.map(s => {
                 let badgeColor = '#94a3b8', statusTxt = s.status || 'idle';
                 if (s.key === activeKey || s.status === 'scanning') { badgeColor = '#f59e0b'; statusTxt = `⏳ Scanning (msg #${s.resume_offset_id || 'start'})`; }
@@ -8860,7 +8886,9 @@
                 document.getElementById('video-anilist-enabled').checked = Boolean(d.anilist_enabled);
                 document.getElementById('video-kitsu-enabled').checked = Boolean(d.kitsu_enabled);
                 document.getElementById('video-jikan-enabled').checked = Boolean(d.jikan_enabled);
+                document.getElementById('video-auto-catalogs').checked = Boolean(d.auto_catalogs_enabled);
                 if (document.activeElement?.id !== 'video-addon-name') document.getElementById('video-addon-name').value = d.addon_name || 'Destiny TG';
+                if (document.activeElement?.id !== 'video-formatter-preset') document.getElementById('video-formatter-preset').value = d.stream_formatter || 'gdrive';
                 if (document.activeElement?.id !== 'video-secret-input') document.getElementById('video-secret-input').value = d.url_secret || '';
                 if (document.activeElement?.id !== 'video-public-url') document.getElementById('video-public-url').value = d.public_url || '';
 
@@ -8875,7 +8903,7 @@
                 setKeyBadge('video-mal-badge', d.mal_client_id_set, 'Using Public Jikan');
 
                 document.getElementById('video-total-count').innerText = d.total_videos || 0;
-                document.getElementById('video-type-breakdown').innerText = `🎬 ${d.movies_count || 0} Movies • 📺 ${d.series_count || 0} Series • 🎌 ${d.anime_count || 0} Anime`;
+                document.getElementById('video-type-breakdown').innerText = `🎬 ${d.movies_count || 0} Movies • 📺 ${d.series_count || 0} Series • 🎌 ${d.anime_count || 0} Anime • 🎭 ${d.asian_dramas_count || 0} Dramas • 📝 ${d.subtitles_count || 0} Subs`;
                 document.getElementById('video-matched-count').innerText = d.matched_count || 0;
                 document.getElementById('video-unmatched-summary').innerText = `⚠️ ${d.unmatched_count || 0} Unmatched`;
                 document.getElementById('video-pool-count').innerText = `${d.stream_bots_count || 0} bots`;
@@ -8906,6 +8934,7 @@
                 if (d.enabled && d.manifest_url) {
                     card.style.display = 'block';
                     document.getElementById('video-manifest-url').value = d.manifest_url;
+                    document.getElementById('video-nuvio-url').value = d.nuvio_collection_url || '';
                     document.getElementById('video-webdav-url').value = d.webdav_url || '';
                     document.getElementById('video-m3u-url').value = d.m3u_url || '';
                     document.getElementById('video-stremio-install-btn').href = d.stremio_install_url || '#';
@@ -8926,6 +8955,8 @@
                 user_id: currentUser,
                 enabled: document.getElementById('video-enabled').checked,
                 addon_name: document.getElementById('video-addon-name').value.trim() || 'Destiny TG',
+                stream_formatter: document.getElementById('video-formatter-preset').value || 'gdrive',
+                auto_catalogs_enabled: document.getElementById('video-auto-catalogs').checked,
                 auto_scan_new: document.getElementById('video-auto-scan').checked,
                 cinemeta_enabled: document.getElementById('video-cinemeta-enabled').checked,
                 anilist_enabled: document.getElementById('video-anilist-enabled').checked,
