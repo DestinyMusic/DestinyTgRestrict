@@ -372,8 +372,26 @@ def _music_strip_internal_fields(track):
     return {k: v for k, v in track.items() if not k.startswith("_") and v is not None}
 
 
+_MUSIC_PCT_RE = re.compile(r"%[0-9A-Fa-f]{2}")
+
+
+def _music_decode_percent(text):
+    if not text:
+        return text
+    s = str(text)
+    for _ in range(2):
+        if not _MUSIC_PCT_RE.search(s):
+            break
+        decoded = unquote(s)
+        if decoded == s:
+            break
+        s = decoded
+    return s
+
+
 def _music_sanitize_webdav(name):
-    return re.sub(r"\s+", " ", re.sub(r'[/\\?%*:|"<>]', "_", str(name or ""))).strip()
+    cleaned = _music_decode_percent(name or "")
+    return re.sub(r"\s+", " ", re.sub(r'[/\\?%*:|"<>]', "_", cleaned)).strip()
 
 
 def _music_webdav_album(track):
@@ -553,6 +571,9 @@ def _music_sync_memory_structures():
     for t in MUSIC_TRACK_INDEX:
         tid = str(t["id"])
         t["id"] = tid
+        for _fld in ("title", "artist", "album", "fileName", "sourceFolder"):
+            if t.get(_fld) and _MUSIC_PCT_RE.search(str(t[_fld])):
+                t[_fld] = _music_decode_percent(t[_fld])
         if t.get("is_zip_entry") and t.get("chat_id") and t.get("msg_id"):
             MUSIC_INDEXED_ZIP_MSGS.add((int(t["chat_id"]), int(t["msg_id"])))
         if t.get("artist"):
@@ -1024,7 +1045,7 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
     media = audio_obj or doc_obj
 
     tid = _make_track_id(chat_id, msg.id)
-    file_name = getattr(media, "file_name", None) or f"file_{msg.id}"
+    file_name = _music_decode_percent(getattr(media, "file_name", None) or f"file_{msg.id}")
     ext = file_name.rsplit(".", 1)[-1].lower() if "." in file_name else ""
     resolved_ext = ext or "mp3"
     fallback_title, fallback_artist = _music_parse_filename_fallback(file_name)
@@ -1443,7 +1464,7 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
                 "mime": cov_mime,
             }
 
-    zip_album_fallback = re.sub(r"\.zip(\.\d{3})?$", "", zip_name, flags=re.I).strip()
+    zip_album_fallback = re.sub(r"\.zip(\.\d{3})?$", "", _music_decode_percent(zip_name), flags=re.I).strip()
     msg_text = msg.caption or msg.text or ""
     keep = any(flag in msg_text.lower() for flag in ("/keep", "/ig", "#keep"))
     is_split = len(parts_map) > 1
@@ -1468,8 +1489,9 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
             continue
         MUSIC_STATE["current_item"] = f"#{msg.id} [ZIP] • {base_file[:50]}"
 
-        fallback_title, fallback_artist = _music_parse_filename_fallback(base_file)
-        folder_parts = [p for p in raw_name.replace("\\", "/").split("/")[:-1] if p]
+        clean_base_file = _music_decode_percent(base_file)
+        fallback_title, fallback_artist = _music_parse_filename_fallback(clean_base_file)
+        folder_parts = [_music_decode_percent(p) for p in raw_name.replace("\\", "/").split("/")[:-1] if p]
         album = folder_parts[-1] if folder_parts else (zip_album_fallback or None)
 
         title = fallback_title
@@ -3588,12 +3610,12 @@ async def _music_m3u_handler(request):
 # ------------------------------------------------------------------------------
 
 def _music_dav_href(base_prefix, *segs, is_dir=False):
-    clean = "/".join(quote(s, safe="") for s in segs if s)
+    clean = "/".join(quote(s, safe="-_.~(),'!+;=@") for s in segs if s)
     href = f"{base_prefix}/{clean}" if clean else f"{base_prefix}/"
     if is_dir and not href.endswith("/"):
         href += "/"
     return href
-
+    
 
 def _music_dav_track_id_from_path(subpath):
     if not subpath:
