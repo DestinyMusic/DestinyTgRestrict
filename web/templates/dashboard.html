@@ -301,16 +301,22 @@
         .menu-item.active { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--text); border-left-color: var(--accent); font-weight: 700; }
         
         .profile-menu { 
-            position: absolute; top: 65px; right: 15px; 
-            background: color-mix(in srgb, var(--card) var(--glass-bg, 100%), transparent); 
-            backdrop-filter: blur(var(--glass-blur, 0px)); -webkit-backdrop-filter: blur(var(--glass-blur, 0px));
-            border: 1px solid color-mix(in srgb, var(--card-border) var(--glass-border, 100%), transparent); 
-            border-radius: 18px; padding: 15px; width: 260px; display: none; z-index: 105; 
-            box-shadow: 0 15px 40px rgba(0,0,0,0.8); max-height: 85vh; overflow-y: auto; 
+            position: fixed; top: 68px; right: 12px; 
+            background: color-mix(in srgb, var(--bg) 93%, var(--card));
+            backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
+            border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--card-border));
+            border-radius: 20px; padding: 16px; width: min(320px, calc(100vw - 24px));
+            display: none; z-index: 250;
+            box-shadow: 0 20px 50px rgba(0,0,0,0.65); max-height: calc(100dvh - 84px); overflow-y: auto;
         }
-        .profile-menu.show { display: block; }
-        .user-info { display: flex; flex-direction: column; gap: 2px; padding-bottom: 10px; border-bottom: 1px solid color-mix(in srgb, var(--card-border) var(--glass-border, 100%), transparent); margin-bottom: 12px; }
-        .theme-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 15px; }
+        .profile-menu.show { display: block; animation: srvFade 0.16s ease; }
+        .user-info { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--card-border); margin-bottom: 12px; }
+        .theme-cat-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; padding: 4px; border-radius: 12px; background: var(--surface-subtle); border: 1px solid var(--card-border); margin-bottom: 10px; }
+        .theme-cat-btn { border: 1px solid transparent; background: transparent; color: var(--subtext); padding: 7px 4px; border-radius: 9px; font-size: 11px; font-weight: 700; cursor: pointer; transition: all 0.16s ease; }
+        .theme-cat-btn.active { background: color-mix(in srgb, var(--accent) 18%, var(--card)); border-color: color-mix(in srgb, var(--accent) 45%, var(--card-border)); color: var(--text); }
+        .theme-grid { display: none; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin-bottom: 14px; }
+        .theme-grid.active { display: grid; }
+        .profile-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding-top: 10px; border-top: 1px solid var(--card-border); }
         .theme-btn { background: var(--surface-subtle); border: 1px solid var(--card-border); padding: 8px 12px; border-radius: 10px; font-size: 12px; font-weight: 600; color: var(--text); cursor: pointer; display: flex; align-items: center; gap: 8px; transition: all 0.18s ease; }
         .theme-btn:hover { border-color: var(--accent); background: var(--surface-hover); }
         .theme-btn.active { border-color: var(--accent); background: rgba(59,130,246,0.1); }
@@ -446,12 +452,12 @@
         .btn-cancel { flex: 1; padding: 14px; border-radius: 12px; font-weight: 700; cursor: pointer; border: 1px solid var(--card-border); background: var(--bg); color: var(--text); }
 
         /* Pill theme button layout */
-        .theme-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 12px; }
         .theme-pill { 
-            padding: 7px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; cursor: pointer; 
-            display: flex; align-items: center; gap: 6px; transition: 0.2s; border: 1.5px solid transparent; 
-            text-decoration: none; user-select: none;
+            padding: 8px 10px; border-radius: 11px; font-size: 11px; font-weight: 700; cursor: pointer; 
+            display: flex; align-items: center; gap: 6px; transition: 0.18s; border: 1.5px solid transparent; 
+            text-decoration: none; user-select: none; min-width: 0;
         }
+        .theme-pill:hover { transform: translateY(-1px); }
         .theme-pill.active { border-color: var(--accent); box-shadow: 0 0 10px var(--glow); }
         .theme-pill .dots-group { display: flex; align-items: center; gap: 3px; }
         .theme-pill .dot { width: 6px; height: 6px; border-radius: 50%; box-shadow: 0 0 4px currentColor; }
@@ -980,7 +986,7 @@
             transition: all 0.18s ease; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
         }
         .srv-cmd-btn:hover { transform: translateY(-1px); }
-        .srv-cmd-btn.primary { background: linear-gradient(135deg, #10b981, #059669); border-color: transparent; color: #fff; box-shadow: 0 5px 15px rgba(16,185,129,0.28); }
+        .srv-cmd-btn.primary { background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 68%, #0f172a)); border-color: transparent; color: #fff; box-shadow: 0 5px 15px var(--glow); }
         .srv-cmd-btn.stop { background: rgba(239,68,68,0.14); border-color: rgba(239,68,68,0.38); color: #fb7185; }
         .srv-cmd-btn.stop:hover { background: #ef4444; color: #fff; }
         .srv-cmd-btn.rescan { background: rgba(139,92,246,0.14); border-color: rgba(139,92,246,0.38); color: #c4b5fd; }
@@ -1154,16 +1160,24 @@
 
         <div class="profile-menu" id="profile-menu">
             <div class="user-info">
-                <strong id="profile-name">User</strong>
-                <span id="profile-id" style="color: #64748b; font-size: 11px;">ID: ...</span>
-                <span style="color: #10b981; font-size: 12px; margin-top: 4px;">● ONLINE</span>
+                <div style="min-width: 0;">
+                    <strong id="profile-name" style="display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">User</strong>
+                    <span id="profile-id" style="color: var(--subtext); font-size: 11px; font-family: 'JetBrains Mono', monospace;">ID: ...</span>
+                </div>
+                <span style="background: rgba(16,185,129,0.14); color: #10b981; border: 1px solid rgba(16,185,129,0.35); padding: 3px 9px; border-radius: 999px; font-size: 10px; font-weight: 800; flex-shrink: 0;">● ONLINE</span>
             </div>
             <!-- PWA Install Button -->
-            <button id="pwa-install-btn" class="primary-btn" style="display: none; background: linear-gradient(135deg, var(--accent), #6366f1); margin-bottom: 15px; padding: 12px;" onclick="triggerPwaInstall()">📲 Install as App</button>
+            <button id="pwa-install-btn" class="primary-btn" style="display: none; margin-bottom: 12px; padding: 10px;" onclick="triggerPwaInstall()">📲 Install as App</button>
 
-            <div style="font-size: 11px; color: var(--subtext); margin-bottom: 10px; text-transform: uppercase; font-weight: 700; letter-spacing: 0.5px;">App Theme</div>
-            <div class="theme-grid">
-                <!-- ⚔️ ANIME MEGA THEMES -->
+            <div style="font-size: 10.5px; color: var(--subtext); margin-bottom: 8px; text-transform: uppercase; font-weight: 800; letter-spacing: 0.7px;">App Theme</div>
+            <div class="theme-cat-tabs">
+                <button type="button" class="theme-cat-btn" data-tcat="anime" onclick="switchThemeCat('anime', this)">⚔️ Anime</button>
+                <button type="button" class="theme-cat-btn active" data-tcat="dark" onclick="switchThemeCat('dark', this)">🌑 Dark</button>
+                <button type="button" class="theme-cat-btn" data-tcat="light" onclick="switchThemeCat('light', this)">☀️ Light</button>
+            </div>
+
+            <!-- ⚔️ ANIME & LIVE THEMES -->
+            <div class="theme-grid" id="theme-cat-anime">
                 <div class="theme-pill" style="background: linear-gradient(135deg, #0c1524, #1e3a8a); color: #fff; border-color: #fbbf24;" onclick="setTheme('one-piece', this)">
                     <div class="dots-group"><span class="dot" style="background:#fbbf24; color:#fbbf24;"></span><span class="dot" style="background:#ef4444; color:#ef4444;"></span></div>
                     <span class="pill-label">Grand Line</span>
@@ -1224,8 +1238,10 @@
                     <div class="dots-group"><span class="dot" style="background:#f97316; color:#f97316;"></span><span class="dot" style="background:#38bdf8; color:#38bdf8;"></span></div>
                     <span class="pill-label">Goku (Live)</span>
                 </div>
+            </div>
 
-                <!-- 🌑 STANDARD DARK THEMES -->
+            <!-- 🌑 DARK THEMES -->
+            <div class="theme-grid active" id="theme-cat-dark">
                 <div class="theme-pill active" style="background: #09090b; color: #fff;" onclick="setTheme('amoled', this)">
                     <div class="dots-group"><span class="dot" style="background:#38bdf8; color:#38bdf8;"></span><span class="dot" style="background:#818cf8; color:#818cf8;"></span></div>
                     <span class="pill-label">AMOLED</span><span class="check">✓</span>
@@ -1262,8 +1278,10 @@
                     <div class="dots-group"><span class="dot" style="background:#fda4af; color:#fda4af;"></span><span class="dot" style="background:#fb7185; color:#fb7185;"></span></div>
                     <span class="pill-label">Bridal Blush</span>
                 </div>
+            </div>
 
-                <!-- WHITE / LIGHT THEMES -->
+            <!-- ☀️ LIGHT THEMES -->
+            <div class="theme-grid" id="theme-cat-light">
                 <div class="theme-pill" style="background: #ffffff; color: #0f172a; border-color: #cbd5e1;" onclick="setTheme('pure-light', this)">
                     <div class="dots-group"><span class="dot" style="background:#2563eb; color:#2563eb;"></span><span class="dot" style="background:#64748b; color:#64748b;"></span></div>
                     <span class="pill-label">Pure White</span>
@@ -1285,10 +1303,11 @@
                     <span class="pill-label">Golden Hour</span>
                 </div>
             </div>
-            <!-- DEBUG BUTTON ADDED HERE -->
-            <button class="primary-btn" style="background: #eab308; color: #000; padding: 12px; margin-top: 15px;" onclick="runBackgroundDebug()">🛠️ Run Background Debug</button>
-            
-            <button class="primary-btn" style="background: rgba(239, 68, 68, 0.1); color: var(--danger); padding: 12px; margin-top: 8px;" onclick="logout()">Logout</button>
+
+            <div class="profile-actions">
+                <button type="button" class="srv-cmd-btn accent" style="padding: 9px 10px; font-size: 11.5px;" onclick="runBackgroundDebug()">🛠️ BG Debug</button>
+                <button type="button" class="srv-cmd-btn stop" style="padding: 9px 10px; font-size: 11.5px;" onclick="logout()">🚪 Logout</button>
+            </div>
         </div>
 
         <div class="container">
@@ -2178,7 +2197,7 @@
                 </div>
             </div>
 
-            <div id="view-music" class="view-section" style="--srv-accent: #10b981;">
+            <div id="view-music" class="view-section">
                 <div class="srv-hero">
                     <div class="srv-hero-left">
                         <div class="srv-hero-icon">🎵</div>
@@ -2368,7 +2387,7 @@
             </div>
 
             <!-- 🎬 CINEMA / STREMIO SERVER VIEW -->
-            <div id="view-video" class="view-section" style="--srv-accent: #8b5cf6;">
+            <div id="view-video" class="view-section">
                 <div class="srv-hero">
                     <div class="srv-hero-left">
                         <div class="srv-hero-icon">🎬</div>
@@ -3638,6 +3657,16 @@
             }
         }
 
+        function switchThemeCat(cat, btnEl = null) {
+            document.querySelectorAll('.theme-cat-btn').forEach(b => {
+                b.classList.toggle('active', b === btnEl || b.dataset.tcat === cat);
+            });
+            ['anime', 'dark', 'light'].forEach(c => {
+                const g = document.getElementById(`theme-cat-${c}`);
+                if (g) g.classList.toggle('active', c === cat);
+            });
+        }
+
         const savedTheme = localStorage.getItem('app_theme') || 'amoled';
         document.documentElement.setAttribute('data-theme', savedTheme);
         document.querySelectorAll('.theme-pill').forEach(b => {
@@ -3645,8 +3674,12 @@
             if (oc.includes(`'${savedTheme}'`)) {
                 b.classList.add('active');
                 if (!b.querySelector('.check')) b.insertAdjacentHTML('beforeend', '<span class="check">✓</span>');
+                const gridId = b.closest('.theme-grid')?.id || '';
+                if (gridId.startsWith('theme-cat-')) switchThemeCat(gridId.replace('theme-cat-', ''));
             } else {
                 b.classList.remove('active');
+                const chk = b.querySelector('.check');
+                if (chk) chk.remove();
             }
         });
 
