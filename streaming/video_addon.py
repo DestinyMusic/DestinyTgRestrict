@@ -109,6 +109,7 @@ VIDEO_META_CACHE = {}             # dict[cache_key, dict]
 VIDEO_SUBTITLE_EXTS = (".srt", ".vtt", ".ass", ".ssa", ".sub")
 _V_SPLIT_EXTS_RX = r"mkv|mp4|avi|ts|m4v|mov|wmv|webm|flv|m2ts|mts|mpg|mpeg|zip"
 _V_TRAILING_SPLIT_RE = re.compile(rf"(?i)\.({_V_SPLIT_EXTS_RX})\.(\d{{2,3}})(?=$|\D)")
+_V_PART_BEFORE_EXT_RE = re.compile(rf"(?i)[._\-\s]part(\d{{2,3}})\.({_V_SPLIT_EXTS_RX})$")
 _V_NORM_SPLIT_RE = re.compile(r"[\.\-_ ]+")
 _V_SEGMENT_PART_RE = re.compile(
     r"(?:^|[\s._-])(?:part|cd|disc|disk)[\s._-]*0*(\d{1,3})(?=[\s._-]|\.\w+$|$)", re.I
@@ -190,35 +191,55 @@ def _v_make_source_key(chat_id: int, topic_id=None) -> str:
     return f"{int(chat_id)}/{int(topic_id)}" if topic_id is not None else str(int(chat_id))
 
 
-def _v_parse_split_info(filename: str):
-    """Returns (norm_group_key, part_num, stripped_name, is_zip) for .mkv.01/.mkv.001/.zip.001, else None."""
-    if not filename:
+def _v_parse_split_info(filename: str, caption: str = ""):
+    """
+    Returns (norm_group_key, part_num, stripped_name, is_zip) for:
+      - trailing splits: .mkv.001, .mkv.01, .zip.001, .zip.01 (in filename OR caption)
+      - bot-renamed splits: _part001.mkv, .part001.mkv, _part001.zip, .part01.zip
+    """
+    def _match_line(text: str):
+        s = re.sub(r"^[^\w\[(\"]+", "", str(text or "").strip())
+        if not s:
+            return None
+        m = _V_TRAILING_SPLIT_RE.search(s)
+        if m:
+            ext, pnum = m.group(1).lower(), int(m.group(2))
+            if pnum > 0:
+                stripped = s[:m.start()] + "." + ext
+                norm_key = _V_NORM_SPLIT_RE.sub(".", stripped).strip(".").lower()
+                return norm_key, pnum, stripped, (ext == "zip")
+        m2 = _V_PART_BEFORE_EXT_RE.search(s)
+        if m2:
+            pnum, ext = int(m2.group(1)), m2.group(2).lower()
+            if pnum > 0:
+                stripped = s[:m2.start()] + "." + ext
+                norm_key = _V_NORM_SPLIT_RE.sub(".", stripped).strip(".").lower()
+                return norm_key, pnum, stripped, (ext == "zip")
         return None
-    name = str(filename).strip()
-    m = _V_TRAILING_SPLIT_RE.search(name)
-    if not m:
-        return None
-    ext = m.group(1).lower()
-    part_num = int(m.group(2))
-    if part_num <= 0:
-        return None
-    stripped = name[:m.start()] + "." + ext
-    norm_key = _V_NORM_SPLIT_RE.sub(".", stripped).strip(".").lower()
-    return norm_key, part_num, stripped, (ext == "zip")
+
+    # 1. Prefer caption if it holds the original .mkv.001 / .zip.001 name
+    if caption:
+        for line in str(caption).splitlines():
+            hit = _match_line(line)
+            if hit:
+                return hit
+    # 2. Fall back to media file_name (.mkv.001, .zip.001, _part001.mkv, _part001.zip)
+    if filename:
+        return _match_line(filename)
+    return None
 
 
-def _v_is_zip_filename(fname: str) -> bool:
+def _v_is_zip_filename(fname: str, caption: str = "") -> bool:
+    sp = _v_parse_split_info(fname, caption)
+    if sp:
+        return bool(sp[3])
     low = str(fname or "").lower().strip()
-    if low.endswith(".zip"):
-        return True
-    sp = _v_parse_split_info(fname)
-    return bool(sp and sp[3])
+    return low.endswith(".zip")
 
 
-def _v_is_split_video_any(fname: str) -> bool:
-    sp = _v_parse_split_info(fname)
+def _v_is_split_video_any(fname: str, caption: str = "") -> bool:
+    sp = _v_parse_split_info(fname, caption)
     return bool(sp and not sp[3])
-
 
 def _v_parse_combined_episodes(filename: str):
     """Detects E01-E04 / S01E01-E03 multi-episode packs."""
@@ -431,7 +452,7 @@ _V_NETWORK_TAGS = [
 
 def _video_parse_release_info(file_name: str, caption: str = "", source_category: str = "auto", width: int = 0, height: int = 0):
     raw_name = str(file_name or "").strip()
-    sp_info = _v_parse_split_info(raw_name)
+    sp_info = _v_parse_split_info(raw_name, caption)
     if sp_info:
         raw_name = sp_info[2]
     stem = re.sub(r"\.[^.]+$", "", raw_name)
@@ -1254,7 +1275,8 @@ def _v_is_zip_message(msg) -> bool:
     if not doc:
         return False
     fname = getattr(doc, "file_name", None) or ""
-    return _v_is_zip_filename(fname) and int(getattr(doc, "file_size", 0) or 0) >= 64
+    cap = getattr(msg, "caption", None) or getattr(msg, "text", None) or ""
+    return _v_is_zip_filename(fname, cap) and int(getattr(doc, "file_size", 0) or 0) >= 64
 
 def _v_is_subtitle_message(msg) -> bool:
     if not msg or getattr(msg, "empty", False):
@@ -1278,7 +1300,8 @@ def _v_is_video_message(msg) -> bool:
         return False
     mime = (getattr(doc, "mime_type", None) or "").lower()
     fname = getattr(doc, "file_name", None) or ""
-    if _v_is_split_video_any(fname):
+    cap = getattr(msg, "caption", None) or getattr(msg, "text", None) or ""
+    if _v_is_split_video_any(fname, cap):
         return int(getattr(doc, "file_size", 0) or 0) > 0
     ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
     if ext in VIDEO_AUDIO_ONLY_EXTS:
@@ -1294,6 +1317,7 @@ def _v_raw_msg_is_candidate(rm) -> bool:
     if not doc:
         return False
     mime = (getattr(doc, "mime_type", None) or "").lower()
+    cap = getattr(rm, "message", None) or ""
     attrs = getattr(doc, "attributes", None) or []
     fname = ""
     has_video_attr = False
@@ -1312,10 +1336,9 @@ def _v_raw_msg_is_candidate(rm) -> bool:
         has_video_attr
         or mime.startswith("video/")
         or ext in VIDEO_FILE_EXTS
-        or _v_is_split_video_any(fname)
-        or _v_is_zip_filename(fname)
+        or _v_is_split_video_any(fname, cap)
+        or _v_is_zip_filename(fname, cap)
     )
-
 
 async def _v_get_history_client():
     owner_id = int(VIDEO_STATE.get("owner_user_id") or 0)
@@ -1332,12 +1355,12 @@ async def _v_get_history_client():
             return uclient
     return None
 
-async def _v_gather_split_parts_window(client, chat_id: int, seed_msg, seed_fname: str):
+async def _v_gather_split_parts_window(client, chat_id: int, seed_msg, seed_fname: str, seed_caption: str = ""):
     """
-    Batched ±20 message split gatherer supporting 2/3-digit suffixes (.mkv.01/.001, .zip.001)
-    and extending forward up to 100 parts for large 4K splits.
+    Batched ±20 message split gatherer supporting .mkv.001/.zip.001 AND _part001.mkv/_part001.zip
+    (from either filename or caption), extending both backward and forward up to 100 parts.
     """
-    sp = _v_parse_split_info(seed_fname)
+    sp = _v_parse_split_info(seed_fname, seed_caption)
     if not sp or client is None:
         return None, 0, seed_fname, False
     norm_key, _, stripped_name, is_zip = sp
@@ -1345,6 +1368,8 @@ async def _v_gather_split_parts_window(client, chat_id: int, seed_msg, seed_fnam
     parts_by_num = {}
 
     async def _scan_ids(id_list):
+        if not id_list:
+            return
         for attempt in range(3):
             if VIDEO_STATE["stop_requested"]:
                 return
@@ -1359,7 +1384,8 @@ async def _v_gather_split_parts_window(client, chat_id: int, seed_msg, seed_fnam
                     if not med:
                         continue
                     fn = getattr(med, "file_name", None) or ""
-                    inf = _v_parse_split_info(fn)
+                    cap = getattr(m, "caption", None) or getattr(m, "text", None) or ""
+                    inf = _v_parse_split_info(fn, cap)
                     if inf and inf[0] == norm_key:
                         sz = int(getattr(med, "file_size", 0) or 0)
                         if sz > 0:
@@ -1375,7 +1401,16 @@ async def _v_gather_split_parts_window(client, chat_id: int, seed_msg, seed_fnam
     win_end = seed_id + _V_SPLIT_SCAN_WINDOW
     await _scan_ids(list(range(win_start, win_end + 1)))
 
+    # Extend backward if seed landed deep inside a multi-part upload
     for _ in range(4):
+        if not parts_by_num or min(parts_by_num.keys()) == 1 or win_start <= 1 or VIDEO_STATE["stop_requested"]:
+            break
+        prev_end = win_start - 1
+        win_start = max(1, prev_end - _V_SPLIT_SCAN_WINDOW + 1)
+        await _scan_ids(list(range(win_start, prev_end + 1)))
+
+    # Extend forward for large 4K / multi-part splits
+    for _ in range(8):
         if not parts_by_num or VIDEO_STATE["stop_requested"]:
             break
         max_mid = max(p["msg_id"] for p in parts_by_num.values())
@@ -1536,16 +1571,17 @@ async def _v_parse_video_message(msg, chat_id: int, topic_id=None, source_key: s
     media = vid or doc
 
     raw_fname = getattr(media, "file_name", None) or f"video_{msg.id}.mkv"
+    caption = msg.caption or msg.text or ""
     size_bytes = int(getattr(media, "file_size", 0) or 0)
     parts_map = None
     is_split_video = False
     anchor_msg_id = int(msg.id)
 
-    sp = _v_parse_split_info(raw_fname)
+    sp = _v_parse_split_info(raw_fname, caption)
     if sp and not sp[3]:
         if client is None:
             return None
-        stitched, stitched_sz, stripped_fn, _ = await _v_gather_split_parts_window(client, chat_id, msg, raw_fname)
+        stitched, stitched_sz, stripped_fn, _ = await _v_gather_split_parts_window(client, chat_id, msg, raw_fname, caption)
         if not stitched:
             return None
         parts_map = stitched
@@ -1560,7 +1596,6 @@ async def _v_parse_video_message(msg, chat_id: int, topic_id=None, source_key: s
     width = int(getattr(vid, "width", 0) or 0)
     height = int(getattr(vid, "height", 0) or 0)
     duration = int(getattr(vid, "duration", 0) or 0) or None
-    caption = msg.caption or msg.text or ""
 
     parsed = _video_parse_release_info(file_name, caption=caption, source_category=source_category, width=width, height=height)
     meta = await _resolve_video_metadata(
@@ -1588,7 +1623,7 @@ async def _v_parse_video_message(msg, chat_id: int, topic_id=None, source_key: s
         "season": parsed["season"],
         "episode": parsed["episode"],
         "episode_end": parsed["episode_end"],
-        "segment_part": parsed["segment_part"],
+        "segment_part": None if is_split else parsed["segment_part"],
         "canonical_id": meta.get("canonical_id"),
         "imdb_id": meta.get("imdb_id"),
         "tmdb_id": meta.get("tmdb_id"),
@@ -1648,9 +1683,10 @@ async def _v_parse_zip_message(msg, fallback_client, chat_id: int, topic_id=None
     owner_id = int(VIDEO_STATE.get("owner_user_id") or 0)
     first_size = int(getattr(doc, "file_size", 0) or 0)
 
-    sp = _v_parse_split_info(zip_name)
+    zip_cap = msg.caption or msg.text or ""
+    sp = _v_parse_split_info(zip_name, zip_cap)
     if sp and sp[3]:
-        parts_map, total_zip_size, zip_name, _ = await _v_gather_split_parts_window(fallback_client, chat_id, msg, zip_name)
+        parts_map, total_zip_size, zip_name, _ = await _v_gather_split_parts_window(fallback_client, chat_id, msg, zip_name, zip_cap)
         if not parts_map:
             return []
         anchor_msg_id = int(parts_map[0]["msg_id"])
@@ -1710,7 +1746,7 @@ async def _v_parse_zip_message(msg, fallback_client, chat_id: int, topic_id=None
             "season": parsed["season"],
             "episode": parsed["episode"],
             "episode_end": parsed["episode_end"],
-            "segment_part": parsed["segment_part"],
+            "segment_part": None if is_split_video else parsed["segment_part"],
             "canonical_id": meta.get("canonical_id"),
             "imdb_id": meta.get("imdb_id"),
             "tmdb_id": meta.get("tmdb_id"),
@@ -1868,8 +1904,15 @@ async def _v_iter_source_messages(client, chat_id, topic_id=None, start_after_id
                     iid = _v_make_item_id(chat_id, rm_id)
                     sub_id = f"sub_{str(int(chat_id)).replace('-', 'n')}_{rm_id}"
                     existing = VIDEO_BY_ID.get(iid)
+                    rm_cap = getattr(rm, "message", None) or ""
+                    unstitched_split = bool(
+                        rescan_unmatched
+                        and existing
+                        and not existing.get("is_split_video")
+                        and _v_parse_split_info(existing.get("fileName") or "", rm_cap)
+                    )
                     if (
-                        (existing and (not rescan_unmatched or existing.get("matched")))
+                        (existing and not unstitched_split and (not rescan_unmatched or existing.get("matched")))
                         or sub_id in VIDEO_SUB_BY_ID
                         or (int(chat_id), rm_id) in VIDEO_INDEXED_ZIP_MSGS
                         or (int(chat_id), rm_id) in VIDEO_INDEXED_SPLIT_MSGS
@@ -1909,6 +1952,21 @@ def _v_recalc_source_counts(src: dict):
     src["matched_count"] = sum(1 for v in items if v.get("matched"))
     src["unmatched_count"] = src["indexed_count"] - src["matched_count"]
 
+async def _v_purge_stale_split_docs(chat_id: int, anchor_msg_id: int, parts_map: list):
+    if not parts_map or len(parts_map) < 2:
+        return
+    stale_ids = [
+        _v_make_item_id(chat_id, int(p["msg_id"]))
+        for p in parts_map
+        if int(p["msg_id"]) != int(anchor_msg_id)
+    ]
+    found = [sid for sid in stale_ids if sid in VIDEO_BY_ID]
+    if found:
+        found_set = set(found)
+        VIDEO_INDEX[:] = [v for v in VIDEO_INDEX if v["id"] not in found_set]
+        for sid in found:
+            VIDEO_BY_ID.pop(sid, None)
+        await db.delete_video_items(found)
 
 async def _v_scan_single_source(client, src: dict, mode: str = "resume"):
     chat_id = int(src["chat_id"])
@@ -1999,6 +2057,8 @@ async def _v_scan_single_source(client, src: dict, mode: str = "resume"):
                     try:
                         parsed = await _v_parse_video_message(msg, chat_id, topic_id=topic_id, source_key=source_key, source_category=source_cat, client=client)
                         if parsed:
+                            if parsed.get("zip_parts"):
+                                await _v_purge_stale_split_docs(chat_id, parsed["msg_id"], parsed["zip_parts"])
                             pid = parsed["id"]
                             if pid in VIDEO_BY_ID:
                                 VIDEO_INDEX[:] = [v for v in VIDEO_INDEX if v["id"] != pid]
@@ -2249,6 +2309,8 @@ async def _video_realtime_handler(client, message):
             )
             if not item:
                 return
+            if item.get("zip_parts"):
+                await _v_purge_stale_split_docs(chat_id, item["msg_id"], item["zip_parts"])
             VIDEO_INDEX[:] = [v for v in VIDEO_INDEX if v["id"] != item["id"]]
             VIDEO_INDEX.insert(0, item)
             if message.id > int(matched_src.get("highest_msg_id") or 0):
