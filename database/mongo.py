@@ -483,6 +483,9 @@ class Database:
             await self.db.video_items.create_index("source_key", background=True)
             await self.db.video_items.create_index("canonical_id", background=True)
             await self.db.video_meta_cache.create_index("key", unique=True, background=True)
+            await self.db.video_subtitles.create_index("id", unique=True, background=True)
+            await self.db.video_subtitles.create_index("canonical_id", background=True)
+            await self.db.video_subtitles.create_index("source_key", background=True)
         except Exception as exc:
             logger.warning(f"[VideoAddon] Index creation warning: {exc}")
 
@@ -526,5 +529,32 @@ class Database:
         ]
         if ops:
             await self.db.video_meta_cache.bulk_write(ops, ordered=False)
+
+    async def get_all_video_subtitles(self):
+        subs = []
+        async for doc in self.db.video_subtitles.find({}):
+            doc.pop("_id", None)
+            subs.append(doc)
+        return subs
+
+    async def upsert_video_subtitle(self, sub: dict):
+        clean = {k: v for k, v in sub.items() if k != "_id"}
+        await self.db.video_subtitles.update_one({"id": str(clean["id"])}, {"$set": clean}, upsert=True)
+
+    async def bulk_upsert_video_subtitles(self, subs: list):
+        from pymongo import UpdateOne
+        ops = [
+            UpdateOne({"id": str(s["id"])}, {"$set": {k: v for k, v in s.items() if k != "_id"}}, upsert=True)
+            for s in subs if isinstance(s, dict) and s.get("id")
+        ]
+        if ops:
+            await self.db.video_subtitles.bulk_write(ops, ordered=False)
+
+    async def delete_video_subtitles_by_source(self, source_key: str):
+        if source_key:
+            await self.db.video_subtitles.delete_many({"source_key": str(source_key)})
+
+    async def clear_video_subtitles(self):
+        await self.db.video_subtitles.delete_many({})
         
 db = Database(DB_URI, DB_NAME)
