@@ -2758,7 +2758,7 @@
                             </div>
                             <div class="srv-url-box">
                                 <div class="srv-url-label">📂 WebDAV Library</div>
-                                <div class="srv-url-hint">Resonada (WebDAV / HTTPS), Symfonium, Poweramp, Musicolet, or Jellyfin via rclone</div>
+                                <div class="srv-url-hint" id="music-webdav-hint">Resonada (WebDAV / HTTPS), Symfonium, Poweramp, Musicolet, or Jellyfin via rclone</div>
                                 <div class="srv-inline-row">
                                     <input type="text" id="music-webdav-url" readonly>
                                     <button type="button" class="primary-btn srv-inline-btn" onclick="copyMusicField('music-webdav-url')">📋 Copy</button>
@@ -2766,7 +2766,7 @@
                             </div>
                             <div class="srv-url-box">
                                 <div class="srv-url-label">🎧 OpenSubsonic / Subsonic</div>
-                                <div class="srv-url-hint">Resonada (Subsonic-compatible), Symfonium, Feishin, Tempo, Amperfy (Password = your URL Secret)</div>
+                                <div class="srv-url-hint" id="music-subsonic-hint">Resonada (Subsonic-compatible), Symfonium, Feishin, Tempo, Amperfy</div>
                                 <div class="srv-inline-row">
                                     <input type="text" id="music-subsonic-url" readonly>
                                     <button type="button" class="primary-btn srv-inline-btn" onclick="copyMusicField('music-subsonic-url')">📋 Copy</button>
@@ -2829,6 +2829,26 @@
                             <div class="input-group">
                                 <label>Public Base URL Override (Auto-detects if blank)</label>
                                 <input type="url" id="music-public-url" placeholder="https://your-domain.com">
+                            </div>
+                        </div>
+
+                        <div style="border-top: 1px solid var(--card-border); margin: 14px 0; padding-top: 14px;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 10px;">
+                                <span style="font-size: 13px; font-weight: 700; color: var(--text);">🔐 WebDAV & OpenSubsonic Login</span>
+                                <span id="music-auth-badge" style="font-size: 11px; color: var(--subtext); font-weight: 700;"></span>
+                            </div>
+                            <div class="srv-form-grid">
+                                <div class="input-group">
+                                    <label>Username</label>
+                                    <input type="text" id="music-auth-username" autocomplete="off" placeholder="e.g. mymusic">
+                                </div>
+                                <div class="input-group">
+                                    <label>Password (Dedicated Media Password)</label>
+                                    <div class="srv-inline-row">
+                                        <input type="password" id="music-auth-password" autocomplete="new-password" placeholder="Leave blank to keep saved">
+                                        <button type="button" class="task-kill srv-inline-btn" onclick="clearMusicAuth()">🗑️ Clear</button>
+                                    </div>
+                                </div>
                             </div>
                         </div>
 
@@ -2961,7 +2981,7 @@
                             </div>
                             <div class="srv-url-box">
                                 <div class="srv-url-label">📂 WebDAV Library (with NFO)</div>
-                                <div class="srv-url-hint">Infuse, VidHub, Kodi, Nova Player, or VLC</div>
+                                <div class="srv-url-hint" id="video-webdav-hint">Infuse, VidHub, Kodi, Nova Player, or VLC</div>
                                 <div class="srv-inline-row">
                                     <input type="text" id="video-webdav-url" readonly>
                                     <button type="button" class="primary-btn srv-inline-btn" onclick="copyMusicField('video-webdav-url')">📋 Copy</button>
@@ -3039,6 +3059,26 @@
                             <div class="input-group">
                                 <label>Public Base URL Override (Auto-reuses Music URL if blank)</label>
                                 <input type="url" id="video-public-url" placeholder="https://your-tunnel.trycloudflare.com">
+                            </div>
+                        </div>
+
+                        <div style="border-top: 1px solid var(--card-border); margin: 14px 0; padding-top: 14px;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 10px;">
+                                <span style="font-size: 13px; font-weight: 700; color: var(--text);">🔐 WebDAV Login (Infuse, VidHub, Kodi, VLC)</span>
+                                <span id="video-auth-badge" style="font-size: 11px; color: var(--subtext); font-weight: 700;"></span>
+                            </div>
+                            <div class="srv-form-grid">
+                                <div class="input-group">
+                                    <label>Username</label>
+                                    <input type="text" id="video-auth-username" autocomplete="off" placeholder="e.g. mycinema">
+                                </div>
+                                <div class="input-group">
+                                    <label>Password (Dedicated Media Password)</label>
+                                    <div class="srv-inline-row">
+                                        <input type="password" id="video-auth-password" autocomplete="new-password" placeholder="Leave blank to keep saved">
+                                        <button type="button" class="task-kill srv-inline-btn" onclick="clearVideoAuth()">🗑️ Clear</button>
+                                    </div>
+                                </div>
                             </div>
                         </div>
 
@@ -10119,6 +10159,24 @@
                 document.getElementById('music-auto-dedupe').checked = Boolean(d.auto_dedupe);
                 if (document.activeElement?.id !== 'music-secret-input') document.getElementById('music-secret-input').value = d.url_secret || '';
                 if (document.activeElement?.id !== 'music-public-url') document.getElementById('music-public-url').value = d.public_url || '';
+                if (document.activeElement?.id !== 'music-auth-username') document.getElementById('music-auth-username').value = d.auth_username || '';
+                const mAuthBadge = document.getElementById('music-auth-badge');
+                if (mAuthBadge) {
+                    mAuthBadge.innerText = d.auth_enabled ? `✅ Protected (${d.auth_username})` : '⚠️ Not set (URL secret exposed in logs)';
+                    mAuthBadge.style.color = d.auth_enabled ? '#10b981' : '#fbbf24';
+                }
+                const mDavHint = document.getElementById('music-webdav-hint');
+                if (mDavHint) {
+                    mDavHint.innerText = d.auth_enabled
+                        ? `🔐 Resonada, Symfonium, Poweramp, Musicolet • Login: ${d.auth_username} / your password`
+                        : 'Resonada (WebDAV / HTTPS), Symfonium, Poweramp, Musicolet • Set login in Settings to hide URL secret';
+                }
+                const mSubHint = document.getElementById('music-subsonic-hint');
+                if (mSubHint) {
+                    mSubHint.innerText = d.auth_enabled
+                        ? `🔐 Resonada, Symfonium, Feishin, Tempo • Login: ${d.auth_username} / your password`
+                        : 'Resonada (Subsonic-compatible), Symfonium, Feishin, Tempo • Set login in Settings to hide URL secret';
+                }
 
                 document.getElementById('music-tracks-count').innerText = d.tracks_count || 0;
                 document.getElementById('music-tag-breakdown').innerText = `🏷️ ${d.tagged_count || 0} Tagged • ⚠️ ${d.untagged_count || 0} Untagged`;
@@ -10193,21 +10251,34 @@
             }
         }
 
-        async function saveMusicSettings() {
+        async function saveMusicSettings(extra = {}) {
             const payload = {
                 user_id: currentUser,
                 enabled: document.getElementById('music-enabled').checked,
                 auto_scan_new: document.getElementById('music-auto-scan').checked,
                 auto_dedupe: document.getElementById('music-auto-dedupe').checked,
                 url_secret: document.getElementById('music-secret-input').value.trim(),
-                public_url: document.getElementById('music-public-url').value.trim()
+                public_url: document.getElementById('music-public-url').value.trim(),
+                auth_username: document.getElementById('music-auth-username').value.trim(),
+                auth_password: document.getElementById('music-auth-password').value.trim(),
+                ...extra
             };
             const res = await fetch('/api/music/settings', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
             });
             const d = await res.json();
+            if (d.status === 'success') {
+                document.getElementById('music-auth-password').value = '';
+                loadMusicAddonConfig();
+            }
             showToast(d.message || 'Done', d.status === 'success' ? 'success' : 'error');
-            if (d.status === 'success') loadMusicAddonConfig();
+        }
+
+        async function clearMusicAuth() {
+            if (!confirm('Remove Music WebDAV/OpenSubsonic username & password and revert to URL secret?')) return;
+            document.getElementById('music-auth-username').value = '';
+            document.getElementById('music-auth-password').value = '';
+            await saveMusicSettings({ clear_auth: true });
         }
 
         async function addMusicSource() {
@@ -10366,6 +10437,18 @@
                 if (document.activeElement?.id !== 'video-formatter-preset') document.getElementById('video-formatter-preset').value = d.stream_formatter || 'gdrive';
                 if (document.activeElement?.id !== 'video-secret-input') document.getElementById('video-secret-input').value = d.url_secret || '';
                 if (document.activeElement?.id !== 'video-public-url') document.getElementById('video-public-url').value = d.public_url || '';
+                if (document.activeElement?.id !== 'video-auth-username') document.getElementById('video-auth-username').value = d.auth_username || '';
+                const vAuthBadge = document.getElementById('video-auth-badge');
+                if (vAuthBadge) {
+                    vAuthBadge.innerText = d.auth_enabled ? `✅ Protected (${d.auth_username})` : '⚠️ Not set (URL secret in path)';
+                    vAuthBadge.style.color = d.auth_enabled ? '#10b981' : '#fbbf24';
+                }
+                const vDavHint = document.getElementById('video-webdav-hint');
+                if (vDavHint) {
+                    vDavHint.innerText = d.auth_enabled
+                        ? `🔐 Infuse, VidHub, Kodi, VLC • Login: ${d.auth_username} / your password`
+                        : 'Infuse, VidHub, Kodi, Nova Player, or VLC • Set login in Settings to hide URL secret';
+                }
 
                 const setKeyBadge = (id, active, hint) => {
                     const el = document.getElementById(id);
@@ -10446,6 +10529,8 @@
                 mal_client_id: document.getElementById('video-mal-cid').value.trim(),
                 url_secret: document.getElementById('video-secret-input').value.trim(),
                 public_url: document.getElementById('video-public-url').value.trim(),
+                auth_username: document.getElementById('video-auth-username').value.trim(),
+                auth_password: document.getElementById('video-auth-password').value.trim(),
                 ...extra
             };
             const res = await fetch('/api/video/settings', {
@@ -10455,8 +10540,18 @@
             document.getElementById('video-tmdb-key').value = '';
             document.getElementById('video-omdb-key').value = '';
             document.getElementById('video-mal-cid').value = '';
+            if (d.status === 'success') {
+                document.getElementById('video-auth-password').value = '';
+                loadVideoAddonConfig();
+            }
             showToast(d.message || 'Done', d.status === 'success' ? 'success' : 'error');
-            if (d.status === 'success') loadVideoAddonConfig();
+        }
+
+        async function clearVideoAuth() {
+            if (!confirm('Remove Stremio WebDAV username & password and revert to URL secret?')) return;
+            document.getElementById('video-auth-username').value = '';
+            document.getElementById('video-auth-password').value = '';
+            await saveVideoSettings({ clear_auth: true });
         }
 
         async function clearVideoApiKey(flagName, label) {
