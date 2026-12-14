@@ -848,6 +848,225 @@
         /* Fallback solid colors so menus don't become transparent without the blur, properly mapped to Theme variables! */
         body.fast-mode .navbar { background: var(--sidebar) !important; border-bottom: 1px solid var(--card-border) !important; }
         body.fast-mode .sidebar { background: var(--sidebar) !important; }
+
+        /* =========================================================
+           DEDICATED SERVER STUDIO UI (MUSIC & CINEMA / STREMIO)
+           ========================================================= */
+        .srv-hero {
+            display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+            padding: 18px 20px; margin: 14px 0 16px; border-radius: 20px;
+            background: linear-gradient(135deg, color-mix(in srgb, var(--srv-accent, var(--accent)) 16%, var(--card)), color-mix(in srgb, var(--card) var(--glass-bg, 92%), transparent));
+            border: 1px solid color-mix(in srgb, var(--srv-accent, var(--accent)) 35%, var(--card-border));
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22);
+        }
+        body.fast-mode .srv-hero { background: var(--card) !important; box-shadow: none !important; }
+        .srv-hero-left { display: flex; align-items: center; gap: 14px; min-width: 0; }
+        .srv-hero-icon {
+            width: 46px; height: 46px; border-radius: 14px; flex-shrink: 0;
+            display: flex; align-items: center; justify-content: center; font-size: 22px;
+            background: linear-gradient(135deg, var(--srv-accent, var(--accent)), color-mix(in srgb, var(--srv-accent, var(--accent)) 55%, #0f172a));
+            box-shadow: 0 6px 18px color-mix(in srgb, var(--srv-accent, var(--accent)) 35%, transparent);
+        }
+        .srv-hero-title { margin: 0; font-size: clamp(17px, 1.8vw, 22px); font-weight: 800; color: var(--text); letter-spacing: -0.3px; }
+        .srv-hero-sub { font-size: 12px; color: var(--subtext); margin-top: 2px; }
+        .srv-hero-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .srv-status-pill {
+            display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 999px;
+            background: var(--surface-subtle); border: 1px solid var(--card-border);
+            font-size: 12px; font-weight: 700; color: var(--text); white-space: nowrap;
+        }
+        .srv-refresh-btn {
+            background: var(--surface-subtle); border: 1px solid var(--card-border); color: var(--text);
+            padding: 8px 13px; border-radius: 11px; font-size: 12px; font-weight: 700; cursor: pointer;
+            transition: all 0.18s ease;
+        }
+        .srv-refresh-btn:hover { border-color: var(--srv-accent, var(--accent)); background: var(--surface-hover); }
+
+        .srv-kpi-grid {
+            display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px;
+        }
+        @media (min-width: 768px) { .srv-kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; } }
+        .srv-kpi {
+            background: color-mix(in srgb, var(--card) var(--glass-bg, 88%), transparent);
+            border: 1px solid var(--card-border); border-radius: 16px; padding: 14px 15px;
+            display: flex; flex-direction: column; justify-content: space-between; min-width: 0;
+        }
+        body.fast-mode .srv-kpi { background: var(--card) !important; }
+        .srv-kpi-label { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.7px; color: var(--subtext); }
+        .srv-kpi-val { font-size: clamp(18px, 2vw, 24px); font-weight: 800; color: var(--text); margin-top: 4px; font-variant-numeric: tabular-nums; line-height: 1.15; }
+        .srv-kpi-sub { font-size: 11px; color: var(--subtext); margin-top: 5px; line-height: 1.35; word-break: break-word; }
+
+        .srv-tabs {
+            display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
+            padding: 5px; margin-bottom: 16px; border-radius: 14px;
+            background: var(--surface-subtle); border: 1px solid var(--card-border);
+        }
+        .srv-tab {
+            border: 1px solid transparent; background: transparent; color: var(--subtext);
+            padding: 10px 6px; border-radius: 10px; font-size: 12px; font-weight: 700; cursor: pointer;
+            transition: all 0.18s ease; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .srv-tab:hover { color: var(--text); background: var(--surface-hover); }
+        .srv-tab.active {
+            background: color-mix(in srgb, var(--srv-accent, var(--accent)) 18%, var(--card));
+            border-color: color-mix(in srgb, var(--srv-accent, var(--accent)) 50%, var(--card-border));
+            color: var(--text); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+        }
+        .srv-panel { display: none; animation: srvFade 0.18s ease; }
+        .srv-panel.active { display: block; }
+        @keyframes srvFade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+
+        .srv-add-bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; align-items: stretch; }
+        .srv-add-bar select {
+            padding: 11px 12px; border-radius: 12px; border: 1.5px solid var(--card-border);
+            background: color-mix(in srgb, var(--bg) 75%, transparent); color: var(--text); font-weight: 700; font-size: 13px;
+        }
+        .srv-add-bar input {
+            flex: 1; min-width: 180px; padding: 11px 14px; border-radius: 12px;
+            border: 1.5px solid var(--card-border); background: color-mix(in srgb, var(--bg) 75%, transparent);
+            color: var(--text); font-size: 13.5px; outline: none;
+        }
+        .srv-add-bar input:focus, .srv-add-bar select:focus { border-color: var(--srv-accent, var(--accent)); }
+
+        .srv-ticker {
+            display: none; font-size: 11.5px; font-family: 'JetBrains Mono', monospace;
+            color: var(--srv-accent, var(--accent));
+            background: color-mix(in srgb, var(--srv-accent, var(--accent)) 12%, transparent);
+            border: 1px solid color-mix(in srgb, var(--srv-accent, var(--accent)) 35%, transparent);
+            padding: 9px 12px; border-radius: 11px; margin-bottom: 12px;
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+
+        .srv-src-card {
+            background: var(--surface-subtle); border: 1px solid var(--card-border);
+            border-left: 3px solid var(--srv-accent, var(--accent));
+            border-radius: 14px; padding: 13px 14px; transition: border-color 0.18s ease, background 0.18s ease;
+        }
+        .srv-src-card:hover { background: var(--surface-hover); border-color: color-mix(in srgb, var(--srv-accent, var(--accent)) 45%, var(--card-border)); }
+        .srv-src-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+        .srv-src-title { font-weight: 700; font-size: 13.5px; color: var(--text); word-break: break-word; line-height: 1.3; }
+        .srv-src-id { font-size: 11px; color: var(--subtext); margin-top: 3px; font-family: 'JetBrains Mono', monospace; }
+        .srv-src-actions { display: flex; gap: 6px; flex-shrink: 0; }
+        .srv-icon-btn {
+            width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--card-border);
+            background: var(--surface-subtle); color: var(--text); cursor: pointer;
+            display: inline-flex; align-items: center; justify-content: center; font-size: 13px;
+            transition: all 0.16s ease;
+        }
+        .srv-icon-btn:hover { transform: translateY(-1px); background: var(--surface-hover); }
+        .srv-icon-btn.play { color: #10b981; border-color: rgba(16,185,129,0.38); background: rgba(16,185,129,0.1); }
+        .srv-icon-btn.rescan { color: #a78bfa; border-color: rgba(139,92,246,0.38); background: rgba(139,92,246,0.1); }
+        .srv-icon-btn.del { color: #fb7185; border-color: rgba(239,68,68,0.38); background: rgba(239,68,68,0.1); }
+        .srv-icon-btn.del:hover { background: #ef4444; color: #fff; }
+
+        .srv-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 9px; }
+        .srv-chip {
+            font-size: 10.5px; font-weight: 700; padding: 3px 8px; border-radius: 7px;
+            background: var(--surface-subtle); border: 1px solid var(--card-border); color: var(--subtext);
+            font-variant-numeric: tabular-nums;
+        }
+        .srv-chip.ok { color: #10b981; border-color: rgba(16,185,129,0.28); background: rgba(16,185,129,0.09); }
+        .srv-chip.info { color: #38bdf8; border-color: rgba(56,189,248,0.28); background: rgba(56,189,248,0.09); }
+        .srv-chip.purple { color: #c4b5fd; border-color: rgba(139,92,246,0.28); background: rgba(139,92,246,0.1); }
+        .srv-chip.warn { color: #fbbf24; border-color: rgba(245,158,11,0.28); background: rgba(245,158,11,0.09); }
+        .srv-chip.err { color: #fb7185; border-color: rgba(239,68,68,0.32); background: rgba(239,68,68,0.1); }
+        .srv-src-foot { font-size: 11.5px; font-weight: 700; margin-top: 8px; display: flex; align-items: center; gap: 6px; }
+
+        .srv-cmd-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 14px; }
+        @media (min-width: 768px) { .srv-cmd-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+        .srv-cmd-btn {
+            padding: 11px 12px; border-radius: 12px; font-size: 12.5px; font-weight: 700; cursor: pointer;
+            border: 1px solid var(--card-border); background: var(--surface-subtle); color: var(--text);
+            transition: all 0.18s ease; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+        }
+        .srv-cmd-btn:hover { transform: translateY(-1px); }
+        .srv-cmd-btn.primary { background: linear-gradient(135deg, #10b981, #059669); border-color: transparent; color: #fff; box-shadow: 0 5px 15px rgba(16,185,129,0.28); }
+        .srv-cmd-btn.stop { background: rgba(239,68,68,0.14); border-color: rgba(239,68,68,0.38); color: #fb7185; }
+        .srv-cmd-btn.stop:hover { background: #ef4444; color: #fff; }
+        .srv-cmd-btn.rescan { background: rgba(139,92,246,0.14); border-color: rgba(139,92,246,0.38); color: #c4b5fd; }
+        .srv-cmd-btn.rescan:hover { background: #7c3aed; color: #fff; }
+        .srv-cmd-btn.accent { background: rgba(245,158,11,0.14); border-color: rgba(245,158,11,0.38); color: #fbbf24; }
+        .srv-cmd-btn.accent:hover { background: #d97706; color: #fff; }
+
+        .srv-toggle-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
+        .srv-toggle-row {
+            display: flex; align-items: center; justify-content: space-between; gap: 14px;
+            padding: 11px 14px; border-radius: 13px; cursor: pointer;
+            background: var(--surface-subtle); border: 1px solid var(--card-border);
+            transition: border-color 0.18s ease, background 0.18s ease;
+        }
+        .srv-toggle-row:hover { background: var(--surface-hover); border-color: color-mix(in srgb, var(--srv-accent, var(--accent)) 40%, var(--card-border)); }
+        .srv-toggle-row.master {
+            background: color-mix(in srgb, var(--srv-accent, var(--accent)) 10%, var(--surface-subtle));
+            border-color: color-mix(in srgb, var(--srv-accent, var(--accent)) 40%, var(--card-border));
+        }
+        .srv-toggle-meta { min-width: 0; }
+        .srv-toggle-title { font-size: 13px; font-weight: 700; color: var(--text); }
+        .srv-toggle-desc { font-size: 11px; color: var(--subtext); margin-top: 2px; line-height: 1.35; }
+        .srv-switch { position: relative; width: 42px; height: 24px; flex-shrink: 0; display: inline-block; }
+        .srv-switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+        .srv-slider {
+            position: absolute; inset: 0; border-radius: 999px;
+            background: rgba(148, 163, 184, 0.28); border: 1px solid var(--card-border);
+            transition: background 0.2s ease, border-color 0.2s ease;
+        }
+        .srv-slider::before {
+            content: ""; position: absolute; left: 3px; top: 2px; width: 18px; height: 18px; border-radius: 50%;
+            background: #fff; box-shadow: 0 2px 5px rgba(0,0,0,0.3); transition: transform 0.2s ease;
+        }
+        .srv-switch input:checked + .srv-slider {
+            background: var(--srv-accent, var(--accent)); border-color: transparent;
+        }
+        .srv-switch input:checked + .srv-slider::before { transform: translateX(17px); }
+
+        .srv-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+        .srv-inline-row { display: flex; gap: 8px; align-items: stretch; }
+        .srv-inline-row input { flex: 1; min-width: 0; }
+        .srv-inline-btn {
+            width: auto !important; flex-shrink: 0; white-space: nowrap; margin-top: 0 !important;
+            padding: 0 13px !important; border-radius: 12px !important; font-size: 12px !important;
+        }
+        .srv-url-box {
+            background: var(--surface-subtle); border: 1px solid var(--card-border);
+            border-radius: 14px; padding: 12px 14px; margin-bottom: 10px;
+        }
+        .srv-url-label { font-size: 12px; font-weight: 700; color: var(--text); margin-bottom: 2px; }
+        .srv-url-hint { font-size: 11px; color: var(--subtext); margin-bottom: 8px; }
+        .srv-url-box input { font-family: 'JetBrains Mono', monospace; font-size: 11.5px; }
+        .srv-qr-frame {
+            margin-top: 16px; padding: 18px; border-radius: 16px; text-align: center;
+            background: var(--surface-subtle); border: 1px dashed var(--card-border);
+        }
+        .srv-empty-notice {
+            text-align: center; padding: 28px 18px; border-radius: 16px;
+            background: var(--surface-subtle); border: 1px dashed var(--card-border); color: var(--subtext);
+        }
+
+        /* Solid fallbacks for older TV WebViews & iOS < 16.2 without color-mix() */
+        @supports not (background: color-mix(in srgb, red 50%, blue)) {
+            .srv-hero, .srv-kpi, .srv-tab.active, .srv-toggle-row.master { background: var(--card); border-color: var(--card-border); }
+            .srv-hero-icon { background: var(--srv-accent, var(--accent)); }
+            .srv-ticker { background: var(--surface-subtle); border-color: var(--srv-accent, var(--accent)); }
+            .srv-add-bar input, .srv-add-bar select { background: var(--bg); }
+        }
+
+        /* Narrow phones (iPhone SE / compact Android): prevent tab label truncation & touch cramping */
+        @media (max-width: 420px) {
+            .srv-hero { padding: 14px; }
+            .srv-tab { font-size: 11px; padding: 9px 4px; }
+            .srv-add-bar select, .srv-add-bar input, .srv-add-bar .srv-inline-btn { width: 100% !important; min-width: 0; }
+        }
+
+        /* TV D-Pad & Keyboard focus ring for custom toggle switches & server controls */
+        .srv-switch input:focus-visible + .srv-slider {
+            outline: 3px solid var(--srv-accent, var(--accent));
+            outline-offset: 3px;
+            box-shadow: 0 0 14px var(--glow);
+        }
+        @media (min-width: 1920px) {
+            .srv-tab, .srv-cmd-btn, .srv-icon-btn { min-height: 48px; }
+            .srv-icon-btn { width: 48px; height: 48px; font-size: 18px; }
+        }
     </style>
 </head>
 <body>
@@ -1959,342 +2178,468 @@
                 </div>
             </div>
 
-            <div id="view-music" class="view-section">
-                <div class="section-title">
-                    <span>🎵 Multi-Source Music Server</span>
-                    <button class="primary-btn" style="width: auto; padding: 8px 14px; font-size: 11px;" onclick="loadMusicAddonConfig()">🔄 Refresh</button>
+            <div id="view-music" class="view-section" style="--srv-accent: #10b981;">
+                <div class="srv-hero">
+                    <div class="srv-hero-left">
+                        <div class="srv-hero-icon">🎵</div>
+                        <div>
+                            <h2 class="srv-hero-title">Music Server</h2>
+                            <div class="srv-hero-sub">BitChord • OpenSubsonic • WebDAV • M3U Lossless Engine</div>
+                        </div>
+                    </div>
+                    <div class="srv-hero-right">
+                        <div class="srv-status-pill" id="music-status-badge">Loading...</div>
+                        <button type="button" class="srv-refresh-btn" onclick="loadMusicAddonConfig()">🔄 Refresh</button>
+                    </div>
                 </div>
 
-                <div class="grid">
+                <div class="srv-kpi-grid">
+                    <div class="srv-kpi">
+                        <div class="srv-kpi-label">Indexed Tracks</div>
+                        <div class="srv-kpi-val" id="music-tracks-count">0</div>
+                        <div class="srv-kpi-sub" id="music-tag-breakdown">🏷️ 0 Tagged • ⚠️ 0 Untagged</div>
+                    </div>
+                    <div class="srv-kpi">
+                        <div class="srv-kpi-label">MongoDB Storage</div>
+                        <div class="srv-kpi-val" id="music-mongo-size">0 KB</div>
+                        <div class="srv-kpi-sub" id="music-error-summary" style="color: #10b981;">✅ 0 Scan Errors</div>
+                    </div>
+                    <div class="srv-kpi">
+                        <div class="srv-kpi-label">Stream Pool</div>
+                        <div class="srv-kpi-val" id="music-pool-count">0 bots • 0/6</div>
+                        <div class="srv-kpi-sub">Parallel Workers & Fast-Start</div>
+                    </div>
+                    <div class="srv-kpi">
+                        <div class="srv-kpi-label">Protocols</div>
+                        <div class="srv-kpi-val" style="font-size: 15px; margin-top: 8px;">4 Active</div>
+                        <div class="srv-kpi-sub">BitChord • Subsonic • DAV • M3U</div>
+                    </div>
+                </div>
+
+                <div id="music-live-item" class="srv-ticker"></div>
+
+                <div class="srv-tabs" data-srv-tabs="music">
+                    <button type="button" class="srv-tab active" data-tab="sources" onclick="switchServerTab('music', 'sources', this)">📡 Sources</button>
+                    <button type="button" class="srv-tab" data-tab="connect" onclick="switchServerTab('music', 'connect', this)">🔗 Connect</button>
+                    <button type="button" class="srv-tab" data-tab="settings" onclick="switchServerTab('music', 'settings', this)">⚙️ Settings</button>
+                    <button type="button" class="srv-tab" data-tab="backup" onclick="switchServerTab('music', 'backup', this)">💾 Backup</button>
+                </div>
+
+                <!-- TAB 1: SOURCES & SCANNER -->
+                <div id="music-panel-sources" class="srv-panel active">
                     <div class="card">
-                        <div class="card-label">Server Status</div>
-                        <div class="card-stat" id="music-status-badge" style="font-size: 16px;">Loading...</div>
+                        <h3 style="margin: 0 0 6px; font-size: 15px; color: var(--text);">📡 Audio Channels, Groups & Topics</h3>
+                        <p style="font-size: 12px; color: var(--subtext); margin: 0 0 12px;">Add comma/newline-separated IDs or links: <code>-100123456</code>, <code>@channel</code>, <code>-100999/42</code>.</p>
+                        <div class="srv-add-bar">
+                            <input type="text" id="music-add-source-input" placeholder="-100123456, @music_chan, -100999/42">
+                            <button type="button" class="primary-btn srv-inline-btn" onclick="addMusicSource()">➕ Add Source</button>
+                        </div>
+
+                        <div id="music-sources-list" style="display: flex; flex-direction: column; gap: 10px;">
+                            <div style="color: var(--subtext); font-size: 12px;">No sources added yet.</div>
+                        </div>
+
+                        <details class="modern-drawer" id="music-errors-drawer" style="display: none;">
+                            <summary id="music-errors-summary" style="color: #fb7185;">⚠️ Scan Errors (0)</summary>
+                            <div class="modern-drawer-body" id="music-errors-list" style="max-height: 200px; overflow-y: auto; font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #fca5a5; display: flex; flex-direction: column; gap: 6px; padding-top: 10px;"></div>
+                        </details>
+
+                        <div class="srv-cmd-grid">
+                            <button type="button" class="srv-cmd-btn primary" onclick="controlMusicScan('resume')">▶️ Start / Resume</button>
+                            <button type="button" class="srv-cmd-btn stop" onclick="controlMusicScan('stop')">⏹️ Stop / Pause</button>
+                            <button type="button" class="srv-cmd-btn rescan" onclick="controlMusicScan('full')">🔄 Full Rescan</button>
+                            <button type="button" class="srv-cmd-btn accent" onclick="triggerMusicDedupe()">🧹 Deduplicate</button>
+                        </div>
                     </div>
+                </div>
+
+                <!-- TAB 2: CONNECT PLAYERS -->
+                <div id="music-panel-connect" class="srv-panel">
                     <div class="card">
-                        <div class="card-label">Indexed Tracks (Tagged / Untagged)</div>
-                        <div class="card-stat" id="music-tracks-count">0</div>
-                        <div id="music-tag-breakdown" style="font-size: 11px; color: var(--subtext); margin-top: 4px;">🏷️ 0 Tagged • ⚠️ 0 Untagged</div>
+                        <h3 style="margin: 0 0 12px; font-size: 15px; color: var(--text);">🔗 Connect Your Music Players</h3>
+                        <div id="music-urls-disabled" class="srv-empty-notice" style="display: none;">
+                            <div style="font-size: 26px; margin-bottom: 6px;">🔇</div>
+                            <div style="font-weight: 700; color: var(--text); margin-bottom: 4px;">Music Server is Currently Disabled</div>
+                            <div style="font-size: 12px; margin-bottom: 12px;">Enable it in Settings to generate live BitChord, OpenSubsonic, WebDAV, and M3U links.</div>
+                            <button type="button" class="srv-refresh-btn" onclick="switchServerTab('music', 'settings')">⚙️ Go to Settings</button>
+                        </div>
+
+                        <div id="music-urls-card" style="display: none;">
+                            <div class="srv-url-box">
+                                <div class="srv-url-label">🎵 BitChord Addon Manifest</div>
+                                <div class="srv-url-hint">Paste in BitChord → Addon Manager</div>
+                                <div class="srv-inline-row">
+                                    <input type="text" id="music-manifest-url" readonly>
+                                    <button type="button" class="primary-btn srv-inline-btn" onclick="copyMusicField('music-manifest-url')">📋 Copy</button>
+                                </div>
+                            </div>
+                            <div class="srv-url-box">
+                                <div class="srv-url-label">📂 WebDAV Library</div>
+                                <div class="srv-url-hint">Symfonium, Poweramp, Musicolet, or Jellyfin via rclone</div>
+                                <div class="srv-inline-row">
+                                    <input type="text" id="music-webdav-url" readonly>
+                                    <button type="button" class="primary-btn srv-inline-btn" onclick="copyMusicField('music-webdav-url')">📋 Copy</button>
+                                </div>
+                            </div>
+                            <div class="srv-url-box">
+                                <div class="srv-url-label">🎧 OpenSubsonic / Subsonic</div>
+                                <div class="srv-url-hint">Symfonium, Feishin, Tempo, Amperfy (Password = your URL Secret)</div>
+                                <div class="srv-inline-row">
+                                    <input type="text" id="music-subsonic-url" readonly>
+                                    <button type="button" class="primary-btn srv-inline-btn" onclick="copyMusicField('music-subsonic-url')">📋 Copy</button>
+                                </div>
+                            </div>
+                            <div class="srv-url-box" style="margin-bottom: 0;">
+                                <div class="srv-url-label">📜 M3U Playlist</div>
+                                <div class="srv-url-hint">Direct playlist for VLC, mpv, or foobar2000</div>
+                                <div class="srv-inline-row">
+                                    <input type="text" id="music-m3u-url" readonly>
+                                    <button type="button" class="primary-btn srv-inline-btn" onclick="copyMusicField('music-m3u-url')">📋 Copy</button>
+                                </div>
+                            </div>
+                            <div class="srv-qr-frame">
+                                <div style="display: inline-block; background: #fff; padding: 10px; border-radius: 14px;">
+                                    <canvas id="music-manifest-qr" style="width: 170px; height: 170px; display: block;"></canvas>
+                                </div>
+                                <div style="font-size: 11.5px; color: var(--subtext); margin-top: 8px;">Scan in BitChord to add this server</div>
+                            </div>
+                        </div>
                     </div>
+                </div>
+
+                <!-- TAB 3: SERVER SETTINGS -->
+                <div id="music-panel-settings" class="srv-panel">
                     <div class="card">
-                        <div class="card-label">MongoDB Space / Errors</div>
-                        <div class="card-stat" id="music-mongo-size" style="font-size: 18px;">0 KB</div>
-                        <div id="music-error-summary" style="font-size: 11px; color: #10b981; margin-top: 4px;">✅ 0 Scan Errors</div>
+                        <h3 style="margin: 0 0 12px; font-size: 15px; color: var(--text);">⚙️ Server Settings & Access</h3>
+                        <div class="srv-toggle-list">
+                            <label class="srv-toggle-row master">
+                                <div class="srv-toggle-meta">
+                                    <div class="srv-toggle-title">Enable Music Server</div>
+                                    <div class="srv-toggle-desc">Expose BitChord, WebDAV, OpenSubsonic, and M3U endpoints</div>
+                                </div>
+                                <span class="srv-switch"><input type="checkbox" id="music-enabled"><span class="srv-slider"></span></span>
+                            </label>
+                            <label class="srv-toggle-row">
+                                <div class="srv-toggle-meta">
+                                    <div class="srv-toggle-title">Auto-Scan Live Messages</div>
+                                    <div class="srv-toggle-desc">Index new audio files immediately when posted to monitored channels</div>
+                                </div>
+                                <span class="srv-switch"><input type="checkbox" id="music-auto-scan" checked><span class="srv-slider"></span></span>
+                            </label>
+                            <label class="srv-toggle-row">
+                                <div class="srv-toggle-meta">
+                                    <div class="srv-toggle-title">Auto-Delete Lower Quality Duplicates</div>
+                                    <div class="srv-toggle-desc">Keeps highest lossless tier while preserving Dolby Atmos & /keep</div>
+                                </div>
+                                <span class="srv-switch"><input type="checkbox" id="music-auto-dedupe"><span class="srv-slider"></span></span>
+                            </label>
+                        </div>
+
+                        <div class="srv-form-grid">
+                            <div class="input-group">
+                                <label>Custom URL Secret (Revokes old links immediately)</label>
+                                <div class="srv-inline-row">
+                                    <input type="text" id="music-secret-input" placeholder="e.g. my-secret-key">
+                                    <button type="button" class="primary-btn srv-inline-btn" style="background: #475569;" onclick="generateMusicSecret()">🎲 Random</button>
+                                </div>
+                            </div>
+                            <div class="input-group">
+                                <label>Public Base URL Override (Auto-detects if blank)</label>
+                                <input type="url" id="music-public-url" placeholder="https://your-domain.com">
+                            </div>
+                        </div>
+
+                        <button type="button" class="primary-btn" onclick="saveMusicSettings()">💾 Save Music Settings</button>
                     </div>
+                </div>
+
+                <!-- TAB 4: BACKUP & RESTORE -->
+                <div id="music-panel-backup" class="srv-panel">
                     <div class="card">
-                        <div class="card-label">Stream Pool / RAM Cache</div>
-                        <div class="card-stat" id="music-pool-count" style="font-size: 16px;">0 bots • 0/6</div>
-                    </div>
-                </div>
-
-                <!-- 1. SOURCES & SCANNER CONTROLS -->
-                <div class="card" style="margin-bottom: 20px;">
-                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">📡 Channels, Groups & Topics</h3>
-                    <p style="font-size: 12px; color: var(--subtext); margin-top: 0;">Add one or multiple (comma/newline separated): <code>-100123456</code>, <code>@channel</code>, <code>-100999/42</code> (topic 42), or <code>https://t.me/c/999/42</code>.</p>
-                    <div style="display: flex; gap: 8px; margin-bottom: 14px;">
-                        <input type="text" id="music-add-source-input" placeholder="-100123456, @music_chan, -100999/42" style="flex: 1; padding: 11px 14px; border-radius: 12px; border: 1.5px solid var(--card-border); background: var(--bg); color: var(--text);">
-                        <button type="button" class="primary-btn" style="width: auto; padding: 0 18px;" onclick="addMusicSource()">➕ Add</button>
-                    </div>
-
-                    <div id="music-live-item" style="display: none; font-size: 11.5px; color: #38bdf8; font-family: monospace; background: rgba(56,189,248,0.1); border: 1px solid rgba(56,189,248,0.3); padding: 8px 12px; border-radius: 10px; margin-bottom: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"></div>
-
-                    <div id="music-sources-list" style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px;">
-                        <div style="color: var(--subtext); font-size: 12px;">No sources added yet.</div>
-                    </div>
-
-                    <details class="modern-drawer" id="music-errors-drawer" style="display: none; margin-bottom: 14px;">
-                        <summary id="music-errors-summary" style="color: #fb7185;">⚠️ Scan Errors (0)</summary>
-                        <div class="modern-drawer-body" id="music-errors-list" style="max-height: 200px; overflow-y: auto; font-family: monospace; font-size: 11px; color: #fca5a5; display: flex; flex-direction: column; gap: 6px; padding-top: 10px;"></div>
-                    </details>
-
-                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                        <button type="button" class="primary-btn" style="flex: 1; min-width: 140px; background: linear-gradient(135deg, #10b981, #059669);" onclick="controlMusicScan('resume')">▶️ Start / Resume Scan</button>
-                        <button type="button" class="primary-btn" style="flex: 1; min-width: 120px; background: linear-gradient(135deg, #ef4444, #dc2626);" onclick="controlMusicScan('stop')">⏹️ Stop / Pause</button>
-                        <button type="button" class="primary-btn" style="flex: 1; min-width: 130px; background: linear-gradient(135deg, #8b5cf6, #6366f1);" onclick="controlMusicScan('full')">🔄 Full Rescan</button>
-                        <button type="button" class="primary-btn" style="flex: 1; min-width: 130px; background: linear-gradient(135deg, #f59e0b, #d97706);" onclick="triggerMusicDedupe()">🧹 Deduplicate</button>
-                    </div>
-                </div>
-
-                <!-- 2. SERVER SETTINGS & SECRET -->
-                <div class="card" style="margin-bottom: 20px;">
-                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">🔐 Server Settings & URL Secret</h3>
-                    <div style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px;">
-                        <label style="display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 700; cursor: pointer;">
-                            <input type="checkbox" id="music-enabled" style="width: 18px; height: 18px; accent-color: var(--accent);">
-                            Enable Music Server (BitChord, WebDAV, OpenSubsonic, M3U)
-                        </label>
-                        <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--subtext); cursor: pointer;">
-                            <input type="checkbox" id="music-auto-scan" style="width: 18px; height: 18px; accent-color: var(--accent);" checked>
-                            Auto-Scan Live Messages (Index new audio immediately when posted)
-                        </label>
-                        <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--subtext); cursor: pointer;">
-                            <input type="checkbox" id="music-auto-dedupe" style="width: 18px; height: 18px; accent-color: var(--accent);">
-                            Auto-Delete Lower Quality Duplicates (Preserves Dolby Atmos & /keep)
-                        </label>
-                    </div>
-
-                    <div class="input-group">
-                        <label>Custom URL Secret (Change anytime — immediately revokes old links)</label>
-                        <div style="display: flex; gap: 8px;">
-                            <input type="text" id="music-secret-input" placeholder="e.g. my-secret-key" style="flex: 1;">
-                            <button type="button" class="primary-btn" style="width: auto; padding: 0 16px; background: #475569;" onclick="generateMusicSecret()">🎲 Random</button>
+                        <h3 style="margin: 0 0 6px; font-size: 15px; color: var(--text);">💾 MongoDB Catalog Backup & Restore</h3>
+                        <p style="font-size: 12px; color: var(--subtext); margin: 0 0 16px;">Export all indexed tracks, sources, and scan checkpoints as <code>.json.gz</code> so you never have to rescan if your database resets.</p>
+                        <div class="srv-form-grid">
+                            <button type="button" class="primary-btn" style="background: linear-gradient(135deg, #0ea5e9, #2563eb);" onclick="downloadMusicBackup()">📥 Download Backup (.json.gz)</button>
+                            <input type="file" id="music-restore-file" accept=".gz,.json" style="display: none;" onchange="restoreMusicBackup(event)">
+                            <button type="button" class="primary-btn" style="background: linear-gradient(135deg, #10b981, #059669);" onclick="document.getElementById('music-restore-file').click()">📤 Restore Backup</button>
                         </div>
-                    </div>
-
-                    <div class="input-group">
-                        <label>Public Base URL Override (Optional — auto-detects if blank)</label>
-                        <input type="url" id="music-public-url" placeholder="https://your-domain.com">
-                    </div>
-
-                    <button type="button" class="primary-btn" onclick="saveMusicSettings()">💾 Save Settings</button>
-                </div>
-
-                <!-- 3. BACKUP & RESTORE -->
-                <div class="card" style="margin-bottom: 20px;">
-                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">💾 MongoDB Catalog Backup & Restore</h3>
-                    <p style="font-size: 12px; color: var(--subtext); margin-top: 0;">Download your indexed tracks, sources, and scan checkpoints as <code>.json.gz</code> so you never have to rescan if MongoDB resets.</p>
-                    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-                        <button type="button" class="primary-btn" style="flex: 1; min-width: 160px; background: linear-gradient(135deg, #0ea5e9, #2563eb);" onclick="downloadMusicBackup()">📥 Download Backup (.json.gz)</button>
-                        <input type="file" id="music-restore-file" accept=".gz,.json" style="display: none;" onchange="restoreMusicBackup(event)">
-                        <button type="button" class="primary-btn" style="flex: 1; min-width: 160px; background: linear-gradient(135deg, #10b981, #059669);" onclick="document.getElementById('music-restore-file').click()">📤 Restore Backup</button>
-                    </div>
-                </div>
-
-                <!-- 4. CLIENT CONNECTION LINKS -->
-                <div class="card" id="music-urls-card" style="display: none;">
-                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">🔗 Connect Your Music Players</h3>
-                    <div class="input-group">
-                        <label>BitChord Addon Manifest URL</label>
-                        <div style="display: flex; gap: 8px;">
-                            <input type="text" id="music-manifest-url" readonly style="flex: 1; font-family: monospace; font-size: 12px;">
-                            <button type="button" class="primary-btn" style="width: auto; padding: 0 14px;" onclick="copyMusicField('music-manifest-url')">📋 Copy</button>
-                        </div>
-                    </div>
-                    <div class="input-group">
-                        <label>WebDAV URL (Symfonium / Poweramp / Musicolet / Jellyfin via rclone)</label>
-                        <div style="display: flex; gap: 8px;">
-                            <input type="text" id="music-webdav-url" readonly style="flex: 1; font-family: monospace; font-size: 12px;">
-                            <button type="button" class="primary-btn" style="width: auto; padding: 0 14px;" onclick="copyMusicField('music-webdav-url')">📋 Copy</button>
-                        </div>
-                    </div>
-                    <div class="input-group">
-                        <label>OpenSubsonic / Subsonic Base URL (Symfonium / Feishin / Tempo / Amperfy — Password = your Secret)</label>
-                        <div style="display: flex; gap: 8px;">
-                            <input type="text" id="music-subsonic-url" readonly style="flex: 1; font-family: monospace; font-size: 12px;">
-                            <button type="button" class="primary-btn" style="width: auto; padding: 0 14px;" onclick="copyMusicField('music-subsonic-url')">📋 Copy</button>
-                        </div>
-                    </div>
-                    <div class="input-group">
-                        <label>M3U Playlist URL (VLC / mpv / foobar2000)</label>
-                        <div style="display: flex; gap: 8px;">
-                            <input type="text" id="music-m3u-url" readonly style="flex: 1; font-family: monospace; font-size: 12px;">
-                            <button type="button" class="primary-btn" style="width: auto; padding: 0 14px;" onclick="copyMusicField('music-m3u-url')">📋 Copy</button>
-                        </div>
-                    </div>
-                    <div style="text-align: center; margin-top: 14px;">
-                        <div style="display: inline-block; background: #fff; padding: 10px; border-radius: 14px;">
-                            <canvas id="music-manifest-qr" style="width: 180px; height: 180px; display: block;"></canvas>
-                        </div>
-                        <div style="font-size: 11px; color: var(--subtext); margin-top: 6px;">Scan in BitChord to add this server</div>
                     </div>
                 </div>
             </div>
 
             <!-- 🎬 CINEMA / STREMIO SERVER VIEW -->
-            <div id="view-video" class="view-section">
-                <div class="section-title">
-                    <span>🎬 Cinema / Stremio Server</span>
-                    <button class="primary-btn" style="width: auto; padding: 8px 14px; font-size: 11px;" onclick="loadVideoAddonConfig()">🔄 Refresh</button>
-                </div>
-
-                <div class="grid">
-                    <div class="card">
-                        <div class="card-label">Server Status</div>
-                        <div class="card-stat" id="video-status-badge" style="font-size: 16px;">Loading...</div>
-                    </div>
-                    <div class="card">
-                        <div class="card-label">Indexed Videos</div>
-                        <div class="card-stat" id="video-total-count">0</div>
-                        <div id="video-type-breakdown" style="font-size: 11px; color: var(--subtext); margin-top: 4px;">🎬 0 Movies • 📺 0 Series • 🎌 0 Anime</div>
-                    </div>
-                    <div class="card">
-                        <div class="card-label">TMDB / AniList Match</div>
-                        <div class="card-stat" id="video-matched-count" style="font-size: 18px;">0</div>
-                        <div id="video-unmatched-summary" style="font-size: 11px; color: var(--subtext); margin-top: 4px;">⚠️ 0 Unmatched</div>
-                    </div>
-                    <div class="card">
-                        <div class="card-label">Stream Pool</div>
-                        <div class="card-stat" id="video-pool-count" style="font-size: 16px;">0 bots</div>
-                    </div>
-                </div>
-
-                <div class="card" style="margin-bottom: 20px;">
-                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">📡 Movies, Series & Anime Channels</h3>
-                    <p style="font-size: 12px; color: var(--subtext); margin-top: 0;">Select a category and add channels, groups, or forum topics (<code>-100123</code>, <code>@chan</code>, <code>-100999/42</code>).</p>
-                    <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px;">
-                        <select id="video-source-category" style="padding: 11px 12px; border-radius: 12px; border: 1.5px solid var(--card-border); background: var(--bg); color: var(--text); font-weight: 700;">
-                            <option value="auto">🤖 Auto-Detect</option>
-                            <option value="movie">🎬 Movies</option>
-                            <option value="series">📺 Series</option>
-                            <option value="anime">🎌 Anime</option>
-                            <option value="asian_drama">🎭 Asian Dramas</option>
-                        </select>
-                        <input type="text" id="video-add-source-input" placeholder="-100123456, @movies_chan, -100999/42" style="flex: 1; min-width: 180px; padding: 11px 14px; border-radius: 12px; border: 1.5px solid var(--card-border); background: var(--bg); color: var(--text);">
-                        <button type="button" class="primary-btn" style="width: auto; padding: 0 18px;" onclick="addVideoSource()">➕ Add</button>
-                    </div>
-
-                    <div id="video-live-item" style="display: none; font-size: 11.5px; color: #38bdf8; font-family: monospace; background: rgba(56,189,248,0.1); border: 1px solid rgba(56,189,248,0.3); padding: 8px 12px; border-radius: 10px; margin-bottom: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"></div>
-
-                    <div id="video-sources-list" style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px;">
-                        <div style="color: var(--subtext); font-size: 12px;">No cinema sources added yet.</div>
-                    </div>
-
-                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                        <button type="button" class="primary-btn" style="flex: 1; min-width: 130px; background: linear-gradient(135deg, #10b981, #059669);" onclick="controlVideoScan('resume')">▶️ Start / Resume</button>
-                        <button type="button" class="primary-btn" style="flex: 1; min-width: 110px; background: linear-gradient(135deg, #ef4444, #dc2626);" onclick="controlVideoScan('stop')">⏹️ Stop / Pause</button>
-                        <button type="button" class="primary-btn" style="flex: 1; min-width: 120px; background: linear-gradient(135deg, #8b5cf6, #6366f1);" onclick="controlVideoScan('full')">🔄 Full Rescan</button>
-                        <button type="button" class="primary-btn" style="flex: 1; min-width: 130px; background: linear-gradient(135deg, #f59e0b, #d97706);" onclick="controlVideoScan('remeta')">✨ Refresh TMDB/AniList</button>
-                    </div>
-                </div>
-
-                <div class="card" style="margin-bottom: 20px;">
-                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">🔑 Stremio, Public Metadata & Custom API Keys</h3>
-                    <div style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px;">
-                        <label style="display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 700; cursor: pointer;">
-                            <input type="checkbox" id="video-enabled" style="width: 18px; height: 18px; accent-color: var(--accent);">
-                            Enable Cinema Server (Stremio / Nuvio / WebDAV / M3U)
-                        </label>
-                        <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--subtext); cursor: pointer;">
-                            <input type="checkbox" id="video-auto-scan" style="width: 18px; height: 18px; accent-color: var(--accent);" checked>
-                            Auto-Scan Live Messages
-                        </label>
-                        <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--subtext); cursor: pointer;">
-                            <input type="checkbox" id="video-cinemeta-enabled" style="width: 18px; height: 18px; accent-color: var(--accent);" checked>
-                            Public Cinemeta + IMDb Suggest (Movies/Series — No Key Needed)
-                        </label>
-                        <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--subtext); cursor: pointer;">
-                            <input type="checkbox" id="video-anilist-enabled" style="width: 18px; height: 18px; accent-color: var(--accent);" checked>
-                            Public AniList GraphQL (Anime — No Key Needed)
-                        </label>
-                        <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--subtext); cursor: pointer;">
-                            <input type="checkbox" id="video-kitsu-enabled" style="width: 18px; height: 18px; accent-color: var(--accent);" checked>
-                            Public Kitsu API (Anime kitsu: IDs — No Key Needed)
-                        </label>
-                        <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--subtext); cursor: pointer;">
-                            <input type="checkbox" id="video-jikan-enabled" style="width: 18px; height: 18px; accent-color: var(--accent);" checked>
-                            Public Jikan / MyAnimeList API (Anime — No Key Needed)
-                        </label>
-                        <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--subtext); cursor: pointer;">
-                            <input type="checkbox" id="video-mdl-enabled" style="width: 18px; height: 18px; accent-color: var(--accent);" checked>
-                            Public MyDramaList / Kuryana API (Asian Dramas — No Key Needed)
-                        </label>
-                    </div>
-
-                    <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--subtext); cursor: pointer; margin-bottom: 14px;">
-                        <input type="checkbox" id="video-auto-catalogs" style="width: 18px; height: 18px; accent-color: var(--accent);" checked>
-                        Enable Smart Auto-Catalogs (Telugu, South Indian, Bollywood, Hollywood, K/C/J/Thai Dramas, Top Rated, OTT)
-                    </label>
-
-                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
-                        <div class="input-group">
-                            <label>Addon Display Name</label>
-                            <input type="text" id="video-addon-name" placeholder="Destiny TG" maxlength="32">
+            <div id="view-video" class="view-section" style="--srv-accent: #8b5cf6;">
+                <div class="srv-hero">
+                    <div class="srv-hero-left">
+                        <div class="srv-hero-icon">🎬</div>
+                        <div>
+                            <h2 class="srv-hero-title">Cinema / Stremio Server</h2>
+                            <div class="srv-hero-sub">Stremio • Nuvio • WebDAV • M3U • Multi-Part Stitcher</div>
                         </div>
-                        <div class="input-group">
-                            <label>Stream Card Preset (Stremio / Nuvio)</label>
-                            <select id="video-formatter-preset">
-                                <option value="gdrive">GDrive 5.2 (Rich Detailed)</option>
-                                <option value="lightgdrive">Light GDrive (Compact)</option>
-                                <option value="prism">Prism (Colorful Badges)</option>
-                                <option value="torrentio">Torrentio Style</option>
-                                <option value="minimalistic">Minimalistic (4K/FHD)</option>
-                                <option value="torbox">TorBox Labeled</option>
+                    </div>
+                    <div class="srv-hero-right">
+                        <div class="srv-status-pill" id="video-status-badge">Loading...</div>
+                        <button type="button" class="srv-refresh-btn" onclick="loadVideoAddonConfig()">🔄 Refresh</button>
+                    </div>
+                </div>
+
+                <div class="srv-kpi-grid">
+                    <div class="srv-kpi">
+                        <div class="srv-kpi-label">Indexed Videos</div>
+                        <div class="srv-kpi-val" id="video-total-count">0</div>
+                        <div class="srv-kpi-sub" id="video-type-breakdown">🎬 0 Movies • 📺 0 Series • 🎌 0 Anime</div>
+                    </div>
+                    <div class="srv-kpi">
+                        <div class="srv-kpi-label">Metadata Matched</div>
+                        <div class="srv-kpi-val" id="video-matched-count">0</div>
+                        <div class="srv-kpi-sub" id="video-unmatched-summary">⚠️ 0 Unmatched</div>
+                    </div>
+                    <div class="srv-kpi">
+                        <div class="srv-kpi-label">Stream Pool</div>
+                        <div class="srv-kpi-val" id="video-pool-count">0 bots</div>
+                        <div class="srv-kpi-sub">Parallel Range Workers</div>
+                    </div>
+                    <div class="srv-kpi">
+                        <div class="srv-kpi-label">Smart Features</div>
+                        <div class="srv-kpi-val" style="font-size: 15px; margin-top: 8px;">Splits & ZIP64</div>
+                        <div class="srv-kpi-sub">Auto-Catalogs & Sidecar Subs</div>
+                    </div>
+                </div>
+
+                <div id="video-live-item" class="srv-ticker"></div>
+
+                <div class="srv-tabs" data-srv-tabs="video">
+                    <button type="button" class="srv-tab active" data-tab="sources" onclick="switchServerTab('video', 'sources', this)">📡 Sources</button>
+                    <button type="button" class="srv-tab" data-tab="connect" onclick="switchServerTab('video', 'connect', this)">🔗 Connect</button>
+                    <button type="button" class="srv-tab" data-tab="settings" onclick="switchServerTab('video', 'settings', this)">⚙️ Settings</button>
+                    <button type="button" class="srv-tab" data-tab="backup" onclick="switchServerTab('video', 'backup', this)">💾 Backup</button>
+                </div>
+
+                <!-- TAB 1: SOURCES & SCANNER -->
+                <div id="video-panel-sources" class="srv-panel active">
+                    <div class="card">
+                        <h3 style="margin: 0 0 6px; font-size: 15px; color: var(--text);">📡 Movies, Series, Anime & Drama Channels</h3>
+                        <p style="font-size: 12px; color: var(--subtext); margin: 0 0 12px;">Pick a category and add channels, groups, or forum topics (<code>-100123</code>, <code>@chan</code>, <code>-100999/42</code>).</p>
+                        <div class="srv-add-bar">
+                            <select id="video-source-category">
+                                <option value="auto">🤖 Auto-Detect</option>
+                                <option value="movie">🎬 Movies</option>
+                                <option value="series">📺 Series</option>
+                                <option value="anime">🎌 Anime</option>
+                                <option value="asian_drama">🎭 Asian Dramas</option>
                             </select>
+                            <input type="text" id="video-add-source-input" placeholder="-100123456, @movies_chan, -100999/42">
+                            <button type="button" class="primary-btn srv-inline-btn" onclick="addVideoSource()">➕ Add Source</button>
                         </div>
-                    </div>
 
-                    <div class="input-group">
-                        <label>TMDB API Key / Token (Optional) <span id="video-tmdb-badge" style="color:#94a3b8;"></span></label>
-                        <div style="display: flex; gap: 8px; align-items: stretch;">
-                            <input type="password" id="video-tmdb-key" placeholder="Paste TMDB v3 Key or v4 Token" style="flex: 1; min-width: 0;">
-                            <button type="button" class="task-kill" style="width: auto; flex-shrink: 0; white-space: nowrap; margin-top: 0; padding: 0 12px;" onclick="clearVideoApiKey('clear_tmdb_key', 'TMDB')">🗑️ Remove</button>
+                        <div id="video-sources-list" style="display: flex; flex-direction: column; gap: 10px;">
+                            <div style="color: var(--subtext); font-size: 12px;">No cinema sources added yet.</div>
                         </div>
-                    </div>
 
-                    <div class="input-group">
-                        <label>OMDb API Key (Optional IMDb Fallback) <span id="video-omdb-badge" style="color:#94a3b8;"></span></label>
-                        <div style="display: flex; gap: 8px; align-items: stretch;">
-                            <input type="password" id="video-omdb-key" placeholder="Paste OMDb Key" style="flex: 1; min-width: 0;">
-                            <button type="button" class="task-kill" style="width: auto; flex-shrink: 0; white-space: nowrap; margin-top: 0; padding: 0 12px;" onclick="clearVideoApiKey('clear_omdb_key', 'OMDb')">🗑️ Remove</button>
+                        <div class="srv-cmd-grid">
+                            <button type="button" class="srv-cmd-btn primary" onclick="controlVideoScan('resume')">▶️ Start / Resume</button>
+                            <button type="button" class="srv-cmd-btn stop" onclick="controlVideoScan('stop')">⏹️ Stop / Pause</button>
+                            <button type="button" class="srv-cmd-btn rescan" onclick="controlVideoScan('full')">🔄 Full Rescan</button>
+                            <button type="button" class="srv-cmd-btn accent" onclick="controlVideoScan('remeta')">✨ Refresh Meta</button>
                         </div>
-                    </div>
-
-                    <div class="input-group">
-                        <label>MyAnimeList Client ID (Optional) <span id="video-mal-badge" style="color:#94a3b8;"></span></label>
-                        <div style="display: flex; gap: 8px; align-items: stretch;">
-                            <input type="password" id="video-mal-cid" placeholder="Paste MAL Client ID" style="flex: 1; min-width: 0;">
-                            <button type="button" class="task-kill" style="width: auto; flex-shrink: 0; white-space: nowrap; margin-top: 0; padding: 0 12px;" onclick="clearVideoApiKey('clear_mal_client_id', 'MAL')">🗑️ Remove</button>
-                        </div>
-                    </div>
-
-                    <div class="input-group">
-                        <label>Custom URL Secret</label>
-                        <div style="display: flex; gap: 8px;">
-                            <input type="text" id="video-secret-input" placeholder="e.g. my-cinema-secret" style="flex: 1;">
-                            <button type="button" class="primary-btn" style="width: auto; padding: 0 16px; background: #475569;" onclick="generateVideoSecret()">🎲 Random</button>
-                        </div>
-                    </div>
-
-                    <div class="input-group">
-                        <label>Public Base URL Override (Optional — auto-reuses Music HTTPS URL if blank)</label>
-                        <input type="url" id="video-public-url" placeholder="https://your-tunnel.trycloudflare.com">
-                    </div>
-
-                    <button type="button" class="primary-btn" onclick="saveVideoSettings()">💾 Save Cinema Settings</button>
-                </div>
-
-                <div class="card" style="margin-bottom: 20px;">
-                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">💾 Cinema Catalog Backup & Restore</h3>
-                    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-                        <button type="button" class="primary-btn" style="flex: 1; min-width: 160px; background: linear-gradient(135deg, #0ea5e9, #2563eb);" onclick="downloadVideoBackup()">📥 Download Backup (.json.gz)</button>
-                        <input type="file" id="video-restore-file" accept=".gz,.json" style="display: none;" onchange="restoreVideoBackup(event)">
-                        <button type="button" class="primary-btn" style="flex: 1; min-width: 160px; background: linear-gradient(135deg, #10b981, #059669);" onclick="document.getElementById('video-restore-file').click()">📤 Restore Backup</button>
                     </div>
                 </div>
 
-                <div class="card" id="video-urls-card" style="display: none;">
-                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">🔗 Install in Stremio, Infuse, VidHub & Kodi</h3>
-                    <a id="video-stremio-install-btn" href="#" class="primary-btn" style="display: block; text-align: center; text-decoration: none; margin-bottom: 14px; background: linear-gradient(135deg, #7c3aed, #4f46e5);">⚡ 1-Click Install in Stremio</a>
-                    <div class="input-group">
-                        <label>Stremio Addon Manifest URL</label>
-                        <div style="display: flex; gap: 8px;">
-                            <input type="text" id="video-manifest-url" readonly style="flex: 1; font-family: monospace; font-size: 12px;">
-                            <button type="button" class="primary-btn" style="width: auto; padding: 0 14px;" onclick="copyMusicField('video-manifest-url')">📋 Copy</button>
+                <!-- TAB 2: CONNECT PLAYERS -->
+                <div id="video-panel-connect" class="srv-panel">
+                    <div class="card">
+                        <h3 style="margin: 0 0 12px; font-size: 15px; color: var(--text);">🔗 Install in Stremio, Nuvio, Infuse, VidHub & Kodi</h3>
+                        <div id="video-urls-disabled" class="srv-empty-notice" style="display: none;">
+                            <div style="font-size: 26px; margin-bottom: 6px;">🎬</div>
+                            <div style="font-weight: 700; color: var(--text); margin-bottom: 4px;">Cinema Server is Currently Disabled</div>
+                            <div style="font-size: 12px; margin-bottom: 12px;">Enable it in Settings to activate Stremio, Nuvio, WebDAV, and M3U links.</div>
+                            <button type="button" class="srv-refresh-btn" onclick="switchServerTab('video', 'settings')">⚙️ Go to Settings</button>
+                        </div>
+
+                        <div id="video-urls-card" style="display: none;">
+                            <a id="video-stremio-install-btn" href="#" class="primary-btn" style="display: block; text-align: center; text-decoration: none; margin-bottom: 14px; background: linear-gradient(135deg, #7c3aed, #4f46e5);">⚡ 1-Click Install in Stremio</a>
+                            <div class="srv-url-box">
+                                <div class="srv-url-label">🎬 Stremio Addon Manifest</div>
+                                <div class="srv-url-hint">Paste into Stremio → Addons → Add Addon</div>
+                                <div class="srv-inline-row">
+                                    <input type="text" id="video-manifest-url" readonly>
+                                    <button type="button" class="primary-btn srv-inline-btn" onclick="copyMusicField('video-manifest-url')">📋 Copy</button>
+                                </div>
+                            </div>
+                            <div class="srv-url-box">
+                                <div class="srv-url-label">✨ Nuvio Collection URL</div>
+                                <div class="srv-url-hint">Import in Nuvio → Settings → Collections</div>
+                                <div class="srv-inline-row">
+                                    <input type="text" id="video-nuvio-url" readonly>
+                                    <button type="button" class="primary-btn srv-inline-btn" onclick="copyMusicField('video-nuvio-url')">📋 Copy</button>
+                                </div>
+                            </div>
+                            <div class="srv-url-box">
+                                <div class="srv-url-label">📂 WebDAV Library (with NFO)</div>
+                                <div class="srv-url-hint">Infuse, VidHub, Kodi, Nova Player, or VLC</div>
+                                <div class="srv-inline-row">
+                                    <input type="text" id="video-webdav-url" readonly>
+                                    <button type="button" class="primary-btn srv-inline-btn" onclick="copyMusicField('video-webdav-url')">📋 Copy</button>
+                                </div>
+                            </div>
+                            <div class="srv-url-box" style="margin-bottom: 0;">
+                                <div class="srv-url-label">📜 M3U Playlist</div>
+                                <div class="srv-url-hint">Direct playlist for VLC, mpv, or Kodi</div>
+                                <div class="srv-inline-row">
+                                    <input type="text" id="video-m3u-url" readonly>
+                                    <button type="button" class="primary-btn srv-inline-btn" onclick="copyMusicField('video-m3u-url')">📋 Copy</button>
+                                </div>
+                            </div>
+                            <div class="srv-qr-frame">
+                                <div style="display: inline-block; background: #fff; padding: 10px; border-radius: 14px;">
+                                    <canvas id="video-manifest-qr" style="width: 170px; height: 170px; display: block;"></canvas>
+                                </div>
+                                <div style="font-size: 11.5px; color: var(--subtext); margin-top: 8px;">Scan to copy / open Stremio manifest on another device</div>
+                            </div>
                         </div>
                     </div>
-                    <div class="input-group">
-                        <label>Nuvio Collection URL (Import in Nuvio → Settings → Collections)</label>
-                        <div style="display: flex; gap: 8px;">
-                            <input type="text" id="video-nuvio-url" readonly style="flex: 1; font-family: monospace; font-size: 12px;">
-                            <button type="button" class="primary-btn" style="width: auto; padding: 0 14px;" onclick="copyMusicField('video-nuvio-url')">📋 Copy</button>
+                </div>
+
+                <!-- TAB 3: SETTINGS & METADATA KEYS -->
+                <div id="video-panel-settings" class="srv-panel">
+                    <div class="card">
+                        <h3 style="margin: 0 0 12px; font-size: 15px; color: var(--text);">⚙️ Server, Display & Access</h3>
+                        <div class="srv-toggle-list">
+                            <label class="srv-toggle-row master">
+                                <div class="srv-toggle-meta">
+                                    <div class="srv-toggle-title">Enable Cinema Server</div>
+                                    <div class="srv-toggle-desc">Expose Stremio, Nuvio, WebDAV, and M3U endpoints</div>
+                                </div>
+                                <span class="srv-switch"><input type="checkbox" id="video-enabled"><span class="srv-slider"></span></span>
+                            </label>
+                            <label class="srv-toggle-row">
+                                <div class="srv-toggle-meta">
+                                    <div class="srv-toggle-title">Auto-Scan Live Messages</div>
+                                    <div class="srv-toggle-desc">Index new movies, episodes, ZIPs, and subtitles as they arrive</div>
+                                </div>
+                                <span class="srv-switch"><input type="checkbox" id="video-auto-scan" checked><span class="srv-slider"></span></span>
+                            </label>
+                            <label class="srv-toggle-row">
+                                <div class="srv-toggle-meta">
+                                    <div class="srv-toggle-title">Enable Smart Auto-Catalogs</div>
+                                    <div class="srv-toggle-desc">Telugu, South Indian, Bollywood, Hollywood, K/C/J/Thai Dramas, Top Rated & OTT rows</div>
+                                </div>
+                                <span class="srv-switch"><input type="checkbox" id="video-auto-catalogs" checked><span class="srv-slider"></span></span>
+                            </label>
                         </div>
-                    </div>
-                    <div class="input-group">
-                        <label>WebDAV URL (Infuse / VidHub / Kodi / Nova / VLC)</label>
-                        <div style="display: flex; gap: 8px;">
-                            <input type="text" id="video-webdav-url" readonly style="flex: 1; font-family: monospace; font-size: 12px;">
-                            <button type="button" class="primary-btn" style="width: auto; padding: 0 14px;" onclick="copyMusicField('video-webdav-url')">📋 Copy</button>
+
+                        <div class="srv-form-grid">
+                            <div class="input-group">
+                                <label>Addon Display Name</label>
+                                <input type="text" id="video-addon-name" placeholder="Destiny TG" maxlength="32">
+                            </div>
+                            <div class="input-group">
+                                <label>Stream Card Preset (Stremio / Nuvio)</label>
+                                <select id="video-formatter-preset">
+                                    <option value="gdrive">GDrive 5.2 (Rich Detailed)</option>
+                                    <option value="lightgdrive">Light GDrive (Compact)</option>
+                                    <option value="prism">Prism (Colorful Badges)</option>
+                                    <option value="torrentio">Torrentio Style</option>
+                                    <option value="minimalistic">Minimalistic (4K/FHD)</option>
+                                    <option value="torbox">TorBox Labeled</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label>Custom URL Secret</label>
+                                <div class="srv-inline-row">
+                                    <input type="text" id="video-secret-input" placeholder="e.g. my-cinema-secret">
+                                    <button type="button" class="primary-btn srv-inline-btn" style="background: #475569;" onclick="generateVideoSecret()">🎲 Random</button>
+                                </div>
+                            </div>
+                            <div class="input-group">
+                                <label>Public Base URL Override (Auto-reuses Music URL if blank)</label>
+                                <input type="url" id="video-public-url" placeholder="https://your-tunnel.trycloudflare.com">
+                            </div>
                         </div>
+
+                        <details class="modern-drawer" style="margin-bottom: 16px;">
+                            <summary>🌐 Public Metadata Providers (Zero-Key)</summary>
+                            <div class="modern-drawer-body" style="padding-top: 12px;">
+                                <div class="srv-toggle-list" style="margin-bottom: 0;">
+                                    <label class="srv-toggle-row">
+                                        <div class="srv-toggle-meta">
+                                            <div class="srv-toggle-title">Cinemeta + IMDb Suggest</div>
+                                            <div class="srv-toggle-desc">Movies & Series metadata and IMDb IDs</div>
+                                        </div>
+                                        <span class="srv-switch"><input type="checkbox" id="video-cinemeta-enabled" checked><span class="srv-slider"></span></span>
+                                    </label>
+                                    <label class="srv-toggle-row">
+                                        <div class="srv-toggle-meta">
+                                            <div class="srv-toggle-title">AniList GraphQL</div>
+                                            <div class="srv-toggle-desc">Anime titles, posters, ratings, and AniList IDs</div>
+                                        </div>
+                                        <span class="srv-switch"><input type="checkbox" id="video-anilist-enabled" checked><span class="srv-slider"></span></span>
+                                    </label>
+                                    <label class="srv-toggle-row">
+                                        <div class="srv-toggle-meta">
+                                            <div class="srv-toggle-title">Kitsu API</div>
+                                            <div class="srv-toggle-desc">Generates kitsu: IDs for Stremio anime catalogs</div>
+                                        </div>
+                                        <span class="srv-switch"><input type="checkbox" id="video-kitsu-enabled" checked><span class="srv-slider"></span></span>
+                                    </label>
+                                    <label class="srv-toggle-row">
+                                        <div class="srv-toggle-meta">
+                                            <div class="srv-toggle-title">Jikan / MyAnimeList API</div>
+                                            <div class="srv-toggle-desc">Backup anime metadata and MAL IDs</div>
+                                        </div>
+                                        <span class="srv-switch"><input type="checkbox" id="video-jikan-enabled" checked><span class="srv-slider"></span></span>
+                                    </label>
+                                    <label class="srv-toggle-row">
+                                        <div class="srv-toggle-meta">
+                                            <div class="srv-toggle-title">MyDramaList / Kuryana API</div>
+                                            <div class="srv-toggle-desc">Enriches K-Drama, C-Drama, J-Drama & Thai Drama titles</div>
+                                        </div>
+                                        <span class="srv-switch"><input type="checkbox" id="video-mdl-enabled" checked><span class="srv-slider"></span></span>
+                                    </label>
+                                </div>
+                            </div>
+                        </details>
+
+                        <details class="modern-drawer" style="margin-bottom: 16px;">
+                            <summary>🔑 Optional Custom API Keys (TMDB, OMDb, MAL)</summary>
+                            <div class="modern-drawer-body" style="padding-top: 12px;">
+                                <div class="input-group">
+                                    <label>TMDB API Key / Token <span id="video-tmdb-badge" style="color:#94a3b8;"></span></label>
+                                    <div class="srv-inline-row">
+                                        <input type="password" id="video-tmdb-key" placeholder="Paste TMDB v3 Key or v4 Token">
+                                        <button type="button" class="task-kill srv-inline-btn" onclick="clearVideoApiKey('clear_tmdb_key', 'TMDB')">🗑️ Remove</button>
+                                    </div>
+                                </div>
+                                <div class="input-group">
+                                    <label>OMDb API Key <span id="video-omdb-badge" style="color:#94a3b8;"></span></label>
+                                    <div class="srv-inline-row">
+                                        <input type="password" id="video-omdb-key" placeholder="Paste OMDb Key">
+                                        <button type="button" class="task-kill srv-inline-btn" onclick="clearVideoApiKey('clear_omdb_key', 'OMDb')">🗑️ Remove</button>
+                                    </div>
+                                </div>
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>MyAnimeList Client ID <span id="video-mal-badge" style="color:#94a3b8;"></span></label>
+                                    <div class="srv-inline-row">
+                                        <input type="password" id="video-mal-cid" placeholder="Paste MAL Client ID">
+                                        <button type="button" class="task-kill srv-inline-btn" onclick="clearVideoApiKey('clear_mal_client_id', 'MAL')">🗑️ Remove</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </details>
+
+                        <button type="button" class="primary-btn" onclick="saveVideoSettings()">💾 Save Cinema Settings</button>
                     </div>
-                    <div class="input-group">
-                        <label>M3U Playlist URL (VLC / mpv / Kodi)</label>
-                        <div style="display: flex; gap: 8px;">
-                            <input type="text" id="video-m3u-url" readonly style="flex: 1; font-family: monospace; font-size: 12px;">
-                            <button type="button" class="primary-btn" style="width: auto; padding: 0 14px;" onclick="copyMusicField('video-m3u-url')">📋 Copy</button>
-                        </div>
-                    </div>
-                    <div style="text-align: center; margin-top: 14px;">
-                        <div style="display: inline-block; background: #fff; padding: 10px; border-radius: 14px;">
-                            <canvas id="video-manifest-qr" style="width: 180px; height: 180px; display: block;"></canvas>
+                </div>
+
+                <!-- TAB 4: BACKUP & RESTORE -->
+                <div id="video-panel-backup" class="srv-panel">
+                    <div class="card">
+                        <h3 style="margin: 0 0 6px; font-size: 15px; color: var(--text);">💾 Cinema Catalog Backup & Restore</h3>
+                        <p style="font-size: 12px; color: var(--subtext); margin: 0 0 16px;">Export all indexed videos, sidecar subtitles, metadata cache, and channel checkpoints as <code>.json.gz</code>.</p>
+                        <div class="srv-form-grid">
+                            <button type="button" class="primary-btn" style="background: linear-gradient(135deg, #0ea5e9, #2563eb);" onclick="downloadVideoBackup()">📥 Download Backup (.json.gz)</button>
+                            <input type="file" id="video-restore-file" accept=".gz,.json" style="display: none;" onchange="restoreVideoBackup(event)">
+                            <button type="button" class="primary-btn" style="background: linear-gradient(135deg, #10b981, #059669);" onclick="document.getElementById('video-restore-file').click()">📤 Restore Backup</button>
                         </div>
                     </div>
                 </div>
@@ -8580,6 +8925,21 @@
     <script>
         let musicPollTimer = null;
 
+        function _escHtml(str) {
+            return String(str ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
+
+        function switchServerTab(prefix, tabName, btnEl = null) {
+            const bar = document.querySelector(`.srv-tabs[data-srv-tabs="${prefix}"]`);
+            if (bar) {
+                bar.querySelectorAll('.srv-tab').forEach(b => b.classList.toggle('active', b === btnEl || b.dataset.tab === tabName));
+            }
+            ['sources', 'connect', 'settings', 'backup'].forEach(t => {
+                const panel = document.getElementById(`${prefix}-panel-${t}`);
+                if (panel) panel.classList.toggle('active', t === tabName);
+            });
+        }
+
         function generateMusicSecret() {
             const bytes = new Uint8Array(6);
             crypto.getRandomValues(bytes);
@@ -8606,7 +8966,7 @@
         function _renderMusicSources(sources, activeKey) {
             const list = document.getElementById('music-sources-list');
             if (!sources || !sources.length) {
-                list.innerHTML = '<div style="color: var(--subtext); font-size: 12px;">No sources added yet. Add a channel, group, or topic above.</div>';
+                list.innerHTML = '<div class="srv-empty-notice" style="padding: 18px;">No sources added yet. Add a channel, group, or topic above.</div>';
                 return;
             }
             list.innerHTML = sources.map(s => {
@@ -8614,30 +8974,32 @@
                 if (s.key === activeKey || s.status === 'scanning') { badgeColor = '#f59e0b'; statusTxt = `⏳ Scanning (msg #${s.resume_offset_id || 'start'})`; }
                 else if (s.completed) { badgeColor = '#10b981'; statusTxt = `✅ Completed (up to #${s.resume_offset_id || s.highest_msg_id || 0})`; }
                 else if (s.status === 'paused') { badgeColor = '#38bdf8'; statusTxt = `⏸ Paused @ #${s.resume_offset_id}`; }
-                else if (s.status === 'error') { badgeColor = '#ef4444'; statusTxt = `❌ Error: ${s.last_error || 'Check access'}`; }
+                else if (s.status === 'error') { badgeColor = '#ef4444'; statusTxt = `❌ Error: ${_escHtml(s.last_error || 'Check access')}`; }
 
+                const icon = s.topic_id ? '📂' : (s.chat_type === 'channel' ? '📢' : '👥');
+                const safeKey = _escHtml(s.key);
                 return `
-                    <div class="task-row" style="margin-bottom: 0; padding: 12px 14px;">
-                        <div style="flex: 1; min-width: 0;">
-                            <div style="font-weight: 700; font-size: 13px; color: var(--text); word-break: break-word;">
-                                ${s.topic_id ? '📂 ' : (s.chat_type === 'channel' ? '📢 ' : '👥 ')}${s.title || s.key}
+                    <div class="srv-src-card">
+                        <div class="srv-src-head">
+                            <div style="min-width: 0;">
+                                <div class="srv-src-title">${icon} ${_escHtml(s.title || s.key)}</div>
+                                <div class="srv-src-id">${safeKey}</div>
                             </div>
-                            <div style="font-size: 11px; color: var(--subtext); margin-top: 3px;"><code>${s.key}</code></div>
-                            <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; font-size: 10px; font-weight: 700;">
-                                <span style="background: rgba(56,189,248,0.14); color: #38bdf8; padding: 2px 7px; border-radius: 6px;">🔎 Scanned: ${s.scanned_count || 0}</span>
-                                <span style="background: rgba(16,185,129,0.14); color: #10b981; padding: 2px 7px; border-radius: 6px;">✅ Indexed: ${s.indexed_count || 0}</span>
-                                <span style="background: rgba(139,92,246,0.14); color: #c4b5fd; padding: 2px 7px; border-radius: 6px;">🏷️ Tagged: ${s.tagged_count || 0}</span>
-                                <span style="background: rgba(245,158,11,0.14); color: #fbbf24; padding: 2px 7px; border-radius: 6px;">⚠️ Untagged: ${s.untagged_count || 0}</span>
-                                <span style="background: rgba(148,163,184,0.14); color: #94a3b8; padding: 2px 7px; border-radius: 6px;">⏭️ Non-Audio: ${s.skipped_non_audio || 0}</span>
-                                <span style="background: rgba(148,163,184,0.14); color: #94a3b8; padding: 2px 7px; border-radius: 6px;">🔁 Existing: ${s.skipped_existing || 0}</span>
-                                ${(s.error_count || 0) > 0 ? `<span style="background: rgba(239,68,68,0.18); color: #fb7185; padding: 2px 7px; border-radius: 6px;">❌ Errors: ${s.error_count}</span>` : ''}
+                            <div class="srv-src-actions">
+                                <button type="button" class="srv-icon-btn play" title="Resume / Check New" onclick="controlMusicScan('resume', '${safeKey}')">▶️</button>
+                                <button type="button" class="srv-icon-btn rescan" title="Rescan This Source" onclick="controlMusicScan('full', '${safeKey}')">🔄</button>
+                                <button type="button" class="srv-icon-btn del" title="Remove Source" onclick="removeMusicSource('${safeKey}')">🗑️</button>
                             </div>
-                            <div style="font-size: 11px; font-weight: 700; color: ${badgeColor}; margin-top: 3px;">${statusTxt}</div>
                         </div>
-                        <div style="display: flex; gap: 6px; flex-shrink: 0;">
-                            <button type="button" class="task-kill" style="color: #10b981; border-color: rgba(16,185,129,0.4); background: rgba(16,185,129,0.12);" onclick="controlMusicScan('resume', '${s.key}')">▶️</button>
-                            <button type="button" class="task-kill" onclick="removeMusicSource('${s.key}')">🗑️</button>
+                        <div class="srv-chips">
+                            <span class="srv-chip info">🔎 ${s.scanned_count || 0} Scanned</span>
+                            <span class="srv-chip ok">✅ ${s.indexed_count || 0} Indexed</span>
+                            <span class="srv-chip purple">🏷️ ${s.tagged_count || 0} Tagged</span>
+                            <span class="srv-chip warn">⚠️ ${s.untagged_count || 0} Untagged</span>
+                            ${(s.skipped_non_audio || 0) > 0 ? `<span class="srv-chip">⏭️ ${s.skipped_non_audio} Skipped</span>` : ''}
+                            ${(s.error_count || 0) > 0 ? `<span class="srv-chip err">❌ ${s.error_count} Errors</span>` : ''}
                         </div>
+                        <div class="srv-src-foot" style="color: ${badgeColor};">${statusTxt}</div>
                     </div>
                 `;
             }).join('');
@@ -8713,17 +9075,18 @@
 
                 _renderMusicSources(d.sources || [], d.active_source_key);
 
-                if (d.manifest_url) {
+                const musicDis = document.getElementById('music-urls-disabled');
+                if (d.manifest_url && d.enabled) {
                     document.getElementById('music-manifest-url').value = d.manifest_url;
                     document.getElementById('music-webdav-url').value = d.webdav_url || '';
                     document.getElementById('music-subsonic-url').value = d.subsonic_url || '';
                     document.getElementById('music-m3u-url').value = d.m3u_url || '';
-                    if (d.enabled) {
-                        _renderMusicQr(d.manifest_url);
-                    } else {
-                        const card = document.getElementById('music-urls-card');
-                        if (card) card.style.display = 'none';
-                    }
+                    if (musicDis) musicDis.style.display = 'none';
+                    _renderMusicQr(d.manifest_url);
+                } else {
+                    const card = document.getElementById('music-urls-card');
+                    if (card) card.style.display = 'none';
+                    if (musicDis) musicDis.style.display = 'block';
                 }
             } catch (e) {
                 showToast('Failed to load Music Server status', 'error');
@@ -8772,7 +9135,10 @@
         }
 
         async function controlMusicScan(action, sourceKey = null) {
-            if (action === 'full' && !confirm('Reset checkpoints and rescan all enabled sources from the beginning?')) return;
+            const confirmMsg = sourceKey
+                ? `Reset checkpoint and rescan only source ${sourceKey} from the beginning?`
+                : 'Reset checkpoints and rescan all enabled music sources from the beginning?';
+            if (action === 'full' && !confirm(confirmMsg)) return;
             const res = await fetch('/api/music/scan', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ user_id: currentUser, action, source_key: sourceKey })
@@ -8838,7 +9204,7 @@
         function _renderVideoSources(sources, activeKey) {
             const list = document.getElementById('video-sources-list');
             if (!sources || !sources.length) {
-                list.innerHTML = '<div style="color: var(--subtext); font-size: 12px;">No cinema sources added yet.</div>';
+                list.innerHTML = '<div class="srv-empty-notice" style="padding: 18px;">No cinema sources added yet. Pick a category and add a channel above.</div>';
                 return;
             }
             const catIcons = { movie: '🎬 MOVIES', series: '📺 SERIES', anime: '🎌 ANIME', asian_drama: '🎭 ASIAN DRAMAS', auto: '🤖 AUTO' };
@@ -8847,30 +9213,33 @@
                 if (s.key === activeKey || s.status === 'scanning') { badgeColor = '#f59e0b'; statusTxt = `⏳ Scanning (msg #${s.resume_offset_id || 'start'})`; }
                 else if (s.completed) { badgeColor = '#10b981'; statusTxt = `✅ Completed (up to #${s.resume_offset_id || s.highest_msg_id || 0})`; }
                 else if (s.status === 'paused') { badgeColor = '#38bdf8'; statusTxt = `⏸ Paused @ #${s.resume_offset_id}`; }
-                else if (s.status === 'error') { badgeColor = '#ef4444'; statusTxt = `❌ Error: ${s.last_error || 'Check access'}`; }
+                else if (s.status === 'error') { badgeColor = '#ef4444'; statusTxt = `❌ Error: ${_escHtml(s.last_error || 'Check access')}`; }
 
                 const catBadge = catIcons[s.category || 'auto'] || '🤖 AUTO';
+                const safeKey = _escHtml(s.key);
                 return `
-                    <div class="task-row" style="margin-bottom: 0; padding: 12px 14px;">
-                        <div style="flex: 1; min-width: 0;">
-                            <div style="font-weight: 700; font-size: 13px; color: var(--text); word-break: break-word;">
-                                ${s.title || s.key}
-                                <span style="background: rgba(139,92,246,0.2); color: #c4b5fd; padding: 2px 7px; border-radius: 6px; font-size: 10px; margin-left: 6px;">${catBadge}</span>
+                    <div class="srv-src-card">
+                        <div class="srv-src-head">
+                            <div style="min-width: 0;">
+                                <div class="srv-src-title">
+                                    ${_escHtml(s.title || s.key)}
+                                    <span class="srv-chip purple" style="margin-left: 6px; vertical-align: middle;">${catBadge}</span>
+                                </div>
+                                <div class="srv-src-id">${safeKey}</div>
                             </div>
-                            <div style="font-size: 11px; color: var(--subtext); margin-top: 3px;"><code>${s.key}</code></div>
-                            <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; font-size: 10px; font-weight: 700;">
-                                <span style="background: rgba(56,189,248,0.14); color: #38bdf8; padding: 2px 7px; border-radius: 6px;">🔎 Scanned: ${s.scanned_count || 0}</span>
-                                <span style="background: rgba(16,185,129,0.14); color: #10b981; padding: 2px 7px; border-radius: 6px;">✅ Indexed: ${s.indexed_count || 0}</span>
-                                <span style="background: rgba(139,92,246,0.14); color: #c4b5fd; padding: 2px 7px; border-radius: 6px;">✨ Matched: ${s.matched_count || 0}</span>
-                                <span style="background: rgba(245,158,11,0.14); color: #fbbf24; padding: 2px 7px; border-radius: 6px;">⚠️ Unmatched: ${s.unmatched_count || 0}</span>
+                            <div class="srv-src-actions">
+                                <button type="button" class="srv-icon-btn play" title="Resume / Check New" onclick="controlVideoScan('resume', '${safeKey}')">▶️</button>
+                                <button type="button" class="srv-icon-btn rescan" title="Rescan This Channel" onclick="controlVideoScan('full', '${safeKey}')">🔄</button>
+                                <button type="button" class="srv-icon-btn del" title="Remove Channel" onclick="removeVideoSource('${safeKey}')">🗑️</button>
                             </div>
-                            <div style="font-size: 11px; font-weight: 700; color: ${badgeColor}; margin-top: 4px;">${statusTxt}</div>
                         </div>
-                        <div style="display: flex; gap: 6px; flex-shrink: 0;">
-                            <button type="button" class="task-kill" title="Resume / Check New" style="color: #10b981; border-color: rgba(16,185,129,0.4); background: rgba(16,185,129,0.12);" onclick="controlVideoScan('resume', '${s.key}')">▶️</button>
-                            <button type="button" class="task-kill" title="Rescan This Channel" style="color: #a78bfa; border-color: rgba(139,92,246,0.4); background: rgba(139,92,246,0.12);" onclick="controlVideoScan('full', '${s.key}')">🔄</button>
-                            <button type="button" class="task-kill" title="Remove Channel" onclick="removeVideoSource('${s.key}')">🗑️</button>
+                        <div class="srv-chips">
+                            <span class="srv-chip info">🔎 ${s.scanned_count || 0} Scanned</span>
+                            <span class="srv-chip ok">✅ ${s.indexed_count || 0} Indexed</span>
+                            <span class="srv-chip purple">✨ ${s.matched_count || 0} Matched</span>
+                            <span class="srv-chip warn">⚠️ ${s.unmatched_count || 0} Unmatched</span>
                         </div>
+                        <div class="srv-src-foot" style="color: ${badgeColor};">${statusTxt}</div>
                     </div>
                 `;
             }).join('');
@@ -8937,8 +9306,10 @@
                 _renderVideoSources(d.sources || [], d.active_source_key);
 
                 const card = document.getElementById('video-urls-card');
+                const videoDis = document.getElementById('video-urls-disabled');
                 if (d.enabled && d.manifest_url) {
                     card.style.display = 'block';
+                    if (videoDis) videoDis.style.display = 'none';
                     document.getElementById('video-manifest-url').value = d.manifest_url;
                     document.getElementById('video-nuvio-url').value = d.nuvio_collection_url || '';
                     document.getElementById('video-webdav-url').value = d.webdav_url || '';
@@ -8946,10 +9317,11 @@
                     document.getElementById('video-stremio-install-btn').href = d.stremio_install_url || '#';
                     const canvas = document.getElementById('video-manifest-qr');
                     if (canvas && typeof QRious !== 'undefined') {
-                        new QRious({ element: canvas, value: d.manifest_url, size: 180, background: 'white', foreground: 'black' });
+                        new QRious({ element: canvas, value: d.manifest_url, size: 170, background: 'white', foreground: 'black' });
                     }
                 } else {
                     card.style.display = 'none';
+                    if (videoDis) videoDis.style.display = 'block';
                 }
             } catch (e) {
                 showToast('Failed to load Cinema Server config', 'error');
@@ -9018,7 +9390,10 @@
         }
 
         async function controlVideoScan(action, sourceKey = null) {
-            if (action === 'full' && !confirm('Reset checkpoints and rescan all enabled cinema sources?')) return;
+            const confirmMsg = sourceKey
+                ? `Reset checkpoint and rescan only channel ${sourceKey} from the beginning?`
+                : 'Reset checkpoints and rescan all enabled cinema sources from the beginning?';
+            if (action === 'full' && !confirm(confirmMsg)) return;
             const res = await fetch('/api/video/scan', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ user_id: currentUser, action, source_key: sourceKey })
