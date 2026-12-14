@@ -406,7 +406,7 @@ class Database:
 
     async def set_music_addon_config(self, cfg: dict):
         clean = {k: v for k, v in cfg.items() if k != "_id"}
-        await self.db.config.update_one({"_id": "music_addon_config"}, {"$set": clean}, upsert=True)
+        await self.db.config.replace_one({"_id": "music_addon_config"}, {"_id": "music_addon_config", **clean}, upsert=True)
 
     async def get_all_music_tracks(self):
         tracks = []
