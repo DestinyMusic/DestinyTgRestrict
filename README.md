@@ -1,8 +1,8 @@
 ---
-title: Destiny Bypass Engine
+title: Destiny TG Portal
 emoji: ⚡
-colorFrom: gray
-colorTo: red
+colorFrom: blue
+colorTo: indigo
 sdk: docker
 pinned: false
 app_port: 8080
@@ -10,16 +10,24 @@ app_port: 8080
 
 <div align="center">
 
-# ⚡ Destiny Bypass Engine
-### Universal Media Theater • MKV Remuxer • 24/7 Telegram Automation
+<!-- Animated Wave Banner -->
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0b0f19,50:1e1b4b,100:0ea5e9&height=210&section=header&text=Destiny%20TG%20Portal&fontSize=50&fontColor=ffffff&fontAlignY=38&desc=Self-Hosted%20Telegram%20Media%20Cloud%20%E2%80%A2%20Music%20%26%20Stremio%20Servers%20%E2%80%A2%2024%2F7%20Automation&descAlignY=62&descSize=15&animation=fadeIn" width="100%" alt="Destiny TG Portal Banner" />
 
+<!-- Animated Feature Ticker -->
+<a href="https://github.com/DestinyMusic/DestinyTgRestrict">
+  <img src="https://readme-typing-svg.demolab.com?font=Plus+Jakarta+Sans&weight=700&size=19&duration=2600&pause=900&color=38BDF8&center=true&vCenter=true&width=760&lines=Lossless+Music+Server+%E2%80%A2+Resonada+%E2%80%A2+OpenSubsonic+%E2%80%A2+WebDAV+%E2%80%A2+BitChord+%26+Laya;Stremio+Server+%E2%80%A2+Nuvio+%E2%80%A2+Auto-Stitched+Splits+%26+ZIP64+Streaming;Universal+Media+Theater+%E2%80%A2+WebGL+3D+Anaglyph+%E2%80%A2+MKVToolNix+Remuxer;Liquid+Glass+PWA+%E2%80%A2+24%2F7+Live+Watchers+%E2%80%A2+1-Click+Git+Branch+Updater" alt="Typing SVG" />
+</a>
+
+<br/>
+
+<!-- Tech Stack Badges -->
 <p align="center">
-  <img src="https://img.shields.io/badge/Python-3.11--3.14-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" />
-  <img src="https://img.shields.io/badge/MTProto-WZGram%203.1-26A5E4?style=flat-square&logo=telegram&logoColor=white" alt="WZGram" />
-  <img src="https://img.shields.io/badge/Server-aiohttp%20%2B%20uvloop-2C5BB4?style=flat-square" alt="aiohttp" />
-  <img src="https://img.shields.io/badge/DB-MongoDB-47A248?style=flat-square&logo=mongodb&logoColor=white" alt="MongoDB" />
-  <img src="https://img.shields.io/badge/Media-FFmpeg%20%7C%20MKVToolNix%20%7C%20SoX-007808?style=flat-square" alt="Media" />
-  <img src="https://img.shields.io/badge/Host-Docker%20%7C%20Andronix%20%7C%20Linux-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Deploy" />
+  <img src="https://img.shields.io/badge/Python-3.11--3.14-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python" />
+  <img src="https://img.shields.io/badge/MTProto-WZGram%203.1-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="WZGram" />
+  <img src="https://img.shields.io/badge/Engine-aiohttp%20%2B%20uvloop-0EA5E9?style=for-the-badge&logo=aiohttp&logoColor=white" alt="aiohttp" />
+  <img src="https://img.shields.io/badge/Database-MongoDB-47A248?style=for-the-badge&logo=mongodb&logoColor=white" alt="MongoDB" />
+  <img src="https://img.shields.io/badge/Media-FFmpeg%20%7C%20MKVToolNix%20%7C%20SoX-10B981?style=for-the-badge&logo=ffmpeg&logoColor=white" alt="Media" />
+  <img src="https://img.shields.io/badge/Deploy-Docker%20%7C%20Linux%20%7C%20Andronix-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Deploy" />
 </p>
 
 <p align="center">
@@ -27,79 +35,141 @@ app_port: 8080
   <a href="https://t.me/DestinyM66"><img src="https://img.shields.io/badge/Telegram-%40DestinyM66-26A5E4?style=flat-square&logo=telegram&logoColor=white" alt="Telegram" /></a>
 </p>
 
+<!-- Quick Jump Navigation -->
 <p align="center">
-  <a href="#-feature-overview">Features</a> •
-  <a href="#-local-installation-andronix-termux--linux">Local Install</a> •
-  <a href="#-accessing-the-local-dashboard-127001">Local URLs</a> •
-  <a href="#️-environment-configuration">Config</a> •
-  <a href="#️-cloud--docker-deployment">Cloud Deploy</a> •
-  <a href="#️-master-commands">Commands</a> •
-  <a href="#-about-the-developer">Developer</a>
+  <a href="#-dedicated-media-servers">Media Servers</a> •
+  <a href="#-platform-capabilities">Features</a> •
+  <a href="#-security--authentication">Security</a> •
+  <a href="#-quick-deployment">Deploy</a> •
+  <a href="#%EF%B8%8F-environment-configuration">Config</a> •
+  <a href="#%EF%B8%8F-master-commands">Commands</a> •
+  <a href="#-system-architecture">Architecture</a>
 </p>
 
 </div>
 
 ---
 
-## ⚡ Feature Overview
+## 🎧 Dedicated Media Servers
+
+Turn your Telegram channels, groups, and forum topics into zero-storage, high-speed streaming servers backed by parallel worker bot pools and MongoDB indexing.
+
+### 🎵 Music Server (Hi-Res Lossless, DSD, Dolby Atmos & 360RA)
+
+| Protocol | Compatible Clients | Highlights |
+| :--- | :--- | :--- |
+| **📂 WebDAV (HTTP / HTTPS)** | **Resonada**, Symfonium, Poweramp, Musicolet, Jellyfin (`rclone`) | 4-level auto-organized library (`Source → Codec/Quality Tier → Album → Track`), HTTP Basic Auth, byte-range streaming. |
+| **🎧 OpenSubsonic / Subsonic** | **Resonada**, Symfonium, Feishin, Tempo, Amperfy | Full REST adapter with username + salted MD5 auth, artist/album/folder browsing, search, and cover art extraction. |
+| **🎵 Addon Manifest** | **BitChord**, **Laya** | One-scan QR / manifest install with ISRC resolution, Atmos & Hi-Res tier badges, and 6 MB Fast-Start RAM caching. |
+| **📜 M3U / M3U8 Playlist** | **Resonada**, VLC, mpv, foobar2000 | Direct playlist export grouped by source and audio quality tier. |
+
+* **Zero-Download Archive Streaming:** Streams `STORED` and `DEFLATE` `.zip` / split `.zip.001` albums straight from Telegram without unpacking to disk.
+* **Smart Tagging & Deduplication:** Sniffs FLAC/ALAC/MP4/DSF/ID3/APEv2 headers directly over MTProto, auto-decodes percent-encoded names, and removes lower-quality duplicates while preserving Dolby Atmos & `/keep` tracks.
+* **Instant Backup & Restore:** One-click `.json.gz` MongoDB catalog export and restore.
+
+---
+
+### 🎬 Stremio Server (Movies, Series, Anime & Asian Dramas)
+
+| Protocol | Compatible Clients | Highlights |
+| :--- | :--- | :--- |
+| **🎬 Stremio Addon** | **Stremio** *(Desktop, Mobile, TV)*, **Nuvio** | 1-click `stremio://` install, Nuvio Collection JSON, 6 live-previewable stream card styles (`GDrive 5.2`, `Light GDrive`, `Prism`, `Torrentio`, `Minimalistic`, `TorBox`). |
+| **📂 WebDAV + NFO** | Infuse, VidHub, Kodi, Nova Player, VLC | Structured `Movies / Series / Anime / Asian Dramas` folders with auto-generated `movie.nfo` & `tvshow.nfo` files and HTTP Basic Auth. |
+| **📜 M3U Playlist** | VLC, mpv, Kodi | Grouped video playlist with posters and episode tags. |
+
+* **Zero-Key Metadata Engine:** Auto-matches posters, ratings, IMDb/Kitsu/AniList/MAL IDs via **Cinemeta, IMDb Suggest, AniList, Kitsu, Jikan, and MyDramaList** — with optional custom **TMDB, OMDb, and MAL** API keys.
+* **Smart Auto-Catalogs:** Auto-generates rows for *Telugu, Tamil, Malayalam, Kannada, South Indian, Bollywood, Hollywood, K/C/J/Thai Dramas, Top Rated, Latest, and OTT networks*.
+* **Seamless Multi-Part & ZIP64 Engine:** Auto-stitches split uploads (`.mkv.001`, `_part001.mkv`, `.zip.001`) into a single seekable HTTP 206 stream alongside sidecar `.srt`/`.vtt`/`.ass` subtitles.
+
+---
+
+## ⚡ Platform Capabilities
 
 | Module | What It Does |
 | :--- | :--- |
 | **🔐 Bypass & Auto-Resume** | Extracts media from *Restrict Saving Content* chats via native MTProto byte-range streaming. Stateful MongoDB tracking resumes interrupted batch jobs automatically on restart. |
-| **🤖 Isolated Bot Pools** | Splits auxiliary bots into **Stream/Editor Bots** (parallel chunk playback & remuxing) and **Task/Watcher Bots** (`/dl` & `/watch`) inside Web Settings. |
-| **👁️ 24/7 Live Watchers** | Monitors channels, forum topics, and Bot/User DMs in real time with a Catch-Up Engine that queues missed messages after downtime. |
-| **🍿 Universal Media Theater** | Full-stack **PWA** with direct streaming, real-time FFmpeg transcoding (`HEVC/DTS/TrueHD` → `H.264/AAC`), WebGL 3D Anaglyph shaders, synced `.lrc` lyrics, custom `.vtt`/`.srt` subtitles, and external player handoff (**VLC, MX, MPV, Infuse, Outplayer**). |
-| **🛠️ Media Track Editor** | Powered by **MKVToolNix**, **FFmpeg**, and **7-Zip**—reorder/strip tracks, inject external audio/subs, clean promotional tags, attach thumbnails, and auto-split `>2 GB` / `>4 GB` uploads. |
+| **🤖 Isolated Bot Pools** | Splits auxiliary bots into **Stream/Editor Bots** (parallel chunk playback & remuxing) and **Task/Watcher Bots** (`/dl` & `/watch`) inside **Settings → Telegram & Bots**. |
+| **👁️ 24/7 Live Watchers** | Monitors channels, forum topics, and Bot/User DMs in real time with a Catch-Up Engine, keyword include/exclude rules, tag cleanup, and custom thumbnails. |
+| **🍿 Universal Media Theater** | Full-stack **PWA** with direct play, on-the-fly FFmpeg transcoding (`HEVC/DTS/TrueHD → H.264/AAC`), WebGL 3D Anaglyph shaders, synced `.lrc` lyrics, custom subtitles, and external player handoff (**VLC, MX, MPV, Infuse, Outplayer**). |
+| **🛠️ Media Track Editor** | Powered by **MKVToolNix**, **FFmpeg**, and **7-Zip** — reorder/strip/extract tracks, inject external audio/subs, edit global metadata, unpack archives, and auto-split `>2 GB` / `>4 GB` uploads. |
 | **📉 Forensic Audio DSP** | Generates **SoX + SciPy** spectrograms (`/spec`) with **LUFS**, **Dynamic Range (DR)**, Peak dBFS, and RMS analysis, plus full **MediaInfo** (`/mi`) reports. |
-| **🌐 Modern Web Portal** | Custom MongoDB-synced app branding (name + icon), Web QR/OTP Telegram login, Per-Site Cookies Manager (Terabox, HXFile, YouTube), Light/Dark/AMOLED/Anime themes, Android TV Performance Mode, and one-click Git Auto-Updater. |
+| **🎨 Liquid Glass Web Portal** | Categorized **Anime (Live Video) / Dark / Light** themes synced across every view, compact Liquid Glass dropdowns, customizable cross-device bottom navigation bar (1–6 slots), Android TV Anti-Lag mode, **3D Globe / 2D Atlas World Explorer**, filterable color-coded logs, and **Admin Panel with auto-loaded Git branch switcher**. |
 
 ---
 
-## 💻 Local Installation (Andronix, Termux & Linux)
+## 🔒 Security & Authentication
 
-Self-host the full stack directly on an Android phone, Linux desktop, or VPS without Docker.
+* **Secret-Free WebDAV & OpenSubsonic Login:** Set custom **Username + Dedicated Media Password** in Music & Stremio Settings to switch endpoints to clean secret-free URLs (`/music/dav/`, `/music`, `/stremio/dav/`) — keeping secrets out of client logs (such as Resonada exports).
+* **Brute-Force Protection:** Per-IP rate limiting automatically throttles repeated failed login attempts (`HTTP 429` / Subsonic error) across WebDAV and OpenSubsonic endpoints.
+* **Hardened Web Portal:** `scrypt`-hashed dashboard passwords, `HttpOnly` SameSite cookies, HMAC-signed expiring external stream links, RBAC (`Admin` / `Sudo` / `User`), and automatic token/URL redaction in `bot.log`.
+* **Never Commit Secrets:** Keep `API_HASH`, `BOT_TOKEN`, worker tokens, `DB_URI`, session strings, and cookie `.txt` files strictly inside your host's environment variables or a git-ignored `config.env`.
 
-> **📱 Android Recommendation — Use Andronix (Ubuntu / Debian):**
-> Pair **Termux** with an **Andronix Ubuntu/Debian** rootfs instead of bare Termux. Packages like `mkvtoolnix`, `sox`, `p7zip-full`, `scipy`, `curl_cffi`, and `tgcrypto` install cleanly with standard `apt` libraries and prebuilt Linux wheels.
+---
 
-### 1. Install All Required System Packages
-Matches the production `Dockerfile` dependencies so `tgcrypto`, `uvloop`, `scipy`, `lxml`, `curl_cffi`, `yt-dlp`, `mkvmerge`, and `sox` compile and run cleanly:
+## 🚀 Quick Deployment
+
+### ☁️ Option 1: Docker & Cloud Hosting
+Built on `python:3.14-slim` with `ffmpeg`, `mkvtoolnix`, `sox`, `mediainfo`, and `p7zip` pre-installed on port `8080`.
+
+**Supported Platforms:** ⚡ **Koyeb** • 🤗 **Hugging Face Spaces** *(Docker SDK)* • 🚀 **Render / Railway** • 🐳 **Oracle Cloud / Ubuntu VPS (`x86_64` & `aarch64`)**
 
 ```bash
+docker build -t destiny-portal .
+docker run -d --name destiny-portal --restart unless-stopped --env-file config.env -p 8080:8080 destiny-portal
+```
+
+---
+
+### 💻 Option 2: Local Install (Linux VPS, Desktop & Android via Andronix)
+
+> **📱 Android Tip:** Use **Termux + Andronix (Ubuntu / Debian)** so `mkvtoolnix`, `sox`, `p7zip-full`, `scipy`, `curl_cffi`, and `tgcrypto` install cleanly from `apt` and prebuilt Linux wheels.
+
+```bash
+# 1. System packages
 sudo apt update && sudo apt upgrade -y
 sudo apt install -y --no-install-recommends \
   python3 python3-venv python3-pip python3-dev \
-  build-essential gcc g++ coreutils \
-  git curl wget tmux \
+  build-essential gcc g++ coreutils git curl wget tmux \
   ffmpeg sox mediainfo mkvtoolnix p7zip-full fonts-freefont-ttf
-```
 
-### 2. Clone Repository & Install Python Dependencies
-```bash
+# 2. Clone & install Python stack
 git clone [https://github.com/DestinyMusic/DestinyTgRestrict.git](https://github.com/DestinyMusic/DestinyTgRestrict.git)
 cd DestinyTgRestrict
-
-python3 -m venv venv
-source venv/bin/activate
-
+python3 -m venv venv && source venv/bin/activate
 pip install --upgrade pip setuptools wheel
 pip install --no-cache-dir -r requirements.txt
+
+# 3. Launch in background with tmux (Detach: Ctrl+B then D)
+tmux new -s destiny "source venv/bin/activate && python3 main.py"
 ```
 
 <details>
-<summary><b>📦 View Included Python Stack (<code>requirements.txt</code>)</b></summary>
+<summary><b>🌐 Accessing the Dashboard (Localhost, LAN & Remote HTTPS)</b></summary>
 
-| Category | Packages |
-| :--- | :--- |
-| **Telegram & Async Core** | `wzgram==3.1.7` *(Pyrogram/Kurigram/Pyrofork compatible)*, `tgcrypto`, `uvloop`, `aiohttp`, `motor`, `dnspython` |
-| **Audio DSP & Imaging** | `numpy`, `scipy`, `pyloudnorm`, `mutagen`, `Pillow` |
-| **Extractors & Networking** | `yt-dlp[default,curl-cffi]` *(Git master)*, `curl_cffi`, `cloudscraper`, `niquests`, `lxml` |
-| **Utilities & Diagnostics** | `psutil`, `python-dotenv`, `telegraph`, `speedtest-cli` |
+| Device Location | URL | Notes |
+| :--- | :--- | :--- |
+| **Same Device** *(PC / Andronix)* | `http://127.0.0.1:8080` | Use plain `http://` for local loopback. |
+| **Same Wi-Fi** *(TV, iPad, Phone)* | `http://<LAN_IP>:8080` | Run `hostname -I` to find your local IP. |
+| **Remote / PWA / Stremio / Resonada** | `https://<tunnel-or-domain>` | Expose port `8080` with `cloudflared tunnel --url http://127.0.0.1:8080`, Nginx, or Caddy. |
+
+> **🔑 First-Time Login:** Send `/start` to your bot on Telegram, open the dashboard, enter your Telegram User ID, and click **Forgot Password?** to receive a one-time setup token in your Telegram DM.
 
 </details>
 
-### 3. Create `config.env`
-Create `config.env` inside the project root (`~/DestinyTgRestrict/config.env`):
+<details>
+<summary><b>📦 Included Python Stack & Companion Android App</b></summary>
+
+* **Core:** `wzgram==3.1.7`, `tgcrypto`, `uvloop`, `aiohttp`, `motor`, `dnspython`
+* **Media & DSP:** `numpy`, `scipy`, `pyloudnorm`, `mutagen`, `Pillow`, `yt-dlp[default,curl-cffi]`, `curl_cffi`, `cloudscraper`, `niquests`, `lxml`
+* **Companion App (`DestinyDevice`):** Kotlin + Jetpack Compose Android & Android TV app supporting both standalone local playback (on-device 3D shaders, subtitles, trim) and full Server Sync mode via GitHub Actions multi-ABI APK builds.
+
+</details>
+
+---
+
+## ⚙️ Environment Configuration
+
+Create `config.env` in the project root (or set these in your cloud host's Secrets):
 
 ```env
 API_ID=12345678
@@ -107,81 +177,26 @@ API_HASH=your_telegram_api_hash
 BOT_TOKEN=123456789:your_bot_token
 DB_URI=mongodb+srv://user:pass@cluster.mongodb.net/?retryWrites=true&w=majority
 DB_NAME=DestinyTgRestrict
-ADMINS=486433780
+ADMINS=123456789
 PORT=8080
 ```
 
-### 4. Run in Background with `tmux`
-```bash
-tmux new -s destiny
-source venv/bin/activate
-python3 main.py
-```
-* Detach without stopping the bot: press **`Ctrl + B`**, then **`D`**.
-* Reattach anytime to inspect live logs: **`tmux attach -t destiny`**.
-
----
-
-## 🌐 Accessing the Local Dashboard (`127.0.0.1`)
-
-When startup completes (`🌐 Full-Stack Destiny TG Portal started on port 8080...`), the web server binds to `0.0.0.0:8080`. Open the URL matching your device:
-
-| Where You Open the Browser | URL to Use | Notes |
-| :--- | :--- | :--- |
-| **Same Device** *(Phone running Andronix / Local PC)* | `http://127.0.0.1:8080` or `http://localhost:8080` | Use **`http://`** (not `https://`) for local loopback—there is no SSL cert on `127.0.0.1`. |
-| **Same Wi-Fi Network** *(Smart TV, iPad, Laptop)* | `http://<LAN_IP>:8080` *(e.g. `http://192.168.1.15:8080`)* | Run `hostname -I` to get your device IP. Keep plain HTTP on trusted local networks only. |
-| **Remote / PWA Over Internet** | `https://<your-tunnel-domain>` | Browsers require **`https://`** for remote PWA installs. Tunnel port `8080` with `cloudflared tunnel --url http://127.0.0.1:8080`, Tailscale, or Ngrok. |
-
-> **🔑 First-Time Login:** Send `/start` to your bot on Telegram first, open `http://127.0.0.1:8080`, enter your Telegram User ID, and click **Forgot Password?** to receive a one-time setup token in your Telegram DM.
-
----
-
-## ⚙️ Environment Configuration
-
-Set these in `config.env` (local) or your hosting provider's Environment Secrets:
-
 | Variable | Required | Description | Source |
 | :--- | :---: | :--- | :--- |
-| `API_ID` | ✅ | Telegram API ID | [my.telegram.org](https://my.telegram.org/apps) |
-| `API_HASH` | ✅ | Telegram API Hash | [my.telegram.org](https://my.telegram.org/apps) |
-| `BOT_TOKEN` | ✅ | Main bot token | [@BotFather](https://t.me/BotFather) |
-| `DB_URI` | ✅ | MongoDB Atlas URI | [MongoDB Atlas](https://www.mongodb.com/cloud/atlas/register) |
-| `DB_NAME` | ✅ | Database name *(e.g. `DestinyTgRestrict`)* | MongoDB |
+| `API_ID` / `API_HASH` | ✅ | Telegram MTProto API credentials | [my.telegram.org](https://my.telegram.org/apps) |
+| `BOT_TOKEN` | ✅ | Primary Telegram bot token | [@BotFather](https://t.me/BotFather) |
+| `DB_URI` / `DB_NAME` | ✅ | MongoDB Atlas connection string & database name | [MongoDB Atlas](https://www.mongodb.com/cloud/atlas/register) |
 | `ADMINS` | ✅ | Comma-separated Admin Telegram User IDs | [@userinfobot](https://t.me/userinfobot) |
 | `SUDOS` | ➖ | Comma-separated Sudo User IDs | [@userinfobot](https://t.me/userinfobot) |
-| `LOG_CHANNEL` | ➖ | Private channel/group ID for error logs | Telegram |
-| `PORT` | ➖ | Web Dashboard port *(Default: `8080`)* | Platform / Custom |
-| `CLEANUP_TAGS` | ➖ | Exact tags removed from filenames, captions & metadata | Custom |
-| `FILENAME_TEMPLATE` | ➖ | Pattern supporting `{original}`, `{title}`, `{id}`, `{date}`, `{index}`, `{ext}` | Custom |
-| `UPSTREAM_REPO` | ➖ | GitHub URL for `/update` & Admin Panel hot-updates | GitHub *(also editable in UI)* |
-| `UPSTREAM_BRANCH` | ➖ | Git branch to track *(Default: `main`)* | GitHub |
-| `UPSTREAM_TOKEN` | ➖ | GitHub PAT *(only needed for private repos)* | GitHub Settings |
-| `AUTO_PIP_UPDATE` | ➖ | Set `true` to auto-run `pip install -r requirements.txt` on update | Optional |
+| `PORT` | ➖ | Web portal & media server port *(Default: `8080`)* | Platform / Custom |
+| `LOG_CHANNEL` | ➖ | Private channel/group ID for diagnostic logs | Telegram |
+| `CLEANUP_TAGS` | ➖ | Exact phrases stripped from filenames, captions & metadata | Custom |
+| `UPSTREAM_REPO` | ➖ | GitHub/GitLab URL for auto-updates *(editable in Admin Panel)* | GitHub / GitLab |
+| `UPSTREAM_BRANCH` | ➖ | Target branch *(auto-selectable in Admin Panel dropdown)* | GitHub / GitLab |
+| `UPSTREAM_TOKEN` | ➖ | Personal Access Token *(private repos only)* | GitHub Settings |
+| `AUTO_PIP_UPDATE` | ➖ | Set `true` to auto-install updated `requirements.txt` on update | Optional |
 
-*Auxiliary Stream/Editor and Task/Watcher Bot Tokens are managed dynamically inside **Settings → Multi-Bot Worker Pools** in the Web UI.*
-
----
-
-## ☁️ Cloud & Docker Deployment
-
-Built on `python:3.14-slim` with all media binaries pre-installed and exposed on port `8080`.
-
-**Supported Hosts:** ⚡ **Koyeb** • 🤗 **Hugging Face Spaces** *(Docker SDK)* • 🚀 **Render / Railway** • 🐳 **Ubuntu / Oracle Cloud VPS (`x86_64` & `aarch64`)**
-
-```bash
-docker build -t destiny-engine .
-docker run -d --name destiny-engine --restart unless-stopped --env-file config.env -p 8080:8080 destiny-engine
-```
-
----
-
-## 📱 Android & Android TV Companion App
-
-The companion Kotlin + Jetpack Compose app (`DestinyDevice`) mirrors the server dashboard while adding offline-first local tools:
-
-* **Standalone Local Mode:** Plays on-device files, HTTP(S) URLs, and Telegram message links with on-device 3D shaders, WebVTT subtitles, and local trim/rename—no Python server or MongoDB required.
-* **Server Sync Mode:** Connects to your Destiny backend for full dashboard control, server-side MKVToolNix remuxing, and cloud uploads.
-* **Multi-ABI Builds:** GitHub Actions compiles universal and ABI-specific APKs (`armeabi-v7a`, `arm64-v8a`, `x86`, `x86_64`) with both mobile and Android TV Leanback launcher support. Push a release tag (e.g. `v1.0.0`) to publish sideloadable APKs on GitHub Releases.
+*Worker Bot Tokens, Music/Stremio credentials, URL secrets, metadata API keys, branding, and cookies are all managed live inside the Web Portal.*
 
 ---
 
@@ -189,60 +204,43 @@ The companion Kotlin + Jetpack Compose app (`DestinyDevice`) mirrors the server 
 
 | User Commands | Description | Admin Commands | Description |
 | :--- | :--- | :--- | :--- |
-| `/start` | Alive check & Web Dashboard link | `/status` | Live RAM, CPU, disk & active streams |
+| `/start` | Alive check & Web Portal link | `/status` | Live RAM, CPU, disk & active streams |
 | `/login` / `/logout` | Bind or wipe Telegram User Session | `/sos` | Kernel, uptime & lifetime bandwidth |
-| `/dl <link>` | Batch or single download with filters | `/botstats` | Active tasks & worker pool breakdown |
+| `/dl <link>` | Batch/single download with filters | `/botstats` | Active tasks & worker pool breakdown |
 | `/watch <link>` | Live auto-forwarder (channels/topics/DMs) | `/broadcast` | Reply to broadcast to all DB users |
-| `/watchers` | Interactive watcher manager | `/log` | Download backend `bot.log` |
-| `/unwatch <id>` | Remove a specific watcher | `/pixel <url>` | Bypass Pixeldrain limits |
-| `/cancel` / `/queue` | Cancel active or queued tasks | `/speedtest` | Server bandwidth test + share card |
-| `/chats` | Export Chat, Group, Forum & Bot IDs | `/mi` & `/spec` | MediaInfo report & Audio DSP Spectrogram |
-| — | — | `/update` & `/restart` | Hot-pull GitHub updates & reboot cleanly |
-
-<details>
-<summary><b>📋 Filter Rules, Thumbnails & Structured Diagnostics</b></summary>
-
-* **Filename Filters:** Use `include: 1080p, season 1` and `exclude: sample, trailer` in Telegram wizards or the Web UI modal.
-* **Thumbnails & Cleanup:** Custom thumbnails apply to re-uploaded media; unrestricted media without a custom thumbnail keeps fast server-side copy. Only exact `CLEANUP_TAGS` phrases are stripped—language labels stay intact unless explicitly listed.
-* **Structured Logs:** `bot.log` records `FILE_RESULT`, `FILE_ATTEMPT`, and `API_RESULT` with sensitive tokens and URLs redacted. Filter locally with:
-  ```bash
-  rg 'FILE_RESULT|FILE_ATTEMPT|API_RESULT' bot.log
-  ```
-
-</details>
+| `/watchers` / `/unwatch` | Manage or stop live watchers | `/log` | Download redacted `bot.log` |
+| `/cancel` / `/queue` | Cancel active or queued tasks | `/pixel <url>` | Bypass Pixeldrain rate limits |
+| `/chats` | Export Chat, Group, Forum & Bot IDs | `/speedtest` | Server speed diagnostic + share card |
+| — | — | `/mi` & `/spec` | MediaInfo report & Audio DSP Spectrogram |
+| — | — | `/update` & `/restart` | Hot-pull Git updates & reboot cleanly |
 
 ---
 
 ## 📊 System Architecture
 
 ```text
-┌────────────────────────────────────────────────────────────────┐
-│                       TELEGRAM SERVERS                         │
-│           (Restricted Channels, Forums, DMs, Groups)           │
-└───────────────────────────────┬────────────────────────────────┘
-                                │ MTProto (User + Worker Pools)
-                                ▼
-┌────────────────────────────────────────────────────────────────┐
-│                  ⚡ DESTINY BYPASS ENGINE ⚡                   │
-│   Primary Session  │  Isolated Bot Pools  │  Auto-Resume/Catch │
-└───────────────────────────────┬────────────────────────────────┘
-                                ▼
-┌────────────────────────────────────────────────────────────────┐
-│                  AIOHTTP + UVLOOP (Port 8080)                  │
-│   Full-Stack PWA   │  FFmpeg + WebGL 3D   │  MKVToolNix + SoX  │
-└───────────────┬───────────────────────────────┬────────────────┘
-                ▼                               ▼
-┌───────────────────────────┐   ┌────────────────────────────────┐
-│       MONGODB ATLAS       │   │        CLIENT ENDPOINTS        │
-│ Sessions • State • Config │   │ 127.0.0.1 • PWA • VLC • TV App │
-└───────────────────────────┘   └────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────┐
+│                            TELEGRAM SERVERS                             │
+│              (Restricted Channels • Forum Topics • Groups • DMs)        │
+└────────────────────────────────────┬────────────────────────────────────┘
+                                     │ MTProto (User Session + Worker Pools)
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                      ⚡ DESTINY TG PORTAL ENGINE ⚡                      │
+│   Parallel Stream Pool  │  Task/Watcher Pool  │  Auto-Resume & Catch-Up │
+└────────────────────────────────────┬────────────────────────────────────┘
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                     AIOHTTP + UVLOOP (Port 8080)                        │
+│  🎵 Music Server       │  🎬 Stremio Server     │  🍿 Theater & Editor  │
+│  Resonada/DAV/Subsonic │  Stremio/Nuvio/DAV/NFO │  WebGL 3D/MKV/SoX DSP │
+└──────────────────┬───────────────────────────────────┬──────────────────┘
+                   ▼                                   ▼
+┌────────────────────────────────────┐  ┌─────────────────────────────────┐
+│           MONGODB ATLAS            │  │       AUTHENTICATED CLIENTS     │
+│ Sessions • Music/Video DB • Config │  │ PWA • Resonada • Stremio • Kodi │
+└────────────────────────────────────┘  └─────────────────────────────────┘
 ```
-
----
-
-## 🔒 Security
-
-Never commit `API_HASH`, `BOT_TOKEN`, auxiliary worker tokens, `DB_URI`, Telegram session strings, or Netscape cookie `.txt` files to Git. Always store secrets in your host's environment manager or a git-ignored `config.env`.
 
 ---
 
@@ -253,10 +251,14 @@ Never commit `API_HASH`, `BOT_TOKEN`, auxiliary worker tokens, `DB_URI`, Telegra
 Crafted with pride in **Bharat (India)** 🇮🇳 by **Destiny**
 
 <p align="center">
-  <a href="https://github.com/DestinyMusic"><img src="https://img.shields.io/badge/GitHub-%40DestinyMusic-181717?style=flat-square&logo=github&logoColor=white" alt="GitHub" /></a>
-  <a href="https://t.me/DestinyM66"><img src="https://img.shields.io/badge/Telegram-%40DestinyM66-26A5E4?style=flat-square&logo=telegram&logoColor=white" alt="Telegram" /></a>
+  <a href="https://github.com/DestinyMusic"><img src="https://img.shields.io/badge/GitHub-%40DestinyMusic-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub" /></a>
+  <a href="https://t.me/DestinyM66"><img src="https://img.shields.io/badge/Telegram-%40DestinyM66-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram" /></a>
 </p>
 
-*Engineered from first principles for self-hosted infrastructure, high-resolution audio/video pipelines, and resilient automation—running smoothly from free cloud containers down to an Android phone in your pocket.*
+*Engineered from first principles for self-hosted infrastructure, hi-res lossless audio/video pipelines, and resilient automation — running smoothly from cloud containers down to an Android phone in your pocket.*
+
+<br/>
+
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0ea5e9,50:1e1b4b,100:0b0f19&height=110&section=footer" width="100%" alt="Footer Wave" />
 
 </div>
