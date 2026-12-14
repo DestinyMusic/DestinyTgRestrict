@@ -1780,18 +1780,18 @@ async def _v_iter_source_messages(client, chat_id, topic_id=None, start_after_id
         if VIDEO_STATE["stop_requested"]:
             return
         await _video_wait_user_flood_lock(owner_id)
-        cur_offset = last_id + 101
+        upper_bound = last_id + 101
         try:
             await _ensure_connected()
             if use_topic_replies:
                 res = await client.invoke(raw.functions.messages.GetReplies(
-                    peer=peer, msg_id=int(topic_id), offset_id=cur_offset,
+                    peer=peer, msg_id=int(topic_id), offset_id=upper_bound,
                     offset_date=0, add_offset=0, limit=100, max_id=0, min_id=last_id, hash=0,
                 ))
             else:
                 res = await client.invoke(raw.functions.messages.GetHistory(
-                    peer=peer, offset_id=cur_offset, offset_date=0,
-                    add_offset=0, limit=100, max_id=0, min_id=last_id, hash=0,
+                    peer=peer, offset_id=0, offset_date=0,
+                    add_offset=0, limit=100, max_id=upper_bound, min_id=last_id, hash=0,
                 ))
             transient = 0
         except FloodWait as fw:
