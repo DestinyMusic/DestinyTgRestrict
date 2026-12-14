@@ -868,11 +868,13 @@
         body.fast-mode .srv-hero { background: var(--card) !important; box-shadow: none !important; }
         .srv-hero-left { display: flex; align-items: center; gap: 14px; min-width: 0; }
         .srv-hero-icon {
-            width: 46px; height: 46px; border-radius: 14px; flex-shrink: 0;
+            width: 46px; height: 46px; border-radius: 14px; flex-shrink: 0; color: #fff;
             display: flex; align-items: center; justify-content: center; font-size: 22px;
-            background: linear-gradient(135deg, var(--srv-accent, var(--accent)), color-mix(in srgb, var(--srv-accent, var(--accent)) 55%, #0f172a));
+            background: linear-gradient(135deg, var(--srv-accent, var(--accent)), color-mix(in srgb, var(--srv-accent, var(--accent)) 58%, #0f172a));
+            border: 1px solid rgba(255, 255, 255, 0.22);
             box-shadow: 0 6px 18px color-mix(in srgb, var(--srv-accent, var(--accent)) 35%, transparent);
         }
+        .srv-hero-icon svg { width: 22px; height: 22px; display: block; }
         .srv-hero-title { margin: 0; font-size: clamp(17px, 1.8vw, 22px); font-weight: 800; color: var(--text); letter-spacing: -0.3px; }
         .srv-hero-sub { font-size: 12px; color: var(--subtext); margin-top: 2px; }
         .srv-hero-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1307,7 +1309,7 @@
             <div class="sidebar-group-label">Media Studio</div>
             <div class="menu-item" onclick="switchView('theater', 'Media Theater')">🍿 Media Theater</div>
             <div class="menu-item" onclick="switchView('music', 'Music Server')">🎵 Music Server</div>
-            <div class="menu-item" onclick="switchView('video', 'Cinema / Stremio')">🎬 Cinema / Stremio</div>
+            <div class="menu-item" onclick="switchView('video', 'Stremio Server')">🎬 Stremio Server</div>
             <div class="menu-item" onclick="switchView('editor', 'Media Editor')">🛠️ Media Editor</div>
             <div class="menu-item" onclick="switchView('mediainfo', 'Media Inspector')">🔍 Media Inspector</div>
             <div class="menu-item" onclick="switchView('spectrogram', 'Audio Spectrogram')">📉 Audio Spectrogram</div>
@@ -1519,10 +1521,10 @@
                             <div class="home-quick-sub">BitChord & Subsonic</div>
                         </div>
                     </button>
-                    <button type="button" class="home-quick-btn" onclick="switchView('video', 'Cinema / Stremio')">
+                    <button type="button" class="home-quick-btn" onclick="switchView('video', 'Stremio Server')">
                         <div class="home-quick-icon">🎬</div>
                         <div style="min-width: 0;">
-                            <div class="home-quick-label">Cinema / Stremio</div>
+                            <div class="home-quick-label">Stremio Server</div>
                             <div class="home-quick-sub">Stremio, Nuvio & DAV</div>
                         </div>
                     </button>
@@ -1989,7 +1991,7 @@
             <div id="view-downloads" class="view-section">
                 <div class="srv-hero">
                     <div class="srv-hero-left">
-                        <div class="srv-hero-icon">📥</div>
+                        <div class="srv-hero-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></div>
                         <div>
                             <h2 class="srv-hero-title">Downloads & Batch Forwarder</h2>
                             <div class="srv-hero-sub">Range Cloning • Keyword Filters • Custom Thumbnails</div>
@@ -2005,7 +2007,7 @@
             <div id="view-watchers" class="view-section">
                 <div class="srv-hero">
                     <div class="srv-hero-left">
-                        <div class="srv-hero-icon">📡</div>
+                        <div class="srv-hero-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg></div>
                         <div>
                             <h2 class="srv-hero-title">Live Auto-Watchers</h2>
                             <div class="srv-hero-sub">Real-Time Channel & Topic Forwarding Pipelines</div>
@@ -2256,7 +2258,7 @@
             <div id="view-logs" class="view-section">
                 <div class="srv-hero">
                     <div class="srv-hero-left">
-                        <div class="srv-hero-icon">📋</div>
+                        <div class="srv-hero-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></div>
                         <div>
                             <h2 class="srv-hero-title">System & Maintenance Logs</h2>
                             <div class="srv-hero-sub">Real-Time Diagnostics • Level Filters • Instant Export</div>
@@ -2293,7 +2295,7 @@
             <div id="view-mediainfo" class="view-section">
                 <div class="srv-hero">
                     <div class="srv-hero-left">
-                        <div class="srv-hero-icon">🔍</div>
+                        <div class="srv-hero-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></div>
                         <div>
                             <h2 class="srv-hero-title">MediaInfo Inspector</h2>
                             <div class="srv-hero-sub">Codec, Bitrate, HDR/DV & Container Track Probe</div>
@@ -2322,7 +2324,7 @@
             <div id="view-spectrogram" class="view-section">
                 <div class="srv-hero">
                     <div class="srv-hero-left">
-                        <div class="srv-hero-icon">📉</div>
+                        <div class="srv-hero-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h2l2-5 3 10 3-14 3 16 2-7h5"/></svg></div>
                         <div>
                             <h2 class="srv-hero-title">Audio Spectrogram & DSP</h2>
                             <div class="srv-hero-sub">Lossless Frequency Cutoff & True Bit-Depth Verification</div>
@@ -2493,10 +2495,12 @@
             <div id="view-music" class="view-section">
                 <div class="srv-hero">
                     <div class="srv-hero-left">
-                        <div class="srv-hero-icon">🎵</div>
+                        <div class="srv-hero-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                        </div>
                         <div>
                             <h2 class="srv-hero-title">Music Server</h2>
-                            <div class="srv-hero-sub">BitChord • OpenSubsonic • WebDAV • M3U Lossless Engine</div>
+                            <div class="srv-hero-sub">Resonada • BitChord • Laya • OpenSubsonic • WebDAV • M3U</div>
                         </div>
                     </div>
                     <div class="srv-hero-right">
@@ -2524,7 +2528,7 @@
                     <div class="srv-kpi">
                         <div class="srv-kpi-label">Protocols</div>
                         <div class="srv-kpi-val" style="font-size: 15px; margin-top: 8px;">4 Active</div>
-                        <div class="srv-kpi-sub">BitChord • Subsonic • DAV • M3U</div>
+                        <div class="srv-kpi-sub">Resonada • BitChord / Laya • DAV • M3U</div>
                     </div>
                 </div>
 
@@ -2572,14 +2576,14 @@
                         <div id="music-urls-disabled" class="srv-empty-notice" style="display: none;">
                             <div style="font-size: 26px; margin-bottom: 6px;">🔇</div>
                             <div style="font-weight: 700; color: var(--text); margin-bottom: 4px;">Music Server is Currently Disabled</div>
-                            <div style="font-size: 12px; margin-bottom: 12px;">Enable it in Settings to generate live BitChord, OpenSubsonic, WebDAV, and M3U links.</div>
+                            <div style="font-size: 12px; margin-bottom: 12px;">Enable it in Settings to generate live Resonada, BitChord, Laya, OpenSubsonic, WebDAV, and M3U links.</div>
                             <button type="button" class="srv-refresh-btn" onclick="switchServerTab('music', 'settings')">⚙️ Go to Settings</button>
                         </div>
 
                         <div id="music-urls-card" style="display: none;">
                             <div class="srv-url-box">
-                                <div class="srv-url-label">🎵 BitChord Addon Manifest</div>
-                                <div class="srv-url-hint">Paste in BitChord → Addon Manager</div>
+                                <div class="srv-url-label">🎵 BitChord & Laya Addon Manifest</div>
+                                <div class="srv-url-hint">Paste in BitChord or Laya → Addon Manager</div>
                                 <div class="srv-inline-row">
                                     <input type="text" id="music-manifest-url" readonly>
                                     <button type="button" class="primary-btn srv-inline-btn" onclick="copyMusicField('music-manifest-url')">📋 Copy</button>
@@ -2587,7 +2591,7 @@
                             </div>
                             <div class="srv-url-box">
                                 <div class="srv-url-label">📂 WebDAV Library</div>
-                                <div class="srv-url-hint">Symfonium, Poweramp, Musicolet, or Jellyfin via rclone</div>
+                                <div class="srv-url-hint">Resonada (WebDAV / HTTPS), Symfonium, Poweramp, Musicolet, or Jellyfin via rclone</div>
                                 <div class="srv-inline-row">
                                     <input type="text" id="music-webdav-url" readonly>
                                     <button type="button" class="primary-btn srv-inline-btn" onclick="copyMusicField('music-webdav-url')">📋 Copy</button>
@@ -2595,15 +2599,15 @@
                             </div>
                             <div class="srv-url-box">
                                 <div class="srv-url-label">🎧 OpenSubsonic / Subsonic</div>
-                                <div class="srv-url-hint">Symfonium, Feishin, Tempo, Amperfy (Password = your URL Secret)</div>
+                                <div class="srv-url-hint">Resonada (Subsonic-compatible), Symfonium, Feishin, Tempo, Amperfy (Password = your URL Secret)</div>
                                 <div class="srv-inline-row">
                                     <input type="text" id="music-subsonic-url" readonly>
                                     <button type="button" class="primary-btn srv-inline-btn" onclick="copyMusicField('music-subsonic-url')">📋 Copy</button>
                                 </div>
                             </div>
                             <div class="srv-url-box" style="margin-bottom: 0;">
-                                <div class="srv-url-label">📜 M3U Playlist</div>
-                                <div class="srv-url-hint">Direct playlist for VLC, mpv, or foobar2000</div>
+                                <div class="srv-url-label">📜 M3U / M3U8 Playlist</div>
+                                <div class="srv-url-hint">Resonada (M3U / M3U8 playlist), VLC, mpv, or foobar2000</div>
                                 <div class="srv-inline-row">
                                     <input type="text" id="music-m3u-url" readonly>
                                     <button type="button" class="primary-btn srv-inline-btn" onclick="copyMusicField('music-m3u-url')">📋 Copy</button>
@@ -2613,7 +2617,7 @@
                                 <div style="display: inline-block; background: #fff; padding: 10px; border-radius: 14px;">
                                     <canvas id="music-manifest-qr" style="width: 170px; height: 170px; display: block;"></canvas>
                                 </div>
-                                <div style="font-size: 11.5px; color: var(--subtext); margin-top: 8px;">Scan in BitChord to add this server</div>
+                                <div style="font-size: 11.5px; color: var(--subtext); margin-top: 8px;">Scan in BitChord or Laya to add this server</div>
                             </div>
                         </div>
                     </div>
@@ -2627,7 +2631,7 @@
                             <label class="srv-toggle-row master">
                                 <div class="srv-toggle-meta">
                                     <div class="srv-toggle-title">Enable Music Server</div>
-                                    <div class="srv-toggle-desc">Expose BitChord, WebDAV, OpenSubsonic, and M3U endpoints</div>
+                                    <div class="srv-toggle-desc">Expose Resonada, BitChord, Laya, WebDAV, OpenSubsonic, and M3U endpoints</div>
                                 </div>
                                 <span class="srv-switch"><input type="checkbox" id="music-enabled"><span class="srv-slider"></span></span>
                             </label>
@@ -2679,13 +2683,15 @@
                 </div>
             </div>
 
-            <!-- 🎬 CINEMA / STREMIO SERVER VIEW -->
+            <!-- 🎬 STREMIO SERVER VIEW -->
             <div id="view-video" class="view-section">
                 <div class="srv-hero">
                     <div class="srv-hero-left">
-                        <div class="srv-hero-icon">🎬</div>
+                        <div class="srv-hero-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l10.6-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z"/></svg>
+                        </div>
                         <div>
-                            <h2 class="srv-hero-title">Cinema / Stremio Server</h2>
+                            <h2 class="srv-hero-title">Stremio Server</h2>
                             <div class="srv-hero-sub">Stremio • Nuvio • WebDAV • M3U • Multi-Part Stitcher</div>
                         </div>
                     </div>
@@ -2763,7 +2769,7 @@
                         <h3 style="margin: 0 0 12px; font-size: 15px; color: var(--text);">🔗 Install in Stremio, Nuvio, Infuse, VidHub & Kodi</h3>
                         <div id="video-urls-disabled" class="srv-empty-notice" style="display: none;">
                             <div style="font-size: 26px; margin-bottom: 6px;">🎬</div>
-                            <div style="font-weight: 700; color: var(--text); margin-bottom: 4px;">Cinema Server is Currently Disabled</div>
+                            <div style="font-weight: 700; color: var(--text); margin-bottom: 4px;">Stremio Server is Currently Disabled</div>
                             <div style="font-size: 12px; margin-bottom: 12px;">Enable it in Settings to activate Stremio, Nuvio, WebDAV, and M3U links.</div>
                             <button type="button" class="srv-refresh-btn" onclick="switchServerTab('video', 'settings')">⚙️ Go to Settings</button>
                         </div>
@@ -2819,7 +2825,7 @@
                         <div class="srv-toggle-list">
                             <label class="srv-toggle-row master">
                                 <div class="srv-toggle-meta">
-                                    <div class="srv-toggle-title">Enable Cinema Server</div>
+                                    <div class="srv-toggle-title">Enable Stremio Server</div>
                                     <div class="srv-toggle-desc">Expose Stremio, Nuvio, WebDAV, and M3U endpoints</div>
                                 </div>
                                 <span class="srv-switch"><input type="checkbox" id="video-enabled"><span class="srv-slider"></span></span>
@@ -2939,14 +2945,14 @@
                             </div>
                         </details>
 
-                        <button type="button" class="primary-btn" onclick="saveVideoSettings()">💾 Save Cinema Settings</button>
+                        <button type="button" class="primary-btn" onclick="saveVideoSettings()">💾 Save Stremio Settings</button>
                     </div>
                 </div>
 
                 <!-- TAB 4: BACKUP & RESTORE -->
                 <div id="video-panel-backup" class="srv-panel">
                     <div class="card">
-                        <h3 style="margin: 0 0 6px; font-size: 15px; color: var(--text);">💾 Cinema Catalog Backup & Restore</h3>
+                        <h3 style="margin: 0 0 6px; font-size: 15px; color: var(--text);">💾 Stremio Catalog Backup & Restore</h3>
                         <p style="font-size: 12px; color: var(--subtext); margin: 0 0 16px;">Export all indexed videos, sidecar subtitles, metadata cache, and channel checkpoints as <code>.json.gz</code>.</p>
                         <div class="srv-form-grid">
                             <button type="button" class="primary-btn" style="background: linear-gradient(135deg, #0ea5e9, #2563eb);" onclick="downloadVideoBackup()">📥 Download Backup (.json.gz)</button>
@@ -3019,7 +3025,7 @@
             <div id="view-settings" class="view-section">
                 <div class="srv-hero">
                     <div class="srv-hero-left">
-                        <div class="srv-hero-icon">⚙️</div>
+                        <div class="srv-hero-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></div>
                         <div>
                             <h2 class="srv-hero-title">Portal Settings</h2>
                             <div class="srv-hero-sub">Appearance • Custom Branding • Telegram & Bots • Security</div>
@@ -3271,8 +3277,8 @@
             <button type="button" class="portal-dock-item" data-view="music" onclick="switchView('music', 'Music Server')">
                 <span class="dock-ico">🎵</span><span>Music</span>
             </button>
-            <button type="button" class="portal-dock-item" data-view="video" onclick="switchView('video', 'Cinema / Stremio')">
-                <span class="dock-ico">🎬</span><span>Cinema</span>
+            <button type="button" class="portal-dock-item" data-view="video" onclick="switchView('video', 'Stremio Server')">
+                <span class="dock-ico">🎬</span><span>Stremio</span>
             </button>
             <button type="button" class="portal-dock-item" data-view="menu" onclick="toggleSidebar()">
                 <span class="dock-ico">☰</span><span>All</span>
