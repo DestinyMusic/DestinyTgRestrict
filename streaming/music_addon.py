@@ -5,6 +5,7 @@ import asyncio
 import base64
 import gzip
 import hashlib
+import hmac
 import html as _html
 import io
 import json
@@ -2992,8 +2993,61 @@ async def init_music_addon_service():
 
 
 # ------------------------------------------------------------------------------
-# Secret Verification & Base URL Helpers
+# Secret Verification, Username/Password Auth & Base URL Helpers
 # ------------------------------------------------------------------------------
+
+_MUSIC_AUTH_FAILS = {}
+_MUSIC_AUTH_MAX_FAILS = 15
+_MUSIC_AUTH_WINDOW_SEC = 60
+
+
+def _music_client_ip(request) -> str:
+    fwd = (request.headers.get("CF-Connecting-IP") or request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    return fwd or (request.remote or "unknown")
+
+
+def _music_is_rate_limited(request) -> bool:
+    ip = _music_client_ip(request)
+    now = time.monotonic()
+    hits = [ts for ts in _MUSIC_AUTH_FAILS.get(ip, []) if now - ts < _MUSIC_AUTH_WINDOW_SEC]
+    if hits:
+        _MUSIC_AUTH_FAILS[ip] = hits
+    else:
+        _MUSIC_AUTH_FAILS.pop(ip, None)
+    return len(hits) >= _MUSIC_AUTH_MAX_FAILS
+
+
+def _music_note_auth_result(request, ok: bool):
+    ip = _music_client_ip(request)
+    if ok:
+        _MUSIC_AUTH_FAILS.pop(ip, None)
+        return
+    now = time.monotonic()
+    hits = [ts for ts in _MUSIC_AUTH_FAILS.get(ip, []) if now - ts < _MUSIC_AUTH_WINDOW_SEC]
+    hits.append(now)
+    _MUSIC_AUTH_FAILS[ip] = hits
+    if len(_MUSIC_AUTH_FAILS) > 500:
+        _MUSIC_AUTH_FAILS.clear()
+
+
+def _music_parse_basic_auth(request):
+    auth = request.headers.get("Authorization", "")
+    if not auth.startswith("Basic "):
+        return None, None
+    try:
+        raw_creds = base64.b64decode(auth[6:].strip()).decode("utf-8", errors="ignore")
+        if ":" not in raw_creds:
+            return None, None
+        user, _, pwd = raw_creds.partition(":")
+        return user, pwd
+    except Exception:
+        return None, None
+
+
+def _music_has_custom_login(cfg=None) -> bool:
+    c = cfg if cfg is not None else (MUSIC_STATE.get("config") or {})
+    return bool((c.get("auth_username") or "").strip() and (c.get("auth_password") or "").strip())
+
 
 def _music_check_secret(request):
     cfg = MUSIC_STATE.get("config") or {}
@@ -3001,60 +3055,117 @@ def _music_check_secret(request):
     if not expected:
         return True
 
-    # 1. URL path segment /music/{secret}/... or query / header
     provided = (
         request.match_info.get("secret")
         or request.query.get("secret")
         or request.query.get("apiKey")
         or request.headers.get("X-Secret-Token", "")
     )
-    if provided == expected:
+    if provided and hmac.compare_digest(str(provided), expected):
         return True
 
-    # 2. Bearer / Basic Auth (WebDAV)
     auth = request.headers.get("Authorization", "")
     if auth == f"Bearer {expected}":
         return True
-    if auth.startswith("Basic "):
-        try:
-            raw_creds = base64.b64decode(auth[6:]).decode("utf-8", errors="ignore")
-            user, _, pwd = raw_creds.partition(":")
-            if user == expected or pwd == expected:
+    user, pwd = _music_parse_basic_auth(request)
+    if user is not None:
+        if _music_has_custom_login(cfg):
+            if hmac.compare_digest(user, cfg["auth_username"].strip()) and hmac.compare_digest(pwd, cfg["auth_password"].strip()):
                 return True
-        except Exception:
-            pass
-
-    # 3. OpenSubsonic / Subsonic query auth (p=plain, p=enc:hex, or t=md5(secret+s))
-    sub_p = request.query.get("p", "")
-    if sub_p:
-        if sub_p == expected:
-            return True
-        if sub_p.startswith("enc:"):
-            try:
-                if bytes.fromhex(sub_p[4:]).decode("utf-8") == expected:
-                    return True
-            except Exception:
-                pass
-    sub_t = request.query.get("t", "")
-    sub_s = request.query.get("s", "")
-    if sub_t and sub_s:
-        digest = hashlib.md5(f"{expected}{sub_s}".encode("utf-8")).hexdigest()
-        if digest.lower() == sub_t.lower():
+        elif hmac.compare_digest(user, expected) or hmac.compare_digest(pwd, expected):
             return True
 
     return False
 
 
-def _music_base_url(request):
+def _music_check_webdav_auth(request) -> bool:
     cfg = MUSIC_STATE.get("config") or {}
-    secret = (cfg.get("url_secret") or "").strip()
+    if _music_has_custom_login(cfg):
+        user, pwd = _music_parse_basic_auth(request)
+        if user is None:
+            return False
+        return (
+            hmac.compare_digest(user, cfg["auth_username"].strip())
+            and hmac.compare_digest(pwd, cfg["auth_password"].strip())
+        )
+    return _music_check_secret(request)
+
+
+def _music_check_subsonic_auth(request, params=None) -> bool:
+    cfg = MUSIC_STATE.get("config") or {}
+    q = params if params is not None else request.query
+
+    if _music_has_custom_login(cfg):
+        exp_u = cfg["auth_username"].strip()
+        exp_p = cfg["auth_password"].strip()
+
+        b_user, b_pwd = _music_parse_basic_auth(request)
+        if b_user is not None and hmac.compare_digest(b_user, exp_u) and hmac.compare_digest(b_pwd, exp_p):
+            return True
+
+        sub_u = str(q.get("u") or "").strip()
+        if not sub_u or not hmac.compare_digest(sub_u, exp_u):
+            return False
+
+        sub_p = str(q.get("p") or "")
+        if sub_p:
+            if hmac.compare_digest(sub_p, exp_p):
+                return True
+            if sub_p.startswith("enc:"):
+                try:
+                    if hmac.compare_digest(bytes.fromhex(sub_p[4:]).decode("utf-8"), exp_p):
+                        return True
+                except Exception:
+                    pass
+
+        sub_t = str(q.get("t") or "")
+        sub_s = str(q.get("s") or "")
+        if sub_t and sub_s:
+            digest = hashlib.md5(f"{exp_p}{sub_s}".encode("utf-8")).hexdigest().lower()
+            if hmac.compare_digest(digest, sub_t.lower()):
+                return True
+        return False
+
+    # Legacy secret fallback when custom username/password is not configured
+    if _music_check_secret(request):
+        return True
+    expected = (cfg.get("url_secret") or "").strip()
+    if not expected:
+        return True
+    sub_p = str(q.get("p") or "")
+    if sub_p:
+        if hmac.compare_digest(sub_p, expected):
+            return True
+        if sub_p.startswith("enc:"):
+            try:
+                if hmac.compare_digest(bytes.fromhex(sub_p[4:]).decode("utf-8"), expected):
+                    return True
+            except Exception:
+                pass
+    sub_t = str(q.get("t") or "")
+    sub_s = str(q.get("s") or "")
+    if sub_t and sub_s:
+        digest = hashlib.md5(f"{expected}{sub_s}".encode("utf-8")).hexdigest().lower()
+        if hmac.compare_digest(digest, sub_t.lower()):
+            return True
+    return False
+
+
+def _music_root_url(request):
+    cfg = MUSIC_STATE.get("config") or {}
     pub = (cfg.get("public_url") or os.environ.get("MUSIC_PUBLIC_URL") or "").strip().rstrip("/")
     if not pub:
         proto = request.headers.get("X-Forwarded-Proto", request.scheme or "http").split(",")[0].strip()
         host = request.headers.get("X-Forwarded-Host") or request.host
         pub = f"{proto}://{host}"
-    return f"{pub}/music/{secret}" if secret else f"{pub}/music"
+    return f"{pub}/music"
 
+
+def _music_base_url(request):
+    cfg = MUSIC_STATE.get("config") or {}
+    secret = (cfg.get("url_secret") or "").strip()
+    root = _music_root_url(request)
+    return f"{root}/{secret}" if secret else root
 
 # ------------------------------------------------------------------------------
 # BitChord, Artwork, Audio Stream & M3U Endpoints
@@ -3531,12 +3642,16 @@ async def _music_webdav_handler(request):
             status=200,
             headers=_music_cors_headers({"DAV": "1, 2", "MS-Author-Via": "DAV", "Allow": "OPTIONS, GET, HEAD, PROPFIND"}),
         )
-    if not _music_check_secret(request):
+    if _music_is_rate_limited(request):
+        return web.Response(status=429, text="Too Many Requests", headers=_music_cors_headers({"Retry-After": "60"}))
+    if not _music_check_webdav_auth(request):
+        _music_note_auth_result(request, False)
         return web.Response(
             status=401,
             text="Unauthorized",
             headers=_music_cors_headers({"WWW-Authenticate": 'Basic realm="DestinyMusic WebDAV"'}),
         )
+    _music_note_auth_result(request, True)
 
     secret = request.match_info.get("secret", "")
     base_prefix = f"/music/{secret}/dav" if secret else "/music/dav"
@@ -3706,8 +3821,21 @@ def _subsonic_catalog():
 
 async def _music_subsonic_handler(request):
     endpoint = re.sub(r"\.view$", "", request.match_info.get("endpoint", ""), flags=re.I)
-    if not _music_check_secret(request):
+    params = dict(request.query)
+    if request.method == "POST":
+        try:
+            post_data = await request.post()
+            for k, v in post_data.items():
+                if k not in params and isinstance(v, str):
+                    params[k] = v
+        except Exception:
+            pass
+    if _music_is_rate_limited(request):
+        return _subsonic_envelope(request, status="failed", error={"code": 40, "message": "Too many failed attempts. Wait 60s."})
+    if not _music_check_subsonic_auth(request, params):
+        _music_note_auth_result(request, False)
         return _subsonic_envelope(request, status="failed", error={"code": 40, "message": "Wrong username or password"})
+    _music_note_auth_result(request, True)
 
     if endpoint in ("ping", "getLicense"):
         extra = {"license": {"valid": True}} if endpoint == "getLicense" else {}
@@ -3884,12 +4012,17 @@ async def _api_music_get_config(request):
             src["tagged_count"] = tag_s
             src["untagged_count"] = max(0, tot_s - tag_s)
     base = _music_base_url(request)
+    root = _music_root_url(request)
+    has_auth = _music_has_custom_login(cfg)
     owner_id = int(cfg.get("owner_user_id") or uid)
     return web.json_response({
         "status": "success",
         "enabled": bool(cfg.get("enabled", False)),
         "url_secret": cfg.get("url_secret", ""),
         "public_url": cfg.get("public_url", ""),
+        "auth_username": cfg.get("auth_username", ""),
+        "auth_password_set": bool((cfg.get("auth_password") or "").strip()),
+        "auth_enabled": has_auth,
         "auto_scan_new": bool(cfg.get("auto_scan_new", True)),
         "auto_dedupe": bool(cfg.get("auto_dedupe", False)),
         "sources": cfg.get("sources", []),
@@ -3916,17 +4049,16 @@ async def _api_music_get_config(request):
         "faststart_cached": len(MUSIC_FAST_START_CACHE),
         "stream_bots_count": len(USER_STREAM_BOTS.get(owner_id, [])),
         "manifest_url": f"{base}/manifest.json",
-        "webdav_url": f"{base}/dav/",
-        "subsonic_url": base,
+        "webdav_url": f"{root}/dav/" if has_auth else f"{base}/dav/",
+        "subsonic_url": root if has_auth else base,
         "m3u_url": f"{base}/playlist.m3u",
     })
-
 
 async def _api_music_save_settings(request):
     uid = request["authenticated_user_id"]
     if not await db.is_user_admin(uid):
         return web.json_response({"status": "error", "message": "Admin access required."}, status=403)
-    data = await request.json()
+    data = await _music_read_json(request)
     cfg = MUSIC_STATE.get("config") or await db.get_music_addon_config()
     MUSIC_STATE["config"] = cfg
     cfg.setdefault("sources", [])
@@ -3937,6 +4069,40 @@ async def _api_music_save_settings(request):
             {"status": "error", "message": "Secret must be 3-64 URL-safe characters (letters, numbers, -, _, .)."},
             status=400,
         )
+
+    if data.get("clear_auth"):
+        cfg.pop("auth_username", None)
+        cfg.pop("auth_password", None)
+    else:
+        raw_user = str(data.get("auth_username", cfg.get("auth_username", ""))).strip()
+        raw_pass = str(data.get("auth_password", "")).strip()
+        if raw_user and not re.fullmatch(r"[A-Za-z0-9._@-]{2,64}", raw_user):
+            return web.json_response(
+                {"status": "error", "message": "Username must be 2-64 characters (letters, numbers, ., _, -, @)."},
+                status=400,
+            )
+        if raw_pass and len(raw_pass) < 4:
+            return web.json_response(
+                {"status": "error", "message": "Media password must be at least 4 characters."},
+                status=400,
+            )
+        if raw_user and not (raw_pass or (cfg.get("auth_password") or "").strip()):
+            return web.json_response(
+                {"status": "error", "message": "Enter a password to activate Username/Password login."},
+                status=400,
+            )
+        if raw_pass and not raw_user:
+            return web.json_response(
+                {"status": "error", "message": "Enter a username along with your password."},
+                status=400,
+            )
+        if raw_user:
+            cfg["auth_username"] = raw_user
+        else:
+            cfg.pop("auth_username", None)
+            cfg.pop("auth_password", None)
+        if raw_pass:
+            cfg["auth_password"] = raw_pass
 
     cfg["enabled"] = bool(data.get("enabled", cfg.get("enabled", True)))
     cfg["url_secret"] = raw_secret or cfg.get("url_secret") or secrets.token_hex(6)
@@ -3969,15 +4135,16 @@ async def _api_music_save_settings(request):
         MUSIC_WEBDAV_MAP.clear()
 
     base = _music_base_url(request)
+    root = _music_root_url(request)
+    has_auth = _music_has_custom_login(cfg)
     return web.json_response({
         "status": "success",
         "message": "Music server settings saved & active immediately!",
         "manifest_url": f"{base}/manifest.json",
-        "webdav_url": f"{base}/dav/",
-        "subsonic_url": base,
+        "webdav_url": f"{root}/dav/" if has_auth else f"{base}/dav/",
+        "subsonic_url": root if has_auth else base,
         "m3u_url": f"{base}/playlist.m3u",
     })
-
 
 async def _api_music_add_source(request):
     uid = request["authenticated_user_id"]
