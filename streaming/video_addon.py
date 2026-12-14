@@ -1703,10 +1703,17 @@ async def _v_parse_zip_message(msg, fallback_client, chat_id: int, topic_id=None
 
     magic = await zip_read(0, 4)
     if not magic.startswith(b"PK"):
+        logger.warning(f"⚠️ [VideoAddon] ZIP skipped ({zip_name}, {len(parts_map)} part(s)): bad magic={magic!r}")
         return []
 
     entries = await _v_resolve_zip64_entries(zip_read, total_zip_size)
     if not entries:
+        head_dbg = await zip_read(0, 64)
+        lh_dbg = _v_parse_local_zip_hdr(head_dbg)
+        logger.warning(
+            f"⚠️ [VideoAddon] ZIP skipped ({zip_name}, {len(parts_map)} part(s), total={_v_pretty_size(total_zip_size)}): "
+            f"no streamable STORED video entry (local_hdr={lh_dbg})"
+        )
         return []
 
     caption = msg.caption or msg.text or ""
@@ -2126,6 +2133,7 @@ async def _v_scan_single_source(client, src: dict, mode: str = "resume"):
                     except Exception as e:
                         src["error_count"] = int(src.get("error_count") or 0) + 1
                         src["last_error"] = str(e)[:180]
+                        logger.warning(f"⚠️ [VideoAddon] Parse failed on #{msg.id} in {source_key}: {e}")
                 elif _v_is_subtitle_message(msg):
                     try:
                         sub_doc = await _v_parse_subtitle_message(msg, chat_id, topic_id=topic_id, source_key=source_key, source_category=source_cat)
@@ -2153,6 +2161,7 @@ async def _v_scan_single_source(client, src: dict, mode: str = "resume"):
                     except Exception as e:
                         src["error_count"] = int(src.get("error_count") or 0) + 1
                         src["last_error"] = str(e)[:180]
+                        logger.warning(f"⚠️ [VideoAddon] Parse failed on #{msg.id} in {source_key}: {e}")
                 else:
                     src["skipped_non_video"] = int(src.get("skipped_non_video") or 0) + 1
 
