@@ -28,6 +28,7 @@ app_port: 8080
   <img src="https://img.shields.io/badge/Database-MongoDB-47A248?style=for-the-badge&logo=mongodb&logoColor=white" alt="MongoDB" />
   <img src="https://img.shields.io/badge/Media-FFmpeg%20%7C%20MKVToolNix%20%7C%20SoX-10B981?style=for-the-badge&logo=ffmpeg&logoColor=white" alt="Media" />
   <img src="https://img.shields.io/badge/Deploy-Docker%20%7C%20Linux%20%7C%20Andronix-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Deploy" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue?style=for-the-badge&logo=gnu&logoColor=white" alt="GPL-3.0 License" /></a>
 </p>
 
 <p align="center">
@@ -241,6 +242,16 @@ PORT=8080
 │ Sessions • Music/Video DB • Config │  │ PWA • Resonada • Stremio • Kodi │
 └────────────────────────────────────┘  └─────────────────────────────────┘
 ```
+
+---
+
+## 📄 License & Disclaimer
+
+This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see the [LICENSE](LICENSE) file for full details.
+
+* **Permissions:** Commercial use, modification, distribution, patent use, and private use.
+* **Conditions:** Any modified or redistributed version must disclose source code, retain copyright/license notices, and remain under **GPL-3.0**.
+* **Disclaimer:** Intended strictly for managing and streaming your own legally owned media and personal Telegram archives. Users are solely responsible for complying with Telegram's Terms of Service and applicable local laws.
 
 ---
 
