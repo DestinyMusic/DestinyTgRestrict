@@ -1279,49 +1279,49 @@
         }
         /* GPU-Only Breathing Status Dots (Transform + Opacity Only = Zero Repaint Lag) */
         .tg-dot, .live-dot {
-            position: relative; display: inline-block; width: 8px; height: 8px;
-            border-radius: 50%; margin-right: 7px; vertical-align: middle; flex-shrink: 0;
+            position: relative; display: inline-block; width: 9px; height: 9px;
+            border-radius: 50%; margin-right: 8px; vertical-align: middle; flex-shrink: 0;
             background: var(--dot-color, #10b981);
-            animation: dotBreathe 2.2s ease-in-out infinite;
+            animation: dotBreathe 2s ease-in-out infinite;
             will-change: transform, opacity;
         }
         .tg-dot::before, .live-dot::before {
-            content: ''; position: absolute; inset: -6px; border-radius: 50%;
-            background: radial-gradient(circle, var(--dot-color, #10b981) 15%, transparent 72%);
+            content: ''; position: absolute; inset: -8px; border-radius: 50%;
+            background: radial-gradient(circle, var(--dot-color, #10b981) 20%, transparent 72%);
             pointer-events: none;
-            animation: dotGlow 2.2s ease-in-out infinite;
+            animation: dotGlow 2s ease-in-out infinite;
             will-change: transform, opacity;
         }
         .tg-dot::after, .live-dot::after {
-            content: ''; position: absolute; inset: 0; border-radius: 50%;
-            border: 1.5px solid var(--dot-color, #10b981);
+            content: ''; position: absolute; inset: -1px; border-radius: 50%;
+            border: 2px solid var(--dot-color, #10b981);
             pointer-events: none;
-            animation: dotRipple 2.2s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+            animation: dotRipple 2s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
             will-change: transform, opacity;
         }
         .tg-dot.on,   .live-dot.on   { --dot-color: #10b981; }
-        .tg-dot.off,  .live-dot.off  { --dot-color: #ef4444; animation-duration: 1.8s; }
+        .tg-dot.off,  .live-dot.off  { --dot-color: #ef4444; animation-duration: 1.6s; }
         .tg-dot.off::before,  .live-dot.off::before,
-        .tg-dot.off::after,   .live-dot.off::after  { animation-duration: 1.8s; }
-        .tg-dot.scan, .live-dot.scan { --dot-color: #f59e0b; animation-duration: 1.5s; }
+        .tg-dot.off::after,   .live-dot.off::after  { animation-duration: 1.6s; }
+        .tg-dot.scan, .live-dot.scan { --dot-color: #f59e0b; animation-duration: 1.4s; }
         .tg-dot.scan::before, .live-dot.scan::before,
-        .tg-dot.scan::after,  .live-dot.scan::after { animation-duration: 1.5s; }
+        .tg-dot.scan::after,  .live-dot.scan::after { animation-duration: 1.4s; }
         .tg-dot.info, .live-dot.info { --dot-color: #38bdf8; }
-        .tg-dot.idle, .live-dot.idle { --dot-color: #94a3b8; animation-duration: 2.8s; }
+        .tg-dot.idle, .live-dot.idle { --dot-color: #94a3b8; animation-duration: 2.6s; }
         .tg-dot.idle::after, .live-dot.idle::after { display: none; }
 
         @keyframes dotBreathe {
-            0%, 100% { opacity: 0.35; transform: scale(0.84); }
-            50%      { opacity: 1;    transform: scale(1.08); }
+            0%, 100% { opacity: 0.18; transform: scale(0.75); }
+            50%      { opacity: 1;    transform: scale(1.15); }
         }
         @keyframes dotGlow {
-            0%, 100% { opacity: 0.12; transform: scale(0.75); }
-            50%      { opacity: 0.72; transform: scale(1.25); }
+            0%, 100% { opacity: 0.05; transform: scale(0.6); }
+            50%      { opacity: 0.92; transform: scale(1.35); }
         }
         @keyframes dotRipple {
-            0%   { opacity: 0.65; transform: scale(1); }
-            75%  { opacity: 0;    transform: scale(2.45); }
-            100% { opacity: 0;    transform: scale(2.45); }
+            0%   { opacity: 0.85; transform: scale(0.95); }
+            75%  { opacity: 0;    transform: scale(2.6); }
+            100% { opacity: 0;    transform: scale(2.6); }
         }
         body.fast-mode .tg-dot, body.fast-mode .live-dot,
         body.fast-mode .tg-dot::before, body.fast-mode .live-dot::before,
@@ -1331,12 +1331,6 @@
         body.fast-mode .tg-dot::before, body.fast-mode .live-dot::before,
         body.fast-mode .tg-dot::after, body.fast-mode .live-dot::after {
             display: none !important;
-        }
-        @media (prefers-reduced-motion: reduce) {
-            .tg-dot, .live-dot, .tg-dot::before, .live-dot::before, .tg-dot::after, .live-dot::after {
-                animation: none !important;
-            }
-            .tg-dot::after, .live-dot::after { display: none !important; }
         }
         .tg-status-note { display: block; font-size: 11px; font-weight: 500; color: var(--subtext); margin-top: 2px; }
         .home-session-btn {
@@ -5562,7 +5556,10 @@
                 const tgLoginWrapper = document.getElementById('tg-login-wrapper');
                 
                 if (data.tg_session_active) {
-                    tgStatusEl.innerHTML = '<span class="tg-dot on"></span><span style="color: #10b981;">Active</span><span class="tg-status-note">Ready for restricted files & watchers</span>';
+                    if (tgStatusEl.dataset.state !== 'on') {
+                        tgStatusEl.dataset.state = 'on';
+                        tgStatusEl.innerHTML = '<span class="tg-dot on"></span><span style="color: #10b981;">Active</span><span class="tg-status-note">Ready for restricted files & watchers</span>';
+                    }
                     if (tgCardEl) { tgCardEl.classList.add('connected'); tgCardEl.classList.remove('disconnected'); }
                     
                     // Stop any lingering QR poll timers
@@ -5578,7 +5575,10 @@
                         chatsLoaded = true;
                     }
                 } else {
-                    tgStatusEl.innerHTML = '<span class="tg-dot off"></span><span style="color: #ef4444;">Not Connected</span><span class="tg-status-note">Tap Manage to link via QR or OTP</span>';
+                    if (tgStatusEl.dataset.state !== 'off') {
+                        tgStatusEl.dataset.state = 'off';
+                        tgStatusEl.innerHTML = '<span class="tg-dot off"></span><span style="color: #ef4444;">Not Connected</span><span class="tg-status-note">Tap Manage to link via QR or OTP</span>';
+                    }
                     if (tgCardEl) { tgCardEl.classList.add('disconnected'); tgCardEl.classList.remove('connected'); }
                     
                     // Show login forms, hide active session box
