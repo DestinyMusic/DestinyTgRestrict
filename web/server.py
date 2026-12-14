@@ -3587,6 +3587,42 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
             "upstream_branch": branch or "main",
         })
 
+    async def _api_admin_update_branches(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
+        cfg = await db.db.config.find_one({"_id": "app_settings"}) or {}
+        repo = str(data.get("upstream_repo") or cfg.get("upstream_repo") or "").strip()
+        token = str(data.get("upstream_token") or cfg.get("upstream_token") or "").strip()
+        if not repo:
+            return web.json_response({"status": "error", "message": "Enter a repo URL first."}, status=400)
+
+        auth_url = repo
+        if token and repo.startswith("https://") and "@" not in repo.split("//", 1)[1]:
+            auth_url = repo.replace("https://", f"https://{token}@", 1)
+
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "git", "ls-remote", "--heads", auth_url,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            out, err = await asyncio.wait_for(proc.communicate(), timeout=12)
+            if proc.returncode != 0:
+                msg = err.decode("utf-8", "ignore").replace(token, "***") if token else err.decode("utf-8", "ignore")
+                return web.json_response({"status": "error", "message": msg.strip() or "Failed to list branches."}, status=400)
+
+            branches = []
+            for line in out.decode("utf-8", "ignore").splitlines():
+                if "\trefs/heads/" in line:
+                    branches.append(line.split("\trefs/heads/", 1)[1].strip())
+            return web.json_response({"status": "success", "branches": branches})
+        except asyncio.TimeoutError:
+            return web.json_response({"status": "error", "message": "Timed out fetching branches."}, status=504)
+        except Exception as e:
+            return web.json_response({"status": "error", "message": str(e)}, status=500)
+
     async def _api_admin_update_config(request):
         uid = request["authenticated_user_id"]
         if not await db.is_user_admin(uid):
@@ -3699,6 +3735,7 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
     app_web.router.add_post("/api/admin/users/add", _api_admin_add_user)
     app_web.router.add_post("/api/admin/users/remove", _api_admin_remove_user)
     app_web.router.add_get("/api/admin/update/status", _api_admin_update_status)
+    app_web.router.add_post("/api/admin/update/branches", _api_admin_update_branches)
     app_web.router.add_post("/api/admin/update/config", _api_admin_update_config)
     app_web.router.add_post("/api/admin/update", _api_admin_update_run)
     app_web.router.add_post("/api/admin/restart", _api_admin_restart)
