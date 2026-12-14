@@ -1098,10 +1098,54 @@
         .home-quick-label { font-size: 12.5px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .home-quick-sub { font-size: 10.5px; color: var(--subtext); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
+        .home-hero .srv-hero-right { width: 100%; }
+        .home-hero .srv-hero-right .primary-btn { width: 100%; padding: 11px 18px; font-size: 13px; }
+        @media (min-width: 640px) {
+            .home-hero .srv-hero-right { width: auto; }
+            .home-hero .srv-hero-right .primary-btn { width: auto; }
+        }
+
         .home-session-card {
             grid-column: 1 / -1;
-            display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+            display: flex; flex-direction: row; align-items: center; justify-content: space-between;
+            gap: 12px; text-align: left; padding: 14px 16px;
+            border-left: 3px solid var(--card-border);
+            transition: border-color 0.25s ease, background 0.25s ease;
         }
+        .home-session-card.connected {
+            border-left-color: #10b981;
+            background: linear-gradient(90deg, rgba(16, 185, 129, 0.1), color-mix(in srgb, var(--card) var(--glass-bg, 88%), transparent) 55%);
+        }
+        .home-session-card.disconnected {
+            border-left-color: #ef4444;
+            background: linear-gradient(90deg, rgba(239, 68, 68, 0.1), color-mix(in srgb, var(--card) var(--glass-bg, 88%), transparent) 55%);
+        }
+        body.fast-mode .home-session-card.connected,
+        body.fast-mode .home-session-card.disconnected { background: var(--card) !important; }
+        .home-session-left { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1; }
+        .home-session-icon {
+            width: 38px; height: 38px; border-radius: 11px; flex-shrink: 0;
+            display: flex; align-items: center; justify-content: center;
+            background: var(--surface-subtle); border: 1px solid var(--card-border); color: var(--accent);
+        }
+        .home-session-card.connected .home-session-icon {
+            background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.35); color: #10b981;
+        }
+        .home-session-card.disconnected .home-session-icon {
+            background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.35); color: #ef4444;
+        }
+        .tg-dot {
+            display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle;
+        }
+        .tg-dot.on { background: #10b981; box-shadow: 0 0 8px rgba(16, 185, 129, 0.8); }
+        .tg-dot.off { background: #ef4444; box-shadow: 0 0 8px rgba(239, 68, 68, 0.8); }
+        .tg-status-note { display: block; font-size: 11px; font-weight: 500; color: var(--subtext); margin-top: 2px; }
+        .home-session-btn {
+            background: var(--surface-subtle); border: 1px solid var(--card-border); color: var(--text);
+            padding: 8px 13px; border-radius: 10px; font-size: 12px; font-weight: 700; cursor: pointer;
+            white-space: nowrap; flex-shrink: 0; transition: all 0.18s ease;
+        }
+        .home-session-btn:hover { border-color: var(--accent); background: var(--surface-hover); }
         .india-subcard {
             background: var(--surface-subtle); border: 1px solid var(--card-border);
             padding: 15px; border-radius: 14px; color: var(--text);
@@ -1437,16 +1481,18 @@
 
         <div class="container">
             <div id="view-home" class="view-section active">
-                <div class="srv-hero">
+                <div class="srv-hero home-hero">
                     <div class="srv-hero-left">
-                        <div class="srv-hero-icon">⚡</div>
-                        <div>
-                            <h2 class="srv-hero-title">Command Center</h2>
-                            <div class="srv-hero-sub">Live Forwarders • Media Theater • Music & Stremio Servers</div>
+                        <div class="srv-hero-icon" id="home-brand-logo" style="padding: 0; overflow: hidden; background: none;">
+                            <img src="/logo.svg?style=portal" alt="Logo" style="width: 100%; height: 100%; object-fit: cover;">
+                        </div>
+                        <div style="min-width: 0;">
+                            <h2 class="srv-hero-title" id="home-brand-title">Destiny TG Portal</h2>
+                            <div class="srv-hero-sub">Media Streaming • Auto-Watchers • Cloud Workspace</div>
                         </div>
                     </div>
                     <div class="srv-hero-right">
-                        <button type="button" class="primary-btn" style="width: auto; padding: 10px 16px; font-size: 12.5px;" onclick="openTaskModal()">➕ New Task / Watcher</button>
+                        <button type="button" class="primary-btn" onclick="openTaskModal()">➕ New Task / Watcher</button>
                     </div>
                 </div>
 
@@ -1504,12 +1550,17 @@
                         <div class="srv-kpi-val" id="hardware">Loading...</div>
                         <div class="srv-kpi-sub">System Load</div>
                     </div>
-                    <div class="srv-kpi home-session-card">
-                        <div style="min-width: 0;">
-                            <div class="srv-kpi-label">Telegram Session Status</div>
-                            <div class="srv-kpi-val" id="tg-status" style="font-size: 14.5px; margin-top: 5px;">Checking...</div>
+                    <div class="srv-kpi home-session-card" id="home-tg-card">
+                        <div class="home-session-left">
+                            <div class="home-session-icon" aria-hidden="true">
+                                <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M21.9 3.6c-.4-.3-.9-.4-1.4-.2L2.7 10.3c-.6.2-.9.8-.9 1.4.1.6.5 1.1 1.1 1.2l4.4 1.3 1.7 5.2c.2.5.6.9 1.2.9h.1c.5 0 1-.3 1.2-.8l2.2-3.4 4.3 3.2c.3.2.6.3.9.3.2 0 .4 0 .6-.1.5-.2.8-.6.9-1.1l2.1-13.5c.1-.5-.1-1-.6-1.3zM9.8 14.2l-.8 2.8-1.1-3.3 9.2-5.9-7.3 6.4z"/></svg>
+                            </div>
+                            <div style="min-width: 0;">
+                                <div class="srv-kpi-label">Telegram Session</div>
+                                <div class="srv-kpi-val" id="tg-status" style="font-size: 13.5px; margin-top: 3px;">Checking...</div>
+                            </div>
                         </div>
-                        <button type="button" class="srv-refresh-btn" onclick="switchView('settings', 'Settings'); switchSettingsTab('telegram');">⚙️ Manage Session</button>
+                        <button type="button" class="home-session-btn" onclick="switchView('settings', 'Settings'); switchSettingsTab('telegram');">Manage ➔</button>
                     </div>
                 </div>
 
@@ -4014,10 +4065,12 @@
             if (loginTitle) loginTitle.innerText = customName;
             const navBrand = document.getElementById('nav-brand-name');
             if (navBrand) navBrand.innerText = customName;
+            const homeTitle = document.getElementById('home-brand-title');
+            if (homeTitle) homeTitle.innerText = customName;
             const appleTitle = document.getElementById('app-apple-title');
             if (appleTitle) appleTitle.setAttribute('content', customName);
 
-            document.querySelectorAll('#login-brand-logo img, #nav-brand-logo img').forEach(img => {
+            document.querySelectorAll('#login-brand-logo img, #nav-brand-logo img, #home-brand-logo img').forEach(img => {
                 img.src = activeLogoSrc;
             });
             const fav = document.getElementById('app-favicon');
@@ -4624,11 +4677,13 @@
                 document.getElementById('hardware').innerText = data.ram + "% / " + data.cpu + "%";
                 
                 const tgStatusEl = document.getElementById('tg-status');
+                const tgCardEl = document.getElementById('home-tg-card');
                 const tgConnectedBox = document.getElementById('tg-connected-box');
                 const tgLoginWrapper = document.getElementById('tg-login-wrapper');
                 
                 if (data.tg_session_active) {
-                    tgStatusEl.innerHTML = '<span style="color: #10b981;">✅ Active (Ready for Restricted Files)</span>';
+                    tgStatusEl.innerHTML = '<span class="tg-dot on"></span><span style="color: #10b981;">Active</span><span class="tg-status-note">Ready for restricted files & watchers</span>';
+                    if (tgCardEl) { tgCardEl.classList.add('connected'); tgCardEl.classList.remove('disconnected'); }
                     
                     // Stop any lingering QR poll timers
                     if (typeof qrPollTimer !== 'undefined' && qrPollTimer) clearInterval(qrPollTimer);
@@ -4643,7 +4698,8 @@
                         chatsLoaded = true;
                     }
                 } else {
-                    tgStatusEl.innerHTML = '<span style="color: #ef4444;">❌ Not Connected — Login First!</span>';
+                    tgStatusEl.innerHTML = '<span class="tg-dot off"></span><span style="color: #ef4444;">Not Connected</span><span class="tg-status-note">Tap Manage to link via QR or OTP</span>';
+                    if (tgCardEl) { tgCardEl.classList.add('disconnected'); tgCardEl.classList.remove('connected'); }
                     
                     // Show login forms, hide active session box
                     if (tgConnectedBox) tgConnectedBox.style.display = 'none';
