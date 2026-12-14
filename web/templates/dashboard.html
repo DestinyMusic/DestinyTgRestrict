@@ -1277,11 +1277,67 @@
         .home-session-card.disconnected .home-session-icon {
             background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.35); color: #ef4444;
         }
-        .tg-dot {
-            display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle;
+        /* GPU-Only Breathing Status Dots (Transform + Opacity Only = Zero Repaint Lag) */
+        .tg-dot, .live-dot {
+            position: relative; display: inline-block; width: 8px; height: 8px;
+            border-radius: 50%; margin-right: 7px; vertical-align: middle; flex-shrink: 0;
+            background: var(--dot-color, #10b981);
+            animation: dotBreathe 2.2s ease-in-out infinite;
+            will-change: transform, opacity;
         }
-        .tg-dot.on { background: #10b981; box-shadow: 0 0 8px rgba(16, 185, 129, 0.8); }
-        .tg-dot.off { background: #ef4444; box-shadow: 0 0 8px rgba(239, 68, 68, 0.8); }
+        .tg-dot::before, .live-dot::before {
+            content: ''; position: absolute; inset: -6px; border-radius: 50%;
+            background: radial-gradient(circle, var(--dot-color, #10b981) 15%, transparent 72%);
+            pointer-events: none;
+            animation: dotGlow 2.2s ease-in-out infinite;
+            will-change: transform, opacity;
+        }
+        .tg-dot::after, .live-dot::after {
+            content: ''; position: absolute; inset: 0; border-radius: 50%;
+            border: 1.5px solid var(--dot-color, #10b981);
+            pointer-events: none;
+            animation: dotRipple 2.2s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+            will-change: transform, opacity;
+        }
+        .tg-dot.on,   .live-dot.on   { --dot-color: #10b981; }
+        .tg-dot.off,  .live-dot.off  { --dot-color: #ef4444; animation-duration: 1.8s; }
+        .tg-dot.off::before,  .live-dot.off::before,
+        .tg-dot.off::after,   .live-dot.off::after  { animation-duration: 1.8s; }
+        .tg-dot.scan, .live-dot.scan { --dot-color: #f59e0b; animation-duration: 1.5s; }
+        .tg-dot.scan::before, .live-dot.scan::before,
+        .tg-dot.scan::after,  .live-dot.scan::after { animation-duration: 1.5s; }
+        .tg-dot.info, .live-dot.info { --dot-color: #38bdf8; }
+        .tg-dot.idle, .live-dot.idle { --dot-color: #94a3b8; animation-duration: 2.8s; }
+        .tg-dot.idle::after, .live-dot.idle::after { display: none; }
+
+        @keyframes dotBreathe {
+            0%, 100% { opacity: 0.35; transform: scale(0.84); }
+            50%      { opacity: 1;    transform: scale(1.08); }
+        }
+        @keyframes dotGlow {
+            0%, 100% { opacity: 0.12; transform: scale(0.75); }
+            50%      { opacity: 0.72; transform: scale(1.25); }
+        }
+        @keyframes dotRipple {
+            0%   { opacity: 0.65; transform: scale(1); }
+            75%  { opacity: 0;    transform: scale(2.45); }
+            100% { opacity: 0;    transform: scale(2.45); }
+        }
+        body.fast-mode .tg-dot, body.fast-mode .live-dot,
+        body.fast-mode .tg-dot::before, body.fast-mode .live-dot::before,
+        body.fast-mode .tg-dot::after, body.fast-mode .live-dot::after {
+            animation: none !important; will-change: auto !important;
+        }
+        body.fast-mode .tg-dot::before, body.fast-mode .live-dot::before,
+        body.fast-mode .tg-dot::after, body.fast-mode .live-dot::after {
+            display: none !important;
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .tg-dot, .live-dot, .tg-dot::before, .live-dot::before, .tg-dot::after, .live-dot::after {
+                animation: none !important;
+            }
+            .tg-dot::after, .live-dot::after { display: none !important; }
+        }
         .tg-status-note { display: block; font-size: 11px; font-weight: 500; color: var(--subtext); margin-top: 2px; }
         .home-session-btn {
             background: var(--surface-subtle); border: 1px solid var(--card-border); color: var(--text);
@@ -1642,7 +1698,7 @@
                     <strong id="profile-name" style="display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">User</strong>
                     <span id="profile-id" style="color: var(--subtext); font-size: 11px; font-family: 'JetBrains Mono', monospace;">ID: ...</span>
                 </div>
-                <span style="background: rgba(16,185,129,0.14); color: #10b981; border: 1px solid rgba(16,185,129,0.35); padding: 3px 9px; border-radius: 999px; font-size: 10px; font-weight: 800; flex-shrink: 0;">● ONLINE</span>
+                <span style="display: inline-flex; align-items: center; background: rgba(16,185,129,0.14); color: #10b981; border: 1px solid rgba(16,185,129,0.35); padding: 3px 10px; border-radius: 999px; font-size: 10px; font-weight: 800; flex-shrink: 0;"><span class="live-dot on"></span>ONLINE</span>
             </div>
             <!-- PWA Install Button -->
             <button id="pwa-install-btn" class="primary-btn" style="display: none; margin-bottom: 12px; padding: 10px;" onclick="triggerPwaInstall()">📲 Install as App</button>
@@ -1866,7 +1922,7 @@
                             </div>
                             <div style="min-width: 0;">
                                 <div class="srv-kpi-label">Telegram Session</div>
-                                <div class="srv-kpi-val" id="tg-status" style="font-size: 13.5px; margin-top: 3px;">Checking...</div>
+                                <div class="srv-kpi-val" id="tg-status" style="font-size: 13.5px; margin-top: 3px;"><span class="tg-dot info"></span>Checking...</div>
                             </div>
                         </div>
                         <button type="button" class="home-session-btn" onclick="switchView('settings', 'Settings'); switchSettingsTab('telegram');">Manage ➔</button>
@@ -2512,7 +2568,7 @@
 
                 <div class="card">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                        <h3 style="margin: 0; font-size: 16px; color: #fff;">🔴 Live Network Statistics</h3>
+                        <h3 style="margin: 0; font-size: 16px; color: var(--text); display: flex; align-items: center;"><span class="live-dot off"></span>Live Network Statistics</h3>
                     </div>
                     <div style="font-size: 12px; color: var(--subtext); margin-bottom: 15px;">Current & Recent Sessions</div>
                     
@@ -3595,7 +3651,7 @@
                                     <h3 style="margin: 0; font-size: 15.5px; color: #10b981;">✅ Telegram Session Connected</h3>
                                     <span style="font-size: 12px; color: var(--subtext);">Your account is authorized for restricted channels, scanners, and live watchers.</span>
                                 </div>
-                                <span style="background: rgba(16, 185, 129, 0.16); color: #10b981; border: 1px solid rgba(16,185,129,0.35); padding: 5px 12px; border-radius: 999px; font-size: 11px; font-weight: 800;">● ACTIVE</span>
+                                <span style="display: inline-flex; align-items: center; background: rgba(16, 185, 129, 0.16); color: #10b981; border: 1px solid rgba(16,185,129,0.35); padding: 5px 12px; border-radius: 999px; font-size: 11px; font-weight: 800;"><span class="live-dot on"></span>ACTIVE</span>
                             </div>
                             <button id="tg-logout-btn" class="srv-cmd-btn stop" style="width: 100%; margin-top: 16px;" onclick="tgLogout()">
                                 🛑 Terminate Telegram Session
@@ -4503,7 +4559,7 @@
                 const res = await fetch(`/api/network?user_id=${currentUser}`);
                 const data = await res.json();
                 if (data.status === 'success') {
-                    document.getElementById('net-active-count').innerText = `${data.active.length} ONLINE`;
+                    document.getElementById('net-active-count').innerHTML = `<span class="live-dot ${data.active.length > 0 ? 'on' : 'idle'}"></span>${data.active.length} ONLINE`;
                     document.getElementById('net-stat-live').innerText = data.active.length;
                     document.getElementById('net-stat-recent').innerText = data.recent.length;
                     document.getElementById('net-workers-count').innerText = `${data.worker_bots_count} worker bots handling parallel chunks`;
@@ -4519,7 +4575,7 @@
                                     <div style="font-weight: 800; color: #fff; font-size: 15px; display: flex; align-items: center; gap: 8px;">
                                         👤 ID: ${s.user_id}
                                     </div>
-                                    <div style="background: rgba(16, 185, 129, 0.15); color: #10b981; padding: 4px 10px; border-radius: 8px; font-size: 11px; font-weight: 800; border: 1px solid rgba(16,185,129,0.3);">ACTIVE</div>
+                                    <div style="display: inline-flex; align-items: center; background: rgba(16, 185, 129, 0.15); color: #10b981; padding: 4px 10px; border-radius: 8px; font-size: 11px; font-weight: 800; border: 1px solid rgba(16,185,129,0.3);"><span class="live-dot on"></span>ACTIVE</div>
                                 </div>
                                 <div style="color: var(--text); font-size: 13px; font-weight: 700; margin-bottom: 14px; display: flex; align-items: center; gap: 8px;">
                                     🎬 <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 90%; display: inline-block;" title="${s.filename}">${s.filename}</span>
@@ -10674,11 +10730,11 @@
                 return;
             }
             list.innerHTML = sources.map(s => {
-                let badgeColor = '#94a3b8', statusTxt = s.status || 'idle';
-                if (s.key === activeKey || s.status === 'scanning') { badgeColor = '#f59e0b'; statusTxt = `⏳ Scanning (msg #${s.resume_offset_id || 'start'})`; }
-                else if (s.completed) { badgeColor = '#10b981'; statusTxt = `✅ Completed (up to #${s.resume_offset_id || s.highest_msg_id || 0})`; }
-                else if (s.status === 'paused') { badgeColor = '#38bdf8'; statusTxt = `⏸ Paused @ #${s.resume_offset_id}`; }
-                else if (s.status === 'error') { badgeColor = '#ef4444'; statusTxt = `❌ Error: ${_escHtml(s.last_error || 'Check access')}`; }
+                let badgeColor = '#94a3b8', statusTxt = `<span class="live-dot idle"></span>${_escHtml(s.status || 'idle')}`;
+                if (s.key === activeKey || s.status === 'scanning') { badgeColor = '#f59e0b'; statusTxt = `<span class="live-dot scan"></span>Scanning (msg #${s.resume_offset_id || 'start'})`; }
+                else if (s.completed) { badgeColor = '#10b981'; statusTxt = `<span class="live-dot on"></span>Completed (up to #${s.resume_offset_id || s.highest_msg_id || 0})`; }
+                else if (s.status === 'paused') { badgeColor = '#38bdf8'; statusTxt = `<span class="live-dot info"></span>Paused @ #${s.resume_offset_id}`; }
+                else if (s.status === 'error') { badgeColor = '#ef4444'; statusTxt = `<span class="live-dot off"></span>Error: ${_escHtml(s.last_error || 'Check access')}`; }
 
                 const icon = s.topic_id ? '📂' : (s.chat_type === 'channel' ? '📢' : '👥');
                 const safeKey = _escHtml(s.key);
@@ -10780,8 +10836,8 @@
                 const badge = document.getElementById('music-status-badge');
                 if (d.scanning) {
                     badge.innerHTML = (d.flood_wait_sec > 0)
-                        ? `<span style="color:#fb7185;">🚦 FloodWait Cooldown (${d.flood_wait_sec}s)</span>`
-                        : `<span style="color:#f59e0b;">⏳ Scanning: ${d.active_source_title || '...'}</span>`;
+                        ? `<span style="color:#fb7185; display:inline-flex; align-items:center;"><span class="live-dot off"></span>FloodWait Cooldown (${d.flood_wait_sec}s)</span>`
+                        : `<span style="color:#f59e0b; display:inline-flex; align-items:center;"><span class="live-dot scan"></span>Scanning: ${_escHtml(d.active_source_title || '...')}</span>`;
                     if (!musicPollTimer && document.getElementById('view-music').classList.contains('active')) {
                         musicPollTimer = setInterval(() => {
                             if (document.getElementById('view-music').classList.contains('active')) loadMusicAddonConfig();
@@ -10791,8 +10847,8 @@
                 } else {
                     if (musicPollTimer) { clearInterval(musicPollTimer); musicPollTimer = null; }
                     badge.innerHTML = d.ready
-                        ? `<span style="color:#10b981;">✅ Online (${(d.sources || []).length} sources)</span>`
-                        : `<span style="color:#94a3b8;">⏸ Inactive</span>`;
+                        ? `<span style="color:#10b981; display:inline-flex; align-items:center;"><span class="live-dot on"></span>Online (${(d.sources || []).length} sources)</span>`
+                        : `<span style="color:#94a3b8; display:inline-flex; align-items:center;"><span class="live-dot idle"></span>Inactive</span>`;
                 }
 
                 _renderMusicSources(d.sources || [], d.active_source_key);
@@ -10944,11 +11000,11 @@
             }
             const catIcons = { movie: '🎬 MOVIES', series: '📺 SERIES', anime: '🎌 ANIME', asian_drama: '🎭 ASIAN DRAMAS', auto: '🤖 AUTO' };
             list.innerHTML = sources.map(s => {
-                let badgeColor = '#94a3b8', statusTxt = s.status || 'idle';
-                if (s.key === activeKey || s.status === 'scanning') { badgeColor = '#f59e0b'; statusTxt = `⏳ Scanning (msg #${s.resume_offset_id || 'start'})`; }
-                else if (s.completed) { badgeColor = '#10b981'; statusTxt = `✅ Completed (up to #${s.resume_offset_id || s.highest_msg_id || 0})`; }
-                else if (s.status === 'paused') { badgeColor = '#38bdf8'; statusTxt = `⏸ Paused @ #${s.resume_offset_id}`; }
-                else if (s.status === 'error') { badgeColor = '#ef4444'; statusTxt = `❌ Error: ${_escHtml(s.last_error || 'Check access')}`; }
+                let badgeColor = '#94a3b8', statusTxt = `<span class="live-dot idle"></span>${_escHtml(s.status || 'idle')}`;
+                if (s.key === activeKey || s.status === 'scanning') { badgeColor = '#f59e0b'; statusTxt = `<span class="live-dot scan"></span>Scanning (msg #${s.resume_offset_id || 'start'})`; }
+                else if (s.completed) { badgeColor = '#10b981'; statusTxt = `<span class="live-dot on"></span>Completed (up to #${s.resume_offset_id || s.highest_msg_id || 0})`; }
+                else if (s.status === 'paused') { badgeColor = '#38bdf8'; statusTxt = `<span class="live-dot info"></span>Paused @ #${s.resume_offset_id}`; }
+                else if (s.status === 'error') { badgeColor = '#ef4444'; statusTxt = `<span class="live-dot off"></span>Error: ${_escHtml(s.last_error || 'Check access')}`; }
 
                 const catBadge = catIcons[s.category || 'auto'] || '🤖 AUTO';
                 const safeKey = _escHtml(s.key);
@@ -11038,8 +11094,8 @@
                 const badge = document.getElementById('video-status-badge');
                 if (d.scanning) {
                     badge.innerHTML = d.flood_wait_sec > 0
-                        ? `<span style="color:#fb7185;">🚦 FloodWait (${d.flood_wait_sec}s)</span>`
-                        : `<span style="color:#f59e0b;">⏳ Scanning: ${d.active_source_title || '...'}</span>`;
+                        ? `<span style="color:#fb7185; display:inline-flex; align-items:center;"><span class="live-dot off"></span>FloodWait (${d.flood_wait_sec}s)</span>`
+                        : `<span style="color:#f59e0b; display:inline-flex; align-items:center;"><span class="live-dot scan"></span>Scanning: ${_escHtml(d.active_source_title || '...')}</span>`;
                     if (!videoPollTimer && document.getElementById('view-video').classList.contains('active')) {
                         videoPollTimer = setInterval(() => {
                             if (document.getElementById('view-video').classList.contains('active')) loadVideoAddonConfig();
@@ -11048,7 +11104,9 @@
                     }
                 } else {
                     if (videoPollTimer) { clearInterval(videoPollTimer); videoPollTimer = null; }
-                    badge.innerHTML = d.ready ? `<span style="color:#10b981;">✅ Online (${(d.sources || []).length} sources)</span>` : `<span style="color:#94a3b8;">⏸ Inactive</span>`;
+                    badge.innerHTML = d.ready
+                        ? `<span style="color:#10b981; display:inline-flex; align-items:center;"><span class="live-dot on"></span>Online (${(d.sources || []).length} sources)</span>`
+                        : `<span style="color:#94a3b8; display:inline-flex; align-items:center;"><span class="live-dot idle"></span>Inactive</span>`;
                 }
 
                 _renderVideoSources(d.sources || [], d.active_source_key);
