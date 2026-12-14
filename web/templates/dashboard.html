@@ -11,8 +11,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
-    <!-- 🟢 NEW: 3D Interactive WebGL Globe -->
-    <script src="https://unpkg.com/globe.gl"></script>
+    <!-- 3D Globe library is lazy-loaded on demand when World Explorer opens -->
     
     <!-- PWA Web App Meta Tags -->
     <link id="pwa-manifest" rel="manifest" href="/manifest.json">
@@ -339,7 +338,6 @@
         /* 📱 ULTRA-MOBILE RESPONSIVENESS */
         @media (max-width: 768px) {
             .filter-grid, .matrix-grid { grid-template-columns: 1fr; } /* Stack filters on small phones */
-            #view-globe > div { flex-direction: column; } /* Stack the 3D globe vertically */
             .task-row { flex-direction: column; align-items: stretch; text-align: left; }
             .task-row > .task-kill { width: 100%; text-align: center; margin-top: 10px; }
             
@@ -1244,6 +1242,93 @@
         .log-line-warn { color: #fbbf24; }
         .log-line-ok { color: #34d399; }
         .log-line-info { color: #7dd3fc; }
+
+        /* =========================================================
+           WORLD EXPLORER STUDIO (3D GLOBE + FAST 2D ATLAS)
+           ========================================================= */
+        .globe-search-wrap { position: relative; flex: 1; min-width: 200px; }
+        .globe-suggestions {
+            position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 60;
+            background: color-mix(in srgb, var(--bg) 95%, var(--card));
+            border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--card-border));
+            border-radius: 14px; max-height: 240px; overflow-y: auto; display: none;
+            box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
+        }
+        .globe-suggestions.show { display: block; }
+        .globe-sug-item {
+            padding: 10px 14px; font-size: 13px; color: var(--text); cursor: pointer;
+            display: flex; justify-content: space-between; align-items: center; gap: 8px;
+            border-bottom: 1px solid var(--card-border);
+        }
+        .globe-sug-item:last-child { border-bottom: none; }
+        .globe-sug-item:hover { background: var(--surface-hover); color: var(--accent); }
+
+        .globe-quick-row {
+            display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 10px;
+        }
+        .globe-workspace {
+            display: grid; grid-template-columns: 1fr; gap: 16px; align-items: start;
+        }
+        @media (min-width: 960px) {
+            .globe-workspace { grid-template-columns: minmax(0, 1.25fr) minmax(320px, 0.95fr); }
+        }
+        .globe-stage {
+            position: relative; padding: 0 !important; overflow: hidden;
+            height: clamp(320px, 50vh, 560px); background: #030712 !important;
+            display: flex; align-items: center; justify-content: center;
+        }
+        .globe-stage-hud {
+            position: absolute; top: 12px; left: 12px; right: 12px; z-index: 6;
+            display: flex; justify-content: space-between; align-items: center; gap: 8px;
+            pointer-events: none;
+        }
+        .globe-stage-hud button { pointer-events: auto; }
+        .globe-hud-btn {
+            background: rgba(15, 23, 42, 0.78); color: #f8fafc;
+            border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 10px;
+            padding: 6px 11px; font-size: 11px; font-weight: 700; cursor: pointer;
+            backdrop-filter: blur(8px); transition: all 0.16s ease;
+        }
+        .globe-hud-btn:hover { border-color: var(--accent); color: var(--accent); }
+        .globe-hud-btn.active { background: var(--accent); color: #fff; border-color: transparent; }
+
+        .globe-atlas-list {
+            display: none; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+            gap: 8px; max-height: clamp(320px, 50vh, 560px); overflow-y: auto; padding-right: 4px;
+        }
+        .globe-atlas-card {
+            background: var(--surface-subtle); border: 1px solid var(--card-border);
+            border-radius: 12px; padding: 10px 12px; cursor: pointer; text-align: left;
+            transition: all 0.16s ease; color: var(--text);
+        }
+        .globe-atlas-card:hover, .globe-atlas-card.active {
+            border-color: var(--accent); background: var(--surface-hover);
+        }
+
+        .globe-dossier {
+            max-height: clamp(460px, 68vh, 720px); overflow-y: auto;
+        }
+        .globe-clock-box {
+            display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+            background: var(--surface-subtle); border: 1px solid var(--card-border);
+            border-left: 3px solid var(--accent); border-radius: 14px; padding: 12px 14px; margin-bottom: 14px;
+        }
+        .globe-stat-grid {
+            display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px;
+        }
+        .globe-stat-tile {
+            background: var(--surface-subtle); border: 1px solid var(--card-border);
+            border-radius: 12px; padding: 10px 12px; min-width: 0;
+        }
+        .globe-stat-k { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.6px; color: var(--subtext); }
+        .globe-stat-v { font-size: 13px; font-weight: 700; color: var(--text); margin-top: 3px; word-break: break-word; }
+        .globe-border-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+        .globe-border-chip {
+            background: var(--surface-subtle); border: 1px solid var(--card-border);
+            color: var(--text); border-radius: 8px; padding: 4px 9px; font-size: 11px;
+            font-weight: 700; cursor: pointer; transition: all 0.15s ease;
+        }
+        .globe-border-chip:hover { border-color: var(--accent); color: var(--accent); }
     </style>
 </head>
 <body>
@@ -2060,45 +2145,127 @@
                 </div>
             </div>
 
-            <!-- 🟢 NEW: 3D WORLD GLOBE EXPLORER -->
+            <!-- 🌍 WORLD EXPLORER (3D GLOBE + FAST 2D ATLAS) -->
             <div id="view-globe" class="view-section">
-                <div class="section-title">
-                    <span>Interactive World Explorer</span>
-                </div>
-                
-                <div class="card" style="margin-bottom: 20px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-                    <input type="text" id="globe-search" placeholder="🔍 Search any country (e.g. India, Japan, France)..." style="flex: 1; padding: 14px 20px; border-radius: 14px; border: 1px solid var(--card-border); background: color-mix(in srgb, var(--bg) 60%, transparent); color: #fff; font-size: 14px; outline: none; backdrop-filter: blur(10px);">
-                    <button class="primary-btn" style="width: auto; padding: 0 25px;" onclick="searchGlobeCountry()">Search</button>
+                <div class="srv-hero">
+                    <div class="srv-hero-left">
+                        <div class="srv-hero-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                        </div>
+                        <div>
+                            <h2 class="srv-hero-title">World Explorer</h2>
+                            <div class="srv-hero-sub">Interactive 3D Globe • Live Clocks • Country Dossier & Wiki</div>
+                        </div>
+                    </div>
+                    <div class="srv-hero-right">
+                        <button type="button" class="srv-refresh-btn" id="globe-mode-btn" onclick="toggleGlobeMode()">🗺️ Fast 2D Atlas</button>
+                    </div>
                 </div>
 
-                <div style="display: flex; gap: 20px; flex-wrap: wrap; align-items: stretch;">
-                    <!-- The 3D Canvas -->
-                    <div id="globe-container" class="card" style="flex: 1 1 400px; min-height: 45vh; max-height: 70vh; padding: 0; overflow: hidden; position: relative; border-radius: 20px; display: flex; align-items: center; justify-content: center; background: #000;">
-                        <div id="globe-loading" style="position: absolute; z-index: 5; color: var(--accent); font-weight: bold; font-size: 16px; text-transform: uppercase; letter-spacing: 2px;">⏳ Booting Global Satellites...</div>
-                        <div id="globe-viz" style="width: 100%; height: 100%;"></div>
+                <!-- Search, Autocomplete & Quick Picks -->
+                <div class="card" style="margin-bottom: 16px;">
+                    <div class="srv-add-bar" style="margin-bottom: 0;">
+                        <div class="globe-search-wrap">
+                            <input type="text" id="globe-search" autocomplete="off" placeholder="🔍 Search any country (India, Japan, France, USA...)" oninput="renderGlobeSuggestions(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();searchGlobeCountry();}" style="width: 100%;">
+                            <div id="globe-suggestions" class="globe-suggestions"></div>
+                        </div>
+                        <button type="button" class="primary-btn srv-inline-btn" onclick="searchGlobeCountry()">🔍 Explore</button>
+                    </div>
+                    <div class="globe-quick-row">
+                        <span style="font-size: 11px; color: var(--subtext); font-weight: 700;">Quick jump:</span>
+                        <button type="button" class="log-pill" onclick="jumpToCountry('IN', 'India')">🇮🇳 India</button>
+                        <button type="button" class="log-pill" onclick="jumpToCountry('JP', 'Japan')">🇯🇵 Japan</button>
+                        <button type="button" class="log-pill" onclick="jumpToCountry('US', 'United States of America')">🇺🇸 USA</button>
+                        <button type="button" class="log-pill" onclick="jumpToCountry('GB', 'United Kingdom')">🇬🇧 UK</button>
+                        <button type="button" class="log-pill" onclick="jumpToCountry('FR', 'France')">🇫🇷 France</button>
+                        <button type="button" class="log-pill" onclick="jumpToCountry('DE', 'Germany')">🇩🇪 Germany</button>
+                        <button type="button" class="log-pill" onclick="jumpToCountry('BR', 'Brazil')">🇧🇷 Brazil</button>
+                    </div>
+                </div>
+
+                <div class="globe-workspace">
+                    <!-- Left: 3D Globe OR Fast 2D Atlas -->
+                    <div>
+                        <div id="globe-container" class="card globe-stage">
+                            <div class="globe-stage-hud">
+                                <div style="display: flex; gap: 6px;">
+                                    <button type="button" id="globe-spin-btn" class="globe-hud-btn active" onclick="toggleGlobeSpin()">🔄 Spin: ON</button>
+                                    <button type="button" class="globe-hud-btn" onclick="resetGlobeView()">🎯 Reset</button>
+                                </div>
+                                <span id="globe-status-tag" style="background: rgba(15,23,42,0.75); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.25); padding: 4px 10px; border-radius: 999px; font-size: 10.5px; font-weight: 700;">Tap any country</span>
+                            </div>
+                            <div id="globe-loading" style="position: absolute; z-index: 5; color: var(--accent); font-weight: 700; font-size: 13px; text-align: center; padding: 16px;">⏳ Loading lightweight 3D globe...</div>
+                            <div id="globe-viz" style="width: 100%; height: 100%;"></div>
+                        </div>
+
+                        <!-- Zero-GPU 2D Atlas Directory -->
+                        <div id="globe-atlas-wrap" class="card" style="display: none;">
+                            <div class="log-filter-pills" id="globe-continent-pills" style="margin-bottom: 12px;">
+                                <button type="button" class="log-pill active" onclick="filterAtlasContinent('All', this)">All</button>
+                                <button type="button" class="log-pill" onclick="filterAtlasContinent('Asia', this)">Asia</button>
+                                <button type="button" class="log-pill" onclick="filterAtlasContinent('Europe', this)">Europe</button>
+                                <button type="button" class="log-pill" onclick="filterAtlasContinent('Africa', this)">Africa</button>
+                                <button type="button" class="log-pill" onclick="filterAtlasContinent('Americas', this)">Americas</button>
+                                <button type="button" class="log-pill" onclick="filterAtlasContinent('Oceania', this)">Oceania</button>
+                            </div>
+                            <div id="globe-atlas-list" class="globe-atlas-list" style="display: grid;"></div>
+                        </div>
                     </div>
 
-                    <!-- The Information Panel -->
-                    <div id="country-data-panel" class="card" style="flex: 1 1 320px; max-height: 70vh; overflow-y: auto; display: none; padding: 30px;">
-                        <div style="text-align: center; margin-bottom: 20px;">
-                            <img id="c-flag" src="" style="width: 120px; border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); margin-bottom: 15px;">
-                            <h2 id="c-name" style="margin: 0 0 5px 0; color: #fff; font-size: 28px; text-shadow: 0 0 15px var(--glow);">Country Name</h2>
-                            <div id="c-time" style="color: var(--accent); font-weight: 900; font-size: 24px; font-family: monospace; letter-spacing: 1px; margin-top: 10px;">--:--:--</div>
-                            <div style="font-size: 11px; color: var(--subtext); text-transform: uppercase; font-weight: bold; margin-top: 4px;">Live Local Time</div>
+                    <!-- Right: Country Dossier Panel -->
+                    <div id="country-data-panel" class="card globe-dossier">
+                        <div id="globe-empty-state" class="srv-empty-notice" style="padding: 36px 18px;">
+                            <div style="font-size: 32px; margin-bottom: 8px;">🌍</div>
+                            <div style="font-weight: 800; color: var(--text); font-size: 15px; margin-bottom: 4px;">Select a Country to Inspect</div>
+                            <div style="font-size: 12px;">Tap anywhere on the 3D globe, use Quick Jump above, or switch to Fast 2D Atlas.</div>
                         </div>
 
-                        <div style="background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.05); border-radius: 16px; padding: 20px; margin-bottom: 20px;">
-                            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px;">
-                                <div><span style="color: var(--subtext); font-size: 11px; text-transform: uppercase;">Capital</span><div id="c-cap" style="color: #fff; font-size: 14px; font-weight: 700;">-</div></div>
-                                <div><span style="color: var(--subtext); font-size: 11px; text-transform: uppercase;">Region</span><div id="c-reg" style="color: #fff; font-size: 14px; font-weight: 700;">-</div></div>
-                                <div><span style="color: var(--subtext); font-size: 11px; text-transform: uppercase;">Population</span><div id="c-pop" style="color: #10b981; font-size: 14px; font-weight: 700;">-</div></div>
-                                <div><span style="color: var(--subtext); font-size: 11px; text-transform: uppercase;">Currencies</span><div id="c-curr" style="color: #f59e0b; font-size: 14px; font-weight: 700;">-</div></div>
+                        <div id="globe-dossier-body" style="display: none;">
+                            <div style="display: flex; align-items: center; gap: 14px; margin-bottom: 14px;">
+                                <img id="c-flag" src="" alt="Flag" style="width: 72px; height: 48px; object-fit: cover; border-radius: 8px; border: 1px solid var(--card-border); flex-shrink: 0; background: var(--surface-subtle);">
+                                <div style="min-width: 0; flex: 1;">
+                                    <h2 id="c-name" style="margin: 0; color: var(--text); font-size: clamp(18px, 1.8vw, 22px); font-weight: 800; line-height: 1.2;">Country Name</h2>
+                                    <div id="c-official" style="font-size: 11.5px; color: var(--subtext); margin-top: 2px;">-</div>
+                                </div>
                             </div>
-                            <div style="margin-top: 15px;"><span style="color: var(--subtext); font-size: 11px; text-transform: uppercase;">Languages</span><div id="c-lang" style="color: #fff; font-size: 14px; font-weight: 700;">-</div></div>
-                        </div>
 
-                        <h4 style="color: #fff; margin: 0 0 12px 0; font-size: 15px; border-bottom: 1px solid var(--card-border); padding-bottom: 8px;">📖 History & Current Details</h4>
-                        <div id="c-wiki" style="font-size: 13px; color: #cbd5e1; line-height: 1.6; text-align: justify;">Select a country on the globe to analyze data.</div>
+                            <!-- Live Clock & Timezone Switcher -->
+                            <div class="globe-clock-box">
+                                <div>
+                                    <div style="font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.7px; color: var(--subtext);">Live Local Time</div>
+                                    <div id="c-time" style="color: var(--accent); font-weight: 800; font-size: 22px; font-family: 'JetBrains Mono', monospace; line-height: 1.2; margin-top: 2px;">--:--:--</div>
+                                    <div id="c-date" style="font-size: 11px; color: var(--subtext); margin-top: 2px;">-</div>
+                                </div>
+                                <select id="c-tz-select" onchange="selectCountryTimezone(this.value)" style="display: none; max-width: 140px; padding: 7px 10px; border-radius: 10px; border: 1px solid var(--card-border); background: var(--bg); color: var(--text); font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 700;"></select>
+                                <span id="c-tz-badge" class="srv-chip info" style="font-family: 'JetBrains Mono', monospace;">UTC</span>
+                            </div>
+
+                            <!-- Key Metrics Grid -->
+                            <div class="globe-stat-grid">
+                                <div class="globe-stat-tile"><div class="globe-stat-k">🏛️ Capital</div><div id="c-cap" class="globe-stat-v">-</div></div>
+                                <div class="globe-stat-tile"><div class="globe-stat-k">🗺️ Region</div><div id="c-reg" class="globe-stat-v">-</div></div>
+                                <div class="globe-stat-tile"><div class="globe-stat-k">👥 Population</div><div id="c-pop" class="globe-stat-v" style="color: #10b981;">-</div></div>
+                                <div class="globe-stat-tile"><div class="globe-stat-k">📐 Area</div><div id="c-area" class="globe-stat-v">-</div></div>
+                                <div class="globe-stat-tile"><div class="globe-stat-k">💱 Currencies</div><div id="c-curr" class="globe-stat-v" style="color: #f59e0b;">-</div></div>
+                                <div class="globe-stat-tile"><div class="globe-stat-k">📞 Calling / TLD</div><div id="c-dial" class="globe-stat-v">-</div></div>
+                            </div>
+
+                            <div class="globe-stat-tile" style="margin-bottom: 12px;">
+                                <div class="globe-stat-k">🗣️ Languages</div>
+                                <div id="c-lang" class="globe-stat-v">-</div>
+                            </div>
+
+                            <div id="c-borders-wrap" class="globe-stat-tile" style="display: none; margin-bottom: 14px;">
+                                <div class="globe-stat-k">🧭 Neighboring Countries (Tap to Jump)</div>
+                                <div id="c-borders" class="globe-border-chips"></div>
+                            </div>
+
+                            <div style="display: flex; align-items: center; justify-content: space-between; margin: 14px 0 8px; border-bottom: 1px solid var(--card-border); padding-bottom: 6px;">
+                                <h4 style="color: var(--text); margin: 0; font-size: 13.5px;">📖 Overview & History</h4>
+                                <a id="c-maps-link" href="#" target="_blank" rel="noopener" style="display: none; font-size: 11px; font-weight: 700; color: var(--accent); text-decoration: none;">📍 Open Maps ↗</a>
+                            </div>
+                            <div id="c-wiki" style="font-size: 12.5px; color: var(--subtext); line-height: 1.65;">Select a country to load overview.</div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -3713,7 +3880,7 @@
             if (viewId === 'music') loadMusicAddonConfig();
             if (viewId === 'video') loadVideoAddonConfig();
             if (viewId === 'admin') { loadAdminUsers(); loadUpdateStatus(); }
-            if (viewId === 'globe') setTimeout(initWorldGlobe, 300);
+            if (typeof syncGlobeLifecycle === 'function') syncGlobeLifecycle(viewId === 'globe');
         }
         
         async function fetchNetworkStats() {
@@ -7558,119 +7725,438 @@
         }
 
         // ======================================================================
-        // 🌍 3D WORLD GLOBE (HIGH-RES UPGRADE) & GEO API ENGINE
+        // 🌍 WORLD EXPLORER (LAG-FREE 110m 3D GLOBE + 2D ATLAS + LIVE CLOCKS)
         // ======================================================================
         let myGlobe = null;
         let globalGeoData = [];
+        let globeGeoPromise = null;
+        let globeScriptPromise = null;
+        let globeSelectedFeature = null;
+        let globe2DMode = false;
+        let globeSpinEnabled = true;
+        let globeAtlasContinent = 'All';
+        let globeActiveFetchSeq = 0;
         let liveClockInterval = null;
+        const _countryDataCache = {};
 
-        async function initWorldGlobe() {
-            if (myGlobe) return; 
-            const container = document.getElementById('globe-viz');
-            
-            // 🟢 UPGRADE 1: 50m High-Resolution Dataset!
-            // This includes Mauritius, Andaman, Maldives, Seychelles, and tiny borders.
-            const GEOJSON_URL = 'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_admin_0_countries.geojson';
+        const _NON_INT_TZ = {
+            IN: 'UTC+05:30', LK: 'UTC+05:30', NP: 'UTC+05:45', IR: 'UTC+03:30',
+            AF: 'UTC+04:30', MM: 'UTC+06:30', VE: 'UTC-04:00', KP: 'UTC+09:00',
+            AU: 'UTC+10:00', NZ: 'UTC+12:00', JP: 'UTC+09:00', KR: 'UTC+09:00',
+            CN: 'UTC+08:00', SG: 'UTC+08:00', GB: 'UTC+00:00', FR: 'UTC+01:00',
+            DE: 'UTC+01:00', US: 'UTC-05:00', CA: 'UTC-05:00', RU: 'UTC+03:00',
+            BR: 'UTC-03:00', AE: 'UTC+04:00', SA: 'UTC+03:00',
+        };
 
-            try {
-                const res = await fetch(GEOJSON_URL);
-                const countries = await res.json();
-                globalGeoData = countries.features;
-
-                document.getElementById('globe-loading').style.display = 'none';
-
-                myGlobe = Globe()
-                    (container)
-                    .width(container.clientWidth)
-                    .height(container.clientHeight)
-                    // 🟢 UPGRADE 2: High-Res Satellite Topography (Shows Mountains, Rivers, Oceans, Deserts)
-                    .globeImageUrl('https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg')
-                    .bumpImageUrl('https://unpkg.com/three-globe/example/img/earth-topology.png')
-                    .backgroundImageUrl('https://unpkg.com/three-globe/example/img/night-sky.png')
-                    .lineHoverPrecision(0)
-                    .polygonsData(globalGeoData)
-                    .polygonAltitude(0.01)
-                    .polygonCapColor(() => 'rgba(56, 189, 248, 0.1)') // Made slightly more transparent so you can see the terrain underneath!
-                    .polygonSideColor(() => 'rgba(0, 0, 0, 0.5)')
-                    .polygonStrokeColor(() => '#38bdf8')
-                    .polygonLabel(({ properties: d }) => `
-                        <div style="background: rgba(0,0,0,0.85); padding: 8px 12px; border-radius: 8px; border: 1px solid var(--accent); color: white; font-family: 'Nunito', sans-serif; box-shadow: 0 5px 15px rgba(0,0,0,0.5);">
-                            <b style="font-size:14px; text-transform:uppercase; letter-spacing:1px;">${d.ADMIN}</b>
-                            <div style="font-size:10px; color:#94a3b8; margin-top:3px;">Click to Analyze</div>
-                        </div>
-                    `)
-                    .onPolygonHover(hoverD => myGlobe
-                        .polygonAltitude(d => d === hoverD ? 0.06 : 0.01)
-                        .polygonCapColor(d => d === hoverD ? 'rgba(244, 114, 182, 0.6)' : 'rgba(56, 189, 248, 0.1)')
-                    )
-                    .onPolygonClick(({ properties: d }) => {
-                        fetchCountryAnalytics(d.ISO_A2, d.ADMIN);
-                    });
-
-                // Auto-Rotate
-                myGlobe.controls().autoRotate = true;
-                myGlobe.controls().autoRotateSpeed = 0.5;
-
-                // Responsive
-                window.addEventListener('resize', () => {
-                    if (myGlobe) myGlobe.width(container.clientWidth).height(container.clientHeight);
-                });
-
-            } catch (err) {
-                console.error("Globe Boot Error:", err);
-                document.getElementById('globe-loading').innerText = "⚠️ Server connection to satellites failed.";
+        function _globeCleanIso(props, kind = 'a2') {
+            if (!props) return '';
+            const cands = kind === 'a2'
+                ? [props.ISO_A2_EH, props.ISO_A2, props.WB_A2]
+                : [props.ISO_A3_EH, props.ISO_A3, props.ADM0_A3, props.SOV_A3];
+            for (const c of cands) {
+                const s = String(c || '').trim().toUpperCase();
+                if (s && s !== '-99' && /^[A-Z]{2,3}$/.test(s)) return s;
             }
+            return '';
         }
 
-        // 🟢 FIX: The missing Live Clock calculation function!
+        function _globeFeatureCenter(feat) {
+            if (!feat) return { lat: 20, lng: 78 };
+            const p = feat.properties || {};
+            if (Number.isFinite(Number(p.LABEL_Y)) && Number.isFinite(Number(p.LABEL_X))) {
+                return { lat: Number(p.LABEL_Y), lng: Number(p.LABEL_X) };
+            }
+            const g = feat.geometry;
+            if (!g || !g.coordinates) return { lat: 20, lng: 0 };
+            let rings = [];
+            if (g.type === 'Polygon') rings = [g.coordinates[0]];
+            else if (g.type === 'MultiPolygon') rings = g.coordinates.map(poly => poly[0]);
+            let best = rings[0] || [];
+            for (const r of rings) {
+                if (r && r.length > best.length) best = r;
+            }
+            let minLat = 90, maxLat = -90, minLng = 180, maxLng = -180;
+            for (const pt of best) {
+                if (!Array.isArray(pt) || pt.length < 2) continue;
+                const [lng, lat] = pt;
+                if (lat < minLat) minLat = lat;
+                if (lat > maxLat) maxLat = lat;
+                if (lng < minLng) minLng = lng;
+                if (lng > maxLng) maxLng = lng;
+            }
+            return { lat: (minLat + maxLat) / 2, lng: (minLng + maxLng) / 2 };
+        }
+
+        function _loadGlobeLibrary() {
+            if (typeof Globe === 'function') return Promise.resolve();
+            if (globeScriptPromise) return globeScriptPromise;
+            const cdns = [
+                'https://cdn.jsdelivr.net/npm/globe.gl@2.35.1/dist/globe.gl.min.js',
+                'https://unpkg.com/globe.gl',
+            ];
+            globeScriptPromise = new Promise((resolve, reject) => {
+                let idx = 0;
+                const tryNext = () => {
+                    if (idx >= cdns.length) return reject(new Error('Globe.gl CDN unreachable'));
+                    const s = document.createElement('script');
+                    s.src = cdns[idx++];
+                    s.async = true;
+                    s.onload = () => (typeof Globe === 'function' ? resolve() : tryNext());
+                    s.onerror = () => tryNext();
+                    document.head.appendChild(s);
+                };
+                tryNext();
+            });
+            return globeScriptPromise;
+        }
+
+        async function _ensureGlobeGeoData() {
+            if (globalGeoData.length) return globalGeoData;
+            if (globeGeoPromise) return globeGeoPromise;
+            // Lightweight 110m Natural Earth dataset (~200 KB vs 8 MB 50m -> zero UI lag)
+            const urls = [
+                'https://cdn.jsdelivr.net/gh/nvkelso/natural-earth-vector@master/geojson/ne_110m_admin_0_countries.geojson',
+                'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_admin_0_countries.geojson',
+            ];
+            globeGeoPromise = (async () => {
+                for (const url of urls) {
+                    try {
+                        const res = await fetch(url);
+                        if (!res.ok) continue;
+                        const data = await res.json();
+                        if (Array.isArray(data?.features) && data.features.length) {
+                            globalGeoData = data.features.filter(f => (f.properties?.ADMIN || f.properties?.NAME));
+                            globalGeoData.forEach(f => { f._center = _globeFeatureCenter(f); });
+                            renderAtlasDirectory();
+                            return globalGeoData;
+                        }
+                    } catch (_) {}
+                }
+                return [];
+            })();
+            return globeGeoPromise;
+        }
+
+        function _parseUtcOffsetMinutes(tzStr) {
+            const m = String(tzStr || 'UTC').match(/UTC\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?/i);
+            if (!m) return 0;
+            const sign = m[1] === '-' ? -1 : 1;
+            return sign * (parseInt(m[2], 10) * 60 + parseInt(m[3] || '0', 10));
+        }
+
+        function _pickPrimaryTimezone(tzList, iso2, lng) {
+            if (!Array.isArray(tzList) || !tzList.length) {
+                if (iso2 && _NON_INT_TZ[iso2]) return _NON_INT_TZ[iso2];
+                const hrs = Math.max(-12, Math.min(14, Math.round((Number(lng) || 0) / 15)));
+                return hrs === 0 ? 'UTC+00:00' : `UTC${hrs > 0 ? '+' : '-'}${String(Math.abs(hrs)).padStart(2, '0')}:00`;
+            }
+            if (tzList.length === 1) return tzList[0];
+            if (iso2 && _NON_INT_TZ[iso2] && tzList.includes(_NON_INT_TZ[iso2])) return _NON_INT_TZ[iso2];
+            const targetMins = Math.round((Number(lng) || 0) / 15) * 60;
+            return tzList.reduce((best, tz) =>
+                Math.abs(_parseUtcOffsetMinutes(tz) - targetMins) < Math.abs(_parseUtcOffsetMinutes(best) - targetMins) ? tz : best
+            , tzList[0]);
+        }
+
         function updateLiveCountryTime(tzStr) {
             const timeEl = document.getElementById('c-time');
+            const dateEl = document.getElementById('c-date');
             if (!timeEl) return;
-            
             try {
-                // tzStr is usually like "UTC+05:30" or "UTC-04:00"
-                let offsetMs = 0;
-                if (tzStr && tzStr !== "UTC") {
-                    const match = tzStr.match(/UTC([+-])(\\d{2}):?(\\d{2})?/);
-                    if (match) {
-                        const sign = match[1] === '+' ? 1 : -1;
-                        const hours = parseInt(match[2], 10);
-                        const mins = parseInt(match[3] || '0', 10);
-                        offsetMs = sign * ((hours * 60 * 60) + (mins * 60)) * 1000;
-                    }
-                }
-                
-                // Calculate current time at that offset
-                const now = new Date();
-                const utcTime = now.getTime() + (now.getTimezoneOffset() * 60000);
-                const countryTime = new Date(utcTime + offsetMs);
-                
-                // Format HH:MM:SS
-                const hh = String(countryTime.getHours()).padStart(2, '0');
-                const mm = String(countryTime.getMinutes()).padStart(2, '0');
-                const ss = String(countryTime.getSeconds()).padStart(2, '0');
-                
+                const offsetMs = _parseUtcOffsetMinutes(tzStr) * 60 * 1000;
+                const d = new Date(Date.now() + offsetMs);
+                const hh = String(d.getUTCHours()).padStart(2, '0');
+                const mm = String(d.getUTCMinutes()).padStart(2, '0');
+                const ss = String(d.getUTCSeconds()).padStart(2, '0');
                 timeEl.innerText = `${hh}:${mm}:${ss}`;
-            } catch (e) {
-                timeEl.innerText = "--:--:--";
+                if (dateEl) {
+                    dateEl.innerText = new Intl.DateTimeFormat('en-US', {
+                        weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC'
+                    }).format(d);
+                }
+            } catch (_) {
+                timeEl.innerText = '--:--:--';
             }
         }
-        
-        // 🟢 FIX: Added the missing Search Function
-        function searchGlobeCountry() {
-            const query = document.getElementById('globe-search').value.trim().toLowerCase();
-            if (!query) return;
-            
-            // Search local GeoJSON to grab ISO code if possible
-            const country = globalGeoData.find(d => 
-                (d.properties.ADMIN && d.properties.ADMIN.toLowerCase().includes(query)) || 
-                (d.properties.ISO_A2 && d.properties.ISO_A2.toLowerCase() === query)
-            );
-            
-            if (country) {
-                fetchCountryAnalytics(country.properties.ISO_A2, country.properties.ADMIN);
+
+        function selectCountryTimezone(tzStr) {
+            if (liveClockInterval) clearInterval(liveClockInterval);
+            const badge = document.getElementById('c-tz-badge');
+            if (badge) badge.innerText = tzStr || 'UTC';
+            updateLiveCountryTime(tzStr);
+            liveClockInterval = setInterval(() => updateLiveCountryTime(tzStr), 1000);
+        }
+
+        function syncGlobeLifecycle(isOpen) {
+            if (isOpen) {
+                if (document.body.classList.contains('fast-mode') && !myGlobe && !globe2DMode) {
+                    toggleGlobeMode(true);
+                } else if (!globe2DMode) {
+                    setTimeout(() => {
+                        initWorldGlobe();
+                        if (myGlobe) {
+                            try { myGlobe.resumeAnimation(); } catch (_) {}
+                            resizeGlobeEngine();
+                        }
+                    }, 80);
+                } else {
+                    _ensureGlobeGeoData();
+                }
             } else {
-                fetchCountryAnalytics("-99", query);
+                if (myGlobe) {
+                    try { myGlobe.pauseAnimation(); } catch (_) {}
+                }
+                if (liveClockInterval) {
+                    clearInterval(liveClockInterval);
+                    liveClockInterval = null;
+                }
+            }
+        }
+
+        function toggleGlobeMode(force2D = null) {
+            globe2DMode = force2D !== null ? Boolean(force2D) : !globe2DMode;
+            const gBox = document.getElementById('globe-container');
+            const aBox = document.getElementById('globe-atlas-wrap');
+            const btn = document.getElementById('globe-mode-btn');
+            if (gBox) gBox.style.display = globe2DMode ? 'none' : 'flex';
+            if (aBox) aBox.style.display = globe2DMode ? 'block' : 'none';
+            if (btn) btn.innerText = globe2DMode ? '🌍 Switch to 3D Globe' : '🗺️ Fast 2D Atlas';
+
+            if (globe2DMode) {
+                if (myGlobe) { try { myGlobe.pauseAnimation(); } catch (_) {} }
+                _ensureGlobeGeoData().then(renderAtlasDirectory);
+            } else {
+                initWorldGlobe().then(() => {
+                    if (myGlobe) { try { myGlobe.resumeAnimation(); } catch (_) {} }
+                    setTimeout(resizeGlobeEngine, 80);
+                });
+            }
+        }
+
+        function toggleGlobeSpin() {
+            globeSpinEnabled = !globeSpinEnabled;
+            const btn = document.getElementById('globe-spin-btn');
+            if (btn) {
+                btn.innerText = globeSpinEnabled ? '🔄 Spin: ON' : '⏸ Spin: OFF';
+                btn.classList.toggle('active', globeSpinEnabled);
+            }
+            if (myGlobe) myGlobe.controls().autoRotate = globeSpinEnabled;
+        }
+
+        function resetGlobeView() {
+            globeSelectedFeature = null;
+            if (myGlobe) {
+                myGlobe.polygonAltitude(0.008);
+                myGlobe.pointOfView({ lat: 20, lng: 78, altitude: 2.2 }, 700);
+                myGlobe.controls().autoRotate = globeSpinEnabled;
+            }
+        }
+
+        function filterAtlasContinent(cont, btnEl) {
+            globeAtlasContinent = cont;
+            document.querySelectorAll('#globe-continent-pills .log-pill').forEach(b => b.classList.toggle('active', b === btnEl));
+            renderAtlasDirectory();
+        }
+
+        function renderAtlasDirectory() {
+            const el = document.getElementById('globe-atlas-list');
+            if (!el || !globalGeoData.length) return;
+            const q = (document.getElementById('globe-search')?.value || '').trim().toLowerCase();
+            const list = globalGeoData
+                .filter(f => {
+                    const p = f.properties || {};
+                    const cont = String(p.CONTINENT || '');
+                    const matchCont = globeAtlasContinent === 'All'
+                        || (globeAtlasContinent === 'Americas' ? cont.includes('America') : cont === globeAtlasContinent);
+                    const name = String(p.ADMIN || p.NAME || '').toLowerCase();
+                    return matchCont && (!q || name.includes(q));
+                })
+                .sort((a, b) => String(a.properties?.ADMIN || '').localeCompare(String(b.properties?.ADMIN || '')));
+
+            el.innerHTML = list.map(f => {
+                const p = f.properties || {};
+                const iso2 = _globeCleanIso(p, 'a2') || _globeCleanIso(p, 'a3');
+                const nm = p.ADMIN || p.NAME || 'Unknown';
+                const safeNm = _escHtml(nm);
+                const jsNm = nm.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+                return `<button type="button" class="globe-atlas-card" onclick="jumpToCountry('${iso2}', '${jsNm}')">
+                    <div style="font-size: 12.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${safeNm}</div>
+                    <div style="font-size: 10px; color: var(--subtext); margin-top: 2px;">${_escHtml(p.SUBREGION || p.CONTINENT || '')}</div>
+                </button>`;
+            }).join('') || '<div style="color: var(--subtext); font-size: 12px;">No matching countries.</div>';
+        }
+
+        function renderGlobeSuggestions(val) {
+            const box = document.getElementById('globe-suggestions');
+            if (globe2DMode) renderAtlasDirectory();
+            if (!box) return;
+            const q = String(val || '').trim().toLowerCase();
+            if (q.length < 1 || !globalGeoData.length) {
+                box.classList.remove('show');
+                box.innerHTML = '';
+                return;
+            }
+            const hits = globalGeoData
+                .filter(f => {
+                    const p = f.properties || {};
+                    const nm = String(p.ADMIN || p.NAME || '').toLowerCase();
+                    const a2 = _globeCleanIso(p, 'a2').toLowerCase();
+                    const a3 = _globeCleanIso(p, 'a3').toLowerCase();
+                    return nm.includes(q) || a2 === q || a3 === q;
+                })
+                .sort((a, b) => {
+                    const an = String(a.properties?.ADMIN || '').toLowerCase();
+                    const bn = String(b.properties?.ADMIN || '').toLowerCase();
+                    return (an.startsWith(q) ? 0 : 1) - (bn.startsWith(q) ? 0 : 1) || an.localeCompare(bn);
+                })
+                .slice(0, 8);
+
+            if (!hits.length) {
+                box.classList.remove('show');
+                return;
+            }
+            box.innerHTML = hits.map(f => {
+                const p = f.properties || {};
+                const iso = _globeCleanIso(p, 'a2') || _globeCleanIso(p, 'a3');
+                const nm = p.ADMIN || p.NAME;
+                const jsNm = nm.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+                return `<div class="globe-sug-item" onclick="jumpToCountry('${iso}', '${jsNm}')">
+                    <span><b>${_escHtml(nm)}</b></span>
+                    <span style="font-size: 11px; color: var(--subtext);">${_escHtml(p.CONTINENT || iso)}</span>
+                </div>`;
+            }).join('');
+            box.classList.add('show');
+        }
+
+        document.addEventListener('click', (e) => {
+            if (!e.target.closest('.globe-search-wrap')) {
+                document.getElementById('globe-suggestions')?.classList.remove('show');
+            }
+        });
+
+        async function initWorldGlobe() {
+            const container = document.getElementById('globe-viz');
+            const loader = document.getElementById('globe-loading');
+            if (!container) return;
+
+            await _ensureGlobeGeoData();
+            if (myGlobe) {
+                resizeGlobeEngine();
+                return;
+            }
+            if (loader) {
+                loader.style.display = 'block';
+                loader.innerText = '⏳ Loading lightweight 3D globe...';
+            }
+
+            try {
+                await _loadGlobeLibrary();
+                if (myGlobe) return;
+
+                const box = document.getElementById('globe-container');
+                const w = Math.max(280, box?.clientWidth || 360);
+                const h = Math.max(300, box?.clientHeight || 380);
+                const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#38bdf8';
+
+                myGlobe = Globe({ animateIn: false })(container)
+                    .width(w)
+                    .height(h)
+                    .globeImageUrl('https://cdn.jsdelivr.net/npm/three-globe/example/img/earth-blue-marble.jpg')
+                    .backgroundColor('#030712')
+                    .showAtmosphere(true)
+                    .atmosphereColor(accent)
+                    .atmosphereAltitude(0.14)
+                    .polygonsData(globalGeoData)
+                    .polygonsTransitionDuration(220)
+                    .polygonAltitude(d => d === globeSelectedFeature ? 0.045 : 0.008)
+                    .polygonCapColor(d => d === globeSelectedFeature ? 'rgba(56, 189, 248, 0.55)' : 'rgba(56, 189, 248, 0.08)')
+                    .polygonSideColor(() => 'rgba(15, 23, 42, 0.45)')
+                    .polygonStrokeColor(() => 'rgba(125, 211, 252, 0.65)')
+                    .polygonLabel(({ properties: p }) =>
+                        `<div style="background:rgba(11,15,25,0.92);padding:6px 10px;border-radius:8px;border:1px solid ${accent};color:#f8fafc;font-size:12px;font-weight:700;">${_escHtml(p.ADMIN || p.NAME)}</div>`
+                    )
+                    .onPolygonClick((feat) => {
+                        if (!feat) return;
+                        const p = feat.properties || {};
+                        const iso = _globeCleanIso(p, 'a2') || _globeCleanIso(p, 'a3');
+                        selectGlobeFeature(feat);
+                        fetchCountryAnalytics(iso, p.ADMIN || p.NAME, feat);
+                    });
+
+                // Cap GPU pixel ratio to prevent lag on 3x Retina/AMOLED phones
+                try {
+                    myGlobe.renderer().setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+                } catch (_) {}
+
+                myGlobe.controls().autoRotate = globeSpinEnabled;
+                myGlobe.controls().autoRotateSpeed = 0.45;
+                myGlobe.controls().enableDamping = true;
+                myGlobe.pointOfView({ lat: 20, lng: 78, altitude: 2.2 }, 0);
+
+                if (loader) loader.style.display = 'none';
+            } catch (err) {
+                console.warn('3D Globe init failed, switching to Fast 2D Atlas:', err);
+                if (loader) loader.innerText = '⚠️ WebGL unavailable — switched to Fast 2D Atlas.';
+                toggleGlobeMode(true);
+            }
+        }
+
+        function selectGlobeFeature(feat) {
+            globeSelectedFeature = feat || null;
+            if (!myGlobe || !feat) return;
+            const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#38bdf8';
+            myGlobe
+                .polygonAltitude(d => d === globeSelectedFeature ? 0.045 : 0.008)
+                .polygonCapColor(d => d === globeSelectedFeature ? accent : 'rgba(56, 189, 248, 0.08)');
+            const c = feat._center || _globeFeatureCenter(feat);
+            if (c) myGlobe.pointOfView({ lat: c.lat, lng: c.lng, altitude: 1.65 }, 750);
+            myGlobe.controls().autoRotate = false;
+            globeSpinEnabled = false;
+            const sBtn = document.getElementById('globe-spin-btn');
+            if (sBtn) { sBtn.innerText = '⏸ Spin: OFF'; sBtn.classList.remove('active'); }
+        }
+
+        async function jumpToCountry(codeOrIso, nameHint) {
+            document.getElementById('globe-suggestions')?.classList.remove('show');
+            const input = document.getElementById('globe-search');
+            if (input && nameHint) input.value = nameHint;
+            await _ensureGlobeGeoData();
+            const codeU = String(codeOrIso || '').toUpperCase();
+            const nameL = String(nameHint || '').toLowerCase();
+            const feat = globalGeoData.find(f => {
+                const p = f.properties || {};
+                const a2 = _globeCleanIso(p, 'a2');
+                const a3 = _globeCleanIso(p, 'a3');
+                return (codeU && (a2 === codeU || a3 === codeU))
+                    || (nameL && String(p.ADMIN || p.NAME || '').toLowerCase() === nameL);
+            }) || globalGeoData.find(f => nameL && String(f.properties?.ADMIN || '').toLowerCase().includes(nameL));
+
+            if (feat) selectGlobeFeature(feat);
+            const p = feat?.properties || {};
+            const resolvedIso = _globeCleanIso(p, 'a2') || _globeCleanIso(p, 'a3') || codeU;
+            const resolvedName = p.ADMIN || p.NAME || nameHint || codeU;
+            await fetchCountryAnalytics(resolvedIso, resolvedName, feat || null);
+        }
+
+        async function searchGlobeCountry() {
+            const query = (document.getElementById('globe-search')?.value || '').trim();
+            if (!query) return;
+            document.getElementById('globe-suggestions')?.classList.remove('show');
+            await _ensureGlobeGeoData();
+            const q = query.toLowerCase();
+            const feat = globalGeoData.find(f => {
+                const p = f.properties || {};
+                return String(p.ADMIN || p.NAME || '').toLowerCase() === q
+                    || _globeCleanIso(p, 'a2').toLowerCase() === q
+                    || _globeCleanIso(p, 'a3').toLowerCase() === q;
+            }) || globalGeoData.find(f => String(f.properties?.ADMIN || f.properties?.NAME || '').toLowerCase().includes(q));
+
+            if (feat) {
+                const p = feat.properties || {};
+                selectGlobeFeature(feat);
+                await fetchCountryAnalytics(_globeCleanIso(p, 'a2') || _globeCleanIso(p, 'a3'), p.ADMIN || p.NAME, feat);
+            } else {
+                await fetchCountryAnalytics('', query, null);
             }
         }
 
@@ -8430,147 +8916,191 @@
             switchIndiaLanguage(savedLang);
         }, 200);
 
-        // 🟢 FIX: Dynamic WebGL Resizer
+        let _globeResizeTimer = null;
         function resizeGlobeEngine() {
             const container = document.getElementById('globe-container');
-            if (myGlobe && container) {
+            if (myGlobe && container && container.clientWidth > 0 && container.clientHeight > 0) {
                 myGlobe.width(container.clientWidth);
                 myGlobe.height(container.clientHeight);
             }
         }
-        
-        // Ensure globe resizes if user rotates tablet/phone
-        window.addEventListener('resize', resizeGlobeEngine);
+        window.addEventListener('resize', () => {
+            clearTimeout(_globeResizeTimer);
+            _globeResizeTimer = setTimeout(resizeGlobeEngine, 120);
+        });
 
-        async function fetchCountryAnalytics(isoCode, countryName) {
-            const panel = document.getElementById('country-data-panel');
-            panel.style.display = 'block';
-            
-            // Trigger resize immediately, and again after DOM settles (fixes iPad squishing)
-            resizeGlobeEngine();
-            setTimeout(resizeGlobeEngine, 150);
-
-            document.getElementById('c-name').innerText = "Scanning Data...";
-            document.getElementById('c-wiki').innerHTML = '<span style="color:var(--accent);">Fetching geopolitical records...</span>';
-            
-            if (myGlobe) myGlobe.controls().autoRotate = false;
-
-            let countryData = null;
-
-            // 🟢 MULTI-TIER API FALLBACK ENGINE
-            // Tries v3.1 Direct -> v2 Direct -> Python Backend Proxy
-            const apiEndpoints = [
-                isoCode !== "-99" ? "https://restcountries.com/v3.1/alpha/" + isoCode : "https://restcountries.com/v3.1/name/" + encodeURIComponent(countryName) + "?fullText=true",
-                isoCode !== "-99" ? "https://restcountries.com/v2/alpha/" + isoCode : "https://restcountries.com/v2/name/" + encodeURIComponent(countryName) + "?fullText=true",
-                "/api/proxy/country?iso=" + (isoCode || '') + "&name=" + encodeURIComponent(countryName)
-            ];
-
-            for (let url of apiEndpoints) {
-                try {
-                    const res = await fetch(url);
-                    if (!res.ok) continue; // Skip to next API if this one blocks us
-                    
-                    const rawJson = await res.json();
-                    
-                    let parsedData = null;
-                    if (Array.isArray(rawJson) && rawJson.length > 0) {
-                        parsedData = rawJson[0];
-                    } else if (typeof rawJson === 'object' && rawJson !== null && !Array.isArray(rawJson)) {
-                        parsedData = rawJson;
-                    }
-                    
-                    // If we got valid data, break the loop!
-                    if (parsedData && (parsedData.name || parsedData.capital)) {
-                        countryData = parsedData;
-                        break; 
-                    }
-                } catch (err) {
-                    console.warn("API Endpoint Failed, trying next:", url);
-                }
-            }
-
-            // 🟢 FORGIVING DATA PARSER
-            if (countryData) {
-                // Handle naming differences between API v2 and v3.1
-                const cName = (countryData.name && countryData.name.common) ? countryData.name.common : (countryData.name || countryName);
-                const cCap = countryData.capital ? (Array.isArray(countryData.capital) ? countryData.capital[0] : countryData.capital) : 'N/A';
-                const cPop = countryData.population ? countryData.population.toLocaleString() : 'N/A';
-                
-                let cReg = countryData.region || '';
-                if (countryData.subregion) cReg += ' (' + countryData.subregion + ')';
-                
-                // Safely extract Languages (v2 uses arrays, v3 uses objects)
-                let cLang = 'Unknown';
-                if (countryData.languages) {
-                    if (Array.isArray(countryData.languages)) {
-                        cLang = countryData.languages.map(l => l.name).join(', ');
-                    } else {
-                        cLang = Object.values(countryData.languages).join(', ');
-                    }
-                }
-                
-                // Safely extract Currencies
-                let cCurr = 'Unknown';
-                if (countryData.currencies) {
-                    if (Array.isArray(countryData.currencies)) {
-                        cCurr = countryData.currencies.map(c => c.name + (c.symbol ? ' ('+c.symbol+')' : '')).join(', ');
-                    } else {
-                        cCurr = Object.values(countryData.currencies).map(c => c.name + (c.symbol ? ' ('+c.symbol+')' : '')).join(', ');
-                    }
-                }
-
-                // Safely extract Flags
-                const cFlag = (countryData.flags && countryData.flags.svg) || (countryData.flags && countryData.flags.png) || countryData.flag || "https://cdn-icons-png.flaticon.com/512/44/44386.png";
-
-                // Update UI
-                document.getElementById('c-flag').src = cFlag;
-                document.getElementById('c-name').innerText = cName;
-                document.getElementById('c-cap').innerText = cCap;
-                document.getElementById('c-reg').innerText = cReg;
-                document.getElementById('c-pop').innerText = cPop;
-                document.getElementById('c-lang').innerText = cLang;
-                document.getElementById('c-curr').innerText = cCurr;
-
-                // Timezone Clock
-                clearInterval(liveClockInterval);
-                if (countryData.timezones && countryData.timezones.length > 0) {
-                    const primaryTz = countryData.timezones[0];
-                    updateLiveCountryTime(primaryTz);
-                    liveClockInterval = setInterval(() => updateLiveCountryTime(primaryTz), 1000);
-                } else {
-                    document.getElementById('c-time').innerText = "Time Unknown";
-                }
-            } else {
-                // Ultimate Fallback if ALL 3 APIs fail or your network drops entirely
-                document.getElementById('c-name').innerText = countryName;
-                document.getElementById('c-cap').innerText = "Unavailable";
-                document.getElementById('c-pop').innerText = "Unavailable";
-                document.getElementById('c-reg').innerText = "Unavailable";
-                document.getElementById('c-curr').innerText = "Unavailable";
-                document.getElementById('c-lang').innerText = "Unavailable";
-                document.getElementById('c-time').innerText = "--:--:--";
-                document.getElementById('c-flag').src = "https://cdn-icons-png.flaticon.com/512/44/44386.png"; 
-            }
-
-            // 🟢 BLOCK 2: Fetch Wikipedia via Backend Proxy
+        async function _fetchWithTimeout(url, ms = 7000) {
+            const ctrl = new AbortController();
+            const t = setTimeout(() => ctrl.abort(), ms);
             try {
-                const wikiQuery = countryData ? ((countryData.name && countryData.name.common) ? countryData.name.common : countryData.name) : countryName;
-                const wikiRes = await fetch('/api/proxy/wiki?q=' + encodeURIComponent(wikiQuery));
-                
-                if (wikiRes.ok) {
-                    const wikiData = await wikiRes.json();
-                    if (wikiData.type !== "disambiguation" && wikiData.extract) {
-                        const pageUrl = (wikiData.content_urls && wikiData.content_urls.desktop) ? wikiData.content_urls.desktop.page : 'https://en.wikipedia.org/wiki/' + encodeURIComponent(wikiQuery);
-                        document.getElementById('c-wiki').innerHTML = '<p>' + wikiData.extract + '</p><a href="' + pageUrl + '" target="_blank" style="color: var(--accent); text-decoration: none; font-weight: bold; font-size: 11px; text-transform: uppercase; border: 1px solid var(--accent); padding: 5px 10px; border-radius: 6px; display: inline-block; margin-top: 10px;">Read Full Wikipedia Article</a>';
-                    } else {
-                        document.getElementById('c-wiki').innerText = "Wikipedia summary requires disambiguation.";
-                    }
-                } else {
-                    document.getElementById('c-wiki').innerText = "Detailed Wikipedia historical records currently unavailable.";
-                }
-            } catch (err) {
-                document.getElementById('c-wiki').innerText = "Detailed Wikipedia historical records currently unavailable.";
+                return await fetch(url, { signal: ctrl.signal });
+            } finally {
+                clearTimeout(t);
             }
+        }
+
+        async function fetchCountryAnalytics(isoCode, countryName, feature = null) {
+            const seq = ++globeActiveFetchSeq;
+            const emptyEl = document.getElementById('globe-empty-state');
+            const bodyEl = document.getElementById('globe-dossier-body');
+            if (emptyEl) emptyEl.style.display = 'none';
+            if (bodyEl) bodyEl.style.display = 'block';
+
+            const cleanIso = /^[A-Z]{2,3}$/.test(String(isoCode || '').toUpperCase()) ? String(isoCode).toUpperCase() : '';
+            const props = feature?.properties || {};
+            const fallbackName = countryName || props.ADMIN || props.NAME || cleanIso || 'Unknown';
+            const cacheKey = (cleanIso || fallbackName).toLowerCase();
+
+            document.getElementById('c-name').innerText = fallbackName;
+            document.getElementById('c-official').innerText = props.FORMAL_EN || 'Loading details...';
+            document.getElementById('c-wiki').innerHTML = '<span style="color:var(--accent);">⏳ Loading country records & Wikipedia summary...</span>';
+            document.getElementById('c-borders-wrap').style.display = 'none';
+
+            const statusTag = document.getElementById('globe-status-tag');
+            if (statusTag) statusTag.innerText = `📍 ${fallbackName}`;
+
+            // Smoothly scroll dossier into view on narrow phones when tapping the globe
+            if (window.innerWidth < 960) {
+                document.getElementById('country-data-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+
+            let countryData = _countryDataCache[cacheKey] || null;
+            if (!countryData) {
+                const fields = 'name,cca2,cca3,capital,region,subregion,population,area,languages,currencies,flags,timezones,borders,idd,tld,latlng,capitalInfo,maps';
+                const endpoints = [];
+                if (cleanIso) endpoints.push(`https://restcountries.com/v3.1/alpha/${encodeURIComponent(cleanIso)}?fields=${fields}`);
+                endpoints.push(`https://restcountries.com/v3.1/name/${encodeURIComponent(fallbackName)}?fields=${fields}`);
+                endpoints.push(`/api/proxy/country?iso=${encodeURIComponent(cleanIso)}&name=${encodeURIComponent(fallbackName)}`);
+
+                for (const url of endpoints) {
+                    try {
+                        const res = await _fetchWithTimeout(url, 6500);
+                        if (!res.ok) continue;
+                        const rawJson = await res.json();
+                        const parsed = Array.isArray(rawJson) ? rawJson[0] : (rawJson && typeof rawJson === 'object' ? rawJson : null);
+                        if (parsed && (parsed.name || parsed.capital)) {
+                            countryData = parsed;
+                            _countryDataCache[cacheKey] = parsed;
+                            break;
+                        }
+                    } catch (_) {}
+                }
+            }
+            if (seq !== globeActiveFetchSeq) return;
+
+            const cName = countryData?.name?.common || (typeof countryData?.name === 'string' ? countryData.name : fallbackName);
+            const cOfficial = countryData?.name?.official || props.FORMAL_EN || '';
+            const cIso2 = (countryData?.cca2 || (cleanIso.length === 2 ? cleanIso : _globeCleanIso(props, 'a2')) || '').toUpperCase();
+            const cCap = countryData?.capital ? (Array.isArray(countryData.capital) ? countryData.capital.join(', ') : countryData.capital) : 'N/A';
+            const popNum = Number(countryData?.population ?? props.POP_EST ?? 0);
+            const cPop = popNum > 0 ? popNum.toLocaleString() : 'N/A';
+            const areaNum = Number(countryData?.area || 0);
+            const cArea = areaNum > 0 ? `${areaNum.toLocaleString()} km²` : 'N/A';
+            const cReg = [countryData?.region || props.CONTINENT, countryData?.subregion || props.SUBREGION].filter(Boolean).join(' • ') || 'N/A';
+
+            let cLang = 'N/A';
+            if (countryData?.languages) {
+                cLang = Array.isArray(countryData.languages)
+                    ? countryData.languages.map(l => l.name || l).join(', ')
+                    : Object.values(countryData.languages).join(', ');
+            }
+
+            let cCurr = 'N/A';
+            if (countryData?.currencies) {
+                const vals = Array.isArray(countryData.currencies) ? countryData.currencies : Object.values(countryData.currencies);
+                cCurr = vals.map(c => `${c.name || ''}${c.symbol ? ` (${c.symbol})` : ''}`.trim()).filter(Boolean).join(', ') || 'N/A';
+            }
+
+            let dialStr = '';
+            if (countryData?.idd?.root) {
+                const suf = (countryData.idd.suffixes || [])[0] || '';
+                dialStr = `${countryData.idd.root}${countryData.idd.suffixes?.length === 1 ? suf : ''}`;
+            }
+            const tldStr = Array.isArray(countryData?.tld) && countryData.tld.length ? countryData.tld[0] : '';
+            const cDial = [dialStr, tldStr].filter(Boolean).join(' • ') || 'N/A';
+
+            const flagUrl = countryData?.flags?.svg || countryData?.flags?.png
+                || (cIso2 ? `https://flagcdn.com/w160/${cIso2.toLowerCase()}.png` : '');
+
+            const flagEl = document.getElementById('c-flag');
+            if (flagEl) {
+                flagEl.style.display = flagUrl ? 'block' : 'none';
+                if (flagUrl) flagEl.src = flagUrl;
+            }
+            document.getElementById('c-name').innerText = cName;
+            document.getElementById('c-official').innerText = cOfficial && cOfficial !== cName ? cOfficial : cReg;
+            document.getElementById('c-cap').innerText = cCap;
+            document.getElementById('c-reg').innerText = cReg;
+            document.getElementById('c-pop').innerText = cPop;
+            document.getElementById('c-area').innerText = cArea;
+            document.getElementById('c-curr').innerText = cCurr;
+            document.getElementById('c-dial').innerText = cDial;
+            document.getElementById('c-lang').innerText = cLang;
+
+            const mapsLink = document.getElementById('c-maps-link');
+            const latlng = countryData?.capitalInfo?.latlng || countryData?.latlng || (feature?._center ? [feature._center.lat, feature._center.lng] : null);
+            if (mapsLink) {
+                const gUrl = countryData?.maps?.googleMaps || (latlng ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(cName)}` : '');
+                if (gUrl) { mapsLink.href = gUrl; mapsLink.style.display = 'inline'; }
+                else mapsLink.style.display = 'none';
+            }
+
+            // Live Clock + Multi-Timezone Switcher (picks capital/centroid zone, never Tahiti for France!)
+            const refLng = latlng ? latlng[1] : (feature?._center?.lng ?? 0);
+            const tzList = Array.isArray(countryData?.timezones) ? countryData.timezones.filter(Boolean) : [];
+            const primaryTz = _pickPrimaryTimezone(tzList, cIso2, refLng);
+            const tzSel = document.getElementById('c-tz-select');
+            const tzBadge = document.getElementById('c-tz-badge');
+            if (tzList.length > 1 && tzSel) {
+                tzSel.innerHTML = tzList.map(tz => `<option value="${_escHtml(tz)}"${tz === primaryTz ? ' selected' : ''}>${_escHtml(tz)}</option>`).join('');
+                tzSel.style.display = 'block';
+                if (tzBadge) tzBadge.style.display = 'none';
+            } else {
+                if (tzSel) tzSel.style.display = 'none';
+                if (tzBadge) { tzBadge.style.display = 'inline-block'; tzBadge.innerText = primaryTz; }
+            }
+            selectCountryTimezone(primaryTz);
+
+            // Clickable Neighboring Borders
+            const borders = Array.isArray(countryData?.borders) ? countryData.borders : [];
+            const bWrap = document.getElementById('c-borders-wrap');
+            const bList = document.getElementById('c-borders');
+            if (borders.length && bWrap && bList) {
+                bList.innerHTML = borders.map(b3 => {
+                    const nf = globalGeoData.find(f => _globeCleanIso(f.properties, 'a3') === b3);
+                    const nName = nf?.properties?.ADMIN || nf?.properties?.NAME || b3;
+                    const jsN = nName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+                    return `<button type="button" class="globe-border-chip" onclick="jumpToCountry('${_escHtml(b3)}', '${jsN}')">${_escHtml(nName)}</button>`;
+                }).join('');
+                bWrap.style.display = 'block';
+            } else if (bWrap) {
+                bWrap.style.display = 'none';
+            }
+
+            // Wikipedia Summary (Direct CORS REST API first -> Server proxy fallback)
+            const wikiTitle = cName.replace(/\s+/g, '_');
+            const wikiUrls = [
+                `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(wikiTitle)}`,
+                `/api/proxy/wiki?q=${encodeURIComponent(cName)}`,
+            ];
+            let wikiHtml = '';
+            for (const wUrl of wikiUrls) {
+                try {
+                    const wRes = await _fetchWithTimeout(wUrl, 6000);
+                    if (!wRes.ok) continue;
+                    const wData = await wRes.json();
+                    if (wData && wData.extract && wData.type !== 'disambiguation') {
+                        const pageUrl = wData.content_urls?.desktop?.page || `https://en.wikipedia.org/wiki/${encodeURIComponent(wikiTitle)}`;
+                        wikiHtml = `<p style="margin: 0 0 10px; color: var(--text);">${_escHtml(wData.extract)}</p>
+                            <a href="${_escHtml(pageUrl)}" target="_blank" rel="noopener" class="srv-refresh-btn" style="display: inline-block; text-decoration: none;">📖 Read Full Wikipedia Article ↗</a>`;
+                        break;
+                    }
+                } catch (_) {}
+            }
+            if (seq !== globeActiveFetchSeq) return;
+            document.getElementById('c-wiki').innerHTML = wikiHtml
+                || `<p style="margin: 0 0 8px;">${_escHtml(cName)} is located in ${_escHtml(cReg)} with a population of ${_escHtml(cPop)}.</p>
+                    <a href="https://en.wikipedia.org/wiki/${encodeURIComponent(wikiTitle)}" target="_blank" rel="noopener" class="srv-refresh-btn" style="display: inline-block; text-decoration: none;">📖 Search on Wikipedia ↗</a>`;
         }
 
         // ======================================================================
