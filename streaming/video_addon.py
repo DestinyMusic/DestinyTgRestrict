@@ -192,6 +192,23 @@ def _v_make_source_key(chat_id: int, topic_id=None) -> str:
     return f"{int(chat_id)}/{int(topic_id)}" if topic_id is not None else str(int(chat_id))
 
 
+_V_PCT_RE = re.compile(r"%[0-9A-Fa-f]{2}")
+
+
+def _v_decode_percent(text):
+    if not text:
+        return text
+    s = str(text)
+    for _ in range(2):
+        if not _V_PCT_RE.search(s):
+            break
+        decoded = unquote(s)
+        if decoded == s:
+            break
+        s = decoded
+    return s
+
+
 def _v_parse_split_info(filename: str, caption: str = ""):
     """
     Returns (norm_group_key, part_num, stripped_name, is_zip) for:
@@ -199,7 +216,7 @@ def _v_parse_split_info(filename: str, caption: str = ""):
       - bot-renamed splits: _part001.mkv, .part001.mkv, _part001.zip, .part01.zip
     """
     def _match_line(text: str):
-        s = re.sub(r"^[^\w\[(\"]+", "", str(text or "").strip())
+        s = re.sub(r"^[^\w\[(\"]+", "", _v_decode_percent(text or "").strip())
         if not s:
             return None
         m = _V_TRAILING_SPLIT_RE.search(s)
@@ -328,8 +345,8 @@ def _v_cors_headers(extra=None):
 
 
 def _v_sanitize_dav(name: str) -> str:
-    return re.sub(r"\s+", " ", re.sub(r'[/\\?%*:|"<>]', "_", str(name or ""))).strip()
-
+    cleaned = _v_decode_percent(name or "")
+    return re.sub(r"\s+", " ", re.sub(r'[/\\?%*:|"<>]', "_", cleaned)).strip()
 
 def _v_pretty_size(n: int) -> str:
     n = int(n or 0)
@@ -452,7 +469,7 @@ _V_NETWORK_TAGS = [
 
 
 def _video_parse_release_info(file_name: str, caption: str = "", source_category: str = "auto", width: int = 0, height: int = 0):
-    raw_name = str(file_name or "").strip()
+    raw_name = _v_decode_percent(file_name or "").strip()
     sp_info = _v_parse_split_info(raw_name, caption)
     if sp_info:
         raw_name = sp_info[2]
@@ -1228,6 +1245,9 @@ def _v_sync_memory_structures():
     for item in VIDEO_INDEX:
         iid = str(item["id"])
         item["id"] = iid
+        for _fld in ("title", "clean_title", "fileName", "sourceFolder"):
+            if item.get(_fld) and _V_PCT_RE.search(str(item[_fld])):
+                item[_fld] = _v_decode_percent(item[_fld])
         _v_refine_media_type(item, src_cats.get(str(item.get("source_key") or ""), "auto"))
         chat_i = int(item.get("chat_id") or 0)
         if item.get("is_zip_entry") and chat_i and item.get("msg_id"):
@@ -1253,6 +1273,8 @@ def _v_sync_memory_structures():
     for sub in VIDEO_SUBTITLES:
         sid = str(sub["id"])
         sub["id"] = sid
+        if sub.get("fileName") and _V_PCT_RE.search(str(sub["fileName"])):
+            sub["fileName"] = _v_decode_percent(sub["fileName"])
         VIDEO_SUB_BY_ID[sid] = sub
         for k in dict.fromkeys([
             sub.get("canonical_id"),
@@ -1537,7 +1559,7 @@ async def _v_parse_subtitle_message(msg, chat_id: int, topic_id=None, source_key
     if not _v_is_subtitle_message(msg):
         return None
     doc = msg.document
-    fname = getattr(doc, "file_name", None) or f"sub_{msg.id}.srt"
+    fname = _v_decode_percent(getattr(doc, "file_name", None) or f"sub_{msg.id}.srt")
     code, label = _v_detect_subtitle_lang(fname)
     parsed = _video_parse_release_info(fname, caption=(msg.caption or ""), source_category=source_category)
     meta = await _resolve_video_metadata(
@@ -1574,7 +1596,7 @@ async def _v_parse_video_message(msg, chat_id: int, topic_id=None, source_key: s
     doc = getattr(msg, "document", None)
     media = vid or doc
 
-    raw_fname = getattr(media, "file_name", None) or f"video_{msg.id}.mkv"
+    raw_fname = _v_decode_percent(getattr(media, "file_name", None) or f"video_{msg.id}.mkv")
     caption = msg.caption or msg.text or ""
     size_bytes = int(getattr(media, "file_size", 0) or 0)
     parts_map = None
@@ -1683,7 +1705,7 @@ async def _v_parse_zip_message(msg, fallback_client, chat_id: int, topic_id=None
     if not _v_is_zip_message(msg):
         return []
     doc = msg.document
-    zip_name = getattr(doc, "file_name", None) or f"archive_{msg.id}.zip"
+    zip_name = _v_decode_percent(getattr(doc, "file_name", None) or f"archive_{msg.id}.zip")
     owner_id = int(VIDEO_STATE.get("owner_user_id") or 0)
     first_size = int(getattr(doc, "file_size", 0) or 0)
 
@@ -1729,7 +1751,7 @@ async def _v_parse_zip_message(msg, fallback_client, chat_id: int, topic_id=None
         prev = VIDEO_BY_ID.get(iid)
         if prev and int(prev.get("split_parts_count") or 1) >= len(parts_map):
             continue
-        base_file, ext = e["base"], e["ext"]
+        base_file, ext = _v_decode_percent(e["base"]), e["ext"]
         VIDEO_STATE["current_item"] = f"#{anchor_msg_id} [ZIP] • {base_file[:50]}"
         parsed = _video_parse_release_info(base_file, caption=f"{zip_name} {caption}", source_category=source_category)
         meta = await _resolve_video_metadata(
@@ -2948,7 +2970,7 @@ async def _v_stream_handler(request):
         sz_bytes = int(c.get("sizeBytes") or 0)
         sz_str = _v_pretty_size(sz_bytes)
         fname = c.get("fileName") or f"{c['id']}.mkv"
-        safe_fn = quote(fname, safe="")
+        safe_fn = quote(fname, safe="-_.~(),'!+;=@")
         stream_url = f"{base}/video/{c['id']}/{safe_fn}"
         langs = c.get("languages") or []
         lang_emojis = " / ".join(dict.fromkeys(_V_LANG_EMOJI_MAP.get(l, "") for l in langs if _V_LANG_EMOJI_MAP.get(l)))
@@ -3274,7 +3296,7 @@ async def _v_m3u_handler(request):
         logo = f' tvg-logo="{v["poster"]}"' if v.get("poster") else ""
         ep_tag = f" S{int(v['season']):02d}E{int(v['episode']):02d}" if (v.get("season") and v.get("episode")) else ""
         label = f"{v.get('title') or v.get('clean_title')}{ep_tag} [{v.get('resolution') or 'HD'}]"
-        safe_fn = quote(v.get("fileName") or f"{v['id']}.mkv", safe="")
+        safe_fn = quote(v.get("fileName") or f"{v['id']}.mkv", safe="-_.~(),'!+;=@")
         lines.append(f'#EXTINF:-1{logo} group-title="{grp}",{label}')
         lines.append(f"{base}/video/{v['id']}/{safe_fn}")
     return web.Response(
@@ -3290,12 +3312,11 @@ async def _v_m3u_handler(request):
 # ------------------------------------------------------------------------------
 
 def _v_dav_href(base_prefix, *segs, is_dir=False):
-    clean = "/".join(quote(s, safe="") for s in segs if s)
+    clean = "/".join(quote(s, safe="-_.~(),'!+;=@") for s in segs if s)
     href = f"{base_prefix}/{clean}" if clean else f"{base_prefix}/"
     if is_dir and not href.endswith("/"):
         href += "/"
     return href
-
 
 def _v_dav_col_xml(href, name):
     return (
