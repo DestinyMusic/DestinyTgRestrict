@@ -435,7 +435,7 @@
         .modern-drawer-body { padding: 4px 16px 16px; border-top: 1px solid var(--card-border); }
 
         /* Non-blocking Toast Notifications */
-        #toast-container { position: fixed; bottom: 20px; right: 20px; z-index: 99999; display: flex; flex-direction: column; gap: 8px; pointer-events: none; max-width: min(360px, calc(100vw - 32px)); }
+        #toast-container { position: fixed; bottom: calc(84px + env(safe-area-inset-bottom, 0px)); right: 16px; z-index: 99999; display: flex; flex-direction: column; gap: 8px; pointer-events: none; max-width: min(360px, calc(100vw - 32px)); }
         .toast-item { background: var(--card); color: var(--text); border: 1px solid var(--card-border); border-left: 4px solid var(--accent); padding: 12px 15px; border-radius: 12px; font-size: 13px; font-weight: 600; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35); backdrop-filter: blur(16px); pointer-events: auto; animation: toastIn 0.2s ease; }
         .toast-item.success { border-left-color: #10b981; }
         .toast-item.error { border-left-color: #ef4444; }
@@ -1073,6 +1073,131 @@
             .srv-tab, .srv-cmd-btn, .srv-icon-btn { min-height: 48px; }
             .srv-icon-btn { width: 48px; height: 48px; font-size: 18px; }
         }
+
+        /* Home Quick-Launch Strip & Session Banner */
+        .home-quick-grid {
+            display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px;
+        }
+        @media (min-width: 768px) { .home-quick-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; } }
+        .home-quick-btn {
+            display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 14px;
+            background: color-mix(in srgb, var(--card) var(--glass-bg, 88%), transparent);
+            border: 1px solid var(--card-border); color: var(--text); cursor: pointer;
+            text-align: left; transition: all 0.18s ease; min-width: 0;
+        }
+        body.fast-mode .home-quick-btn { background: var(--card) !important; }
+        .home-quick-btn:hover {
+            border-color: var(--accent); background: var(--surface-hover); transform: translateY(-1px);
+        }
+        .home-quick-icon {
+            width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
+            display: flex; align-items: center; justify-content: center; font-size: 16px;
+            background: color-mix(in srgb, var(--accent) 16%, var(--surface-subtle));
+            border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--card-border));
+        }
+        .home-quick-label { font-size: 12.5px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .home-quick-sub { font-size: 10.5px; color: var(--subtext); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+        .home-session-card {
+            grid-column: 1 / -1;
+            display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+        }
+        .india-subcard {
+            background: var(--surface-subtle); border: 1px solid var(--card-border);
+            padding: 15px; border-radius: 14px; color: var(--text);
+        }
+
+        /* =========================================================
+           CROSS-DEVICE FLOATING QUICK-DOCK (PHONE / TABLET / PC / TV)
+           ========================================================= */
+        .container {
+            padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)) !important;
+        }
+        .portal-dock {
+            position: fixed; left: 50%; bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+            transform: translateX(-50%); z-index: 180;
+            display: flex; align-items: center; justify-content: space-between; gap: 4px;
+            width: min(520px, calc(100vw - 20px)); padding: 6px;
+            border-radius: 18px;
+            background: color-mix(in srgb, var(--sidebar) 90%, var(--card));
+            backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
+            border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--card-border));
+            box-shadow: 0 14px 38px rgba(0, 0, 0, 0.48);
+        }
+        body.fast-mode .portal-dock {
+            background: var(--sidebar) !important; backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important; box-shadow: none !important;
+        }
+        @supports not (background: color-mix(in srgb, red 50%, blue)) {
+            .portal-dock { background: var(--sidebar); border-color: var(--card-border); }
+        }
+        .portal-dock-item {
+            flex: 1; min-width: 0; border: 1px solid transparent; background: transparent;
+            color: var(--subtext); border-radius: 13px; padding: 7px 4px;
+            display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+            font-size: 10px; font-weight: 700; cursor: pointer; transition: all 0.18s ease;
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .portal-dock-item .dock-ico { font-size: 16px; line-height: 1.1; }
+        .portal-dock-item:hover { color: var(--text); background: var(--surface-hover); }
+        .portal-dock-item.active {
+            color: var(--text);
+            background: color-mix(in srgb, var(--accent) 18%, var(--card));
+            border-color: color-mix(in srgb, var(--accent) 48%, var(--card-border));
+            box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 22%, transparent);
+        }
+        @media (max-width: 380px) {
+            .portal-dock { width: calc(100vw - 12px); padding: 5px; gap: 2px; }
+            .portal-dock-item { font-size: 9px; padding: 6px 2px; }
+        }
+        /* Tablet, Laptop & Desktop (Mac / Windows / Linux): wide horizontal pill dock */
+        @media (min-width: 768px) {
+            .portal-dock {
+                width: max-content; max-width: calc(100vw - 40px);
+                padding: 7px 10px; gap: 6px; border-radius: 20px; bottom: 18px;
+            }
+            .portal-dock-item {
+                flex: 0 0 auto; flex-direction: row; gap: 8px;
+                padding: 10px 15px; font-size: 12.5px;
+            }
+            .portal-dock-item .dock-ico { font-size: 15px; }
+        }
+        /* Smart TV & 4K Displays: D-Pad friendly targets */
+        @media (min-width: 1920px) {
+            .portal-dock { padding: 10px 14px; gap: 10px; bottom: 26px; border-radius: 24px; }
+            .portal-dock-item { padding: 14px 22px; font-size: 16px; min-height: 54px; }
+            .portal-dock-item .dock-ico { font-size: 20px; }
+        }
+
+        /* =========================================================
+           FILTERABLE & COLOR-CODED SYSTEM LOGS TERMINAL
+           ========================================================= */
+        .log-toolbar {
+            display: flex; align-items: center; justify-content: space-between; gap: 10px;
+            flex-wrap: wrap; margin-bottom: 12px;
+        }
+        .log-filter-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+        .log-pill {
+            border: 1px solid var(--card-border); background: var(--surface-subtle);
+            color: var(--subtext); padding: 6px 11px; border-radius: 999px;
+            font-size: 11px; font-weight: 700; cursor: pointer; transition: all 0.16s ease;
+        }
+        .log-pill:hover { color: var(--text); background: var(--surface-hover); }
+        .log-pill.active {
+            color: var(--text);
+            background: color-mix(in srgb, var(--accent) 18%, var(--card));
+            border-color: color-mix(in srgb, var(--accent) 48%, var(--card-border));
+        }
+        .log-terminal-box {
+            background: #070b14; border: 1px solid var(--card-border); border-radius: 16px;
+            padding: 14px 16px; font-family: 'JetBrains Mono', monospace; font-size: 11.5px;
+            line-height: 1.55; color: #cbd5e1; height: clamp(340px, 55vh, 580px);
+            overflow-y: auto; white-space: pre-wrap; word-break: break-word;
+        }
+        .log-line-err { color: #fb7185; font-weight: 600; }
+        .log-line-warn { color: #fbbf24; }
+        .log-line-ok { color: #34d399; }
+        .log-line-info { color: #7dd3fc; }
     </style>
 </head>
 <body>
@@ -1312,46 +1437,97 @@
 
         <div class="container">
             <div id="view-home" class="view-section active">
-                <button class="primary-btn" onclick="openTaskModal()" style="margin-bottom: 25px;">➕ CREATE NEW TASK / WATCHER</button>
-                <div class="section-title">System Overview</div>
-                <div class="grid">
-                    <div class="card">
-                        <div class="card-label">Server Uptime</div>
-                        <div class="card-stat" id="uptime">Loading...</div>
+                <div class="srv-hero">
+                    <div class="srv-hero-left">
+                        <div class="srv-hero-icon">⚡</div>
+                        <div>
+                            <h2 class="srv-hero-title">Command Center</h2>
+                            <div class="srv-hero-sub">Live Forwarders • Media Theater • Music & Stremio Servers</div>
+                        </div>
                     </div>
-                    <div class="card">
-                        <div class="card-label">Your Active Tasks</div>
-                        <div class="card-stat" id="active-tasks">Loading...</div>
+                    <div class="srv-hero-right">
+                        <button type="button" class="primary-btn" style="width: auto; padding: 10px 16px; font-size: 12.5px;" onclick="openTaskModal()">➕ New Task / Watcher</button>
                     </div>
-                    <div class="card">
-                        <div class="card-label">Your Live Watchers</div>
-                        <div class="card-stat" id="active-watchers">Loading...</div>
+                </div>
+
+                <!-- Quick-Launch Studio Shortcuts -->
+                <div class="home-quick-grid">
+                    <button type="button" class="home-quick-btn" onclick="switchView('downloads', 'Downloads')">
+                        <div class="home-quick-icon">📥</div>
+                        <div style="min-width: 0;">
+                            <div class="home-quick-label">Downloads</div>
+                            <div class="home-quick-sub">Batch /dl Tasks</div>
+                        </div>
+                    </button>
+                    <button type="button" class="home-quick-btn" onclick="switchView('theater', 'Media Theater')">
+                        <div class="home-quick-icon">🍿</div>
+                        <div style="min-width: 0;">
+                            <div class="home-quick-label">Media Theater</div>
+                            <div class="home-quick-sub">3D & Stream Player</div>
+                        </div>
+                    </button>
+                    <button type="button" class="home-quick-btn" onclick="switchView('music', 'Music Server')">
+                        <div class="home-quick-icon">🎵</div>
+                        <div style="min-width: 0;">
+                            <div class="home-quick-label">Music Server</div>
+                            <div class="home-quick-sub">BitChord & Subsonic</div>
+                        </div>
+                    </button>
+                    <button type="button" class="home-quick-btn" onclick="switchView('video', 'Cinema / Stremio')">
+                        <div class="home-quick-icon">🎬</div>
+                        <div style="min-width: 0;">
+                            <div class="home-quick-label">Cinema / Stremio</div>
+                            <div class="home-quick-sub">Stremio, Nuvio & DAV</div>
+                        </div>
+                    </button>
+                </div>
+
+                <!-- System Vitals & Session Strip -->
+                <div class="srv-kpi-grid">
+                    <div class="srv-kpi">
+                        <div class="srv-kpi-label">Server Uptime</div>
+                        <div class="srv-kpi-val" id="uptime" style="font-size: clamp(16px, 1.7vw, 22px);">Loading...</div>
+                        <div class="srv-kpi-sub">Continuous Runtime</div>
                     </div>
-                    <div class="card">
-                        <div class="card-label">Hardware (RAM / CPU)</div>
-                        <div class="card-stat" id="hardware">Loading...</div>
+                    <div class="srv-kpi">
+                        <div class="srv-kpi-label">Active Tasks</div>
+                        <div class="srv-kpi-val" id="active-tasks">Loading...</div>
+                        <div class="srv-kpi-sub">Running /dl Jobs</div>
                     </div>
-                    <div class="card" style="grid-column: span 2;">
-                        <div class="card-label">Telegram Session Status</div>
-                        <div class="card-stat" id="tg-status" style="font-size: 15px; margin-top: 6px;">Checking...</div>
+                    <div class="srv-kpi">
+                        <div class="srv-kpi-label">Live Watchers</div>
+                        <div class="srv-kpi-val" id="active-watchers">Loading...</div>
+                        <div class="srv-kpi-sub">Auto-Forwarders</div>
+                    </div>
+                    <div class="srv-kpi">
+                        <div class="srv-kpi-label">Hardware (RAM / CPU)</div>
+                        <div class="srv-kpi-val" id="hardware">Loading...</div>
+                        <div class="srv-kpi-sub">System Load</div>
+                    </div>
+                    <div class="srv-kpi home-session-card">
+                        <div style="min-width: 0;">
+                            <div class="srv-kpi-label">Telegram Session Status</div>
+                            <div class="srv-kpi-val" id="tg-status" style="font-size: 14.5px; margin-top: 5px;">Checking...</div>
+                        </div>
+                        <button type="button" class="srv-refresh-btn" onclick="switchView('settings', 'Settings'); switchSettingsTab('telegram');">⚙️ Manage Session</button>
                     </div>
                 </div>
 
                 <!-- 🇮🇳 DEV NOTE & TRIBUTE TO GREAT INDIA -->
-                <div class="card" id="india-tribute-card" style="margin-top: 25px; border-color: rgba(245, 158, 11, 0.4); background: color-mix(in srgb, var(--card) var(--glass-bg, 85%), transparent); position: relative; overflow: hidden;">
+                <div class="card" id="india-tribute-card" style="margin-top: 18px; border-color: rgba(245, 158, 11, 0.4); position: relative; overflow: hidden;">
                     <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; border-bottom: 1px solid var(--card-border); padding-bottom: 14px;">
                         <div style="display: flex; align-items: center; gap: 10px;">
                             <span style="font-size: 26px;">🇮🇳</span>
                             <div>
-                                <h3 id="india-title" style="margin: 0; color: #fff; font-size: clamp(16px, 1.4vw, 20px); font-weight: 800; letter-spacing: 0.5px;">A Tribute to Bharat (India) • Dev Note</h3>
-                                <span id="india-subtitle" style="font-size: 11px; color: var(--accent); font-weight: 700; text-transform: uppercase; letter-spacing: 1px;">Crafted with pride by an Indian Noob Developer</span>
+                                <h3 id="india-title" style="margin: 0; color: var(--text); font-size: clamp(15px, 1.4vw, 19px); font-weight: 800; letter-spacing: 0.3px;">A Tribute to Bharat (India) • Dev Note</h3>
+                                <span id="india-subtitle" style="font-size: 11px; color: var(--accent); font-weight: 700; text-transform: uppercase; letter-spacing: 0.8px;">Crafted with pride by an Indian Noob Developer</span>
                             </div>
                         </div>
 
                         <!-- Language Selector -->
                         <div style="display: flex; align-items: center; gap: 8px;">
                             <label for="india-lang-select" style="font-size: 11px; color: var(--subtext); font-weight: 700; text-transform: uppercase;">🌐 Language:</label>
-                            <select id="india-lang-select" onchange="switchIndiaLanguage(this.value)" style="padding: 8px 14px; border-radius: 12px; border: 1px solid var(--card-border); background: var(--bg); color: var(--text); font-size: 12px; font-weight: 700; outline: none; cursor: pointer;">
+                            <select id="india-lang-select" onchange="switchIndiaLanguage(this.value)" style="padding: 8px 12px; border-radius: 12px; border: 1px solid var(--card-border); background: var(--bg); color: var(--text); font-size: 12px; font-weight: 700; outline: none; cursor: pointer;">
                                 <optgroup label="🇮🇳 Indian Languages">
                                     <option value="en" selected>English (English)</option>
                                     <option value="te">తెలుగు (Telugu)</option>
@@ -1381,8 +1557,8 @@
                         </div>
                     </div>
 
-                    <!-- 🟢 Scrollable Body Box (Compact & Mobile-Optimized) -->
-                    <div id="india-content" style="line-height: 1.7; font-size: clamp(12.5px, 1.1vw, 14.5px); color: var(--subtext); max-height: 380px; overflow-y: auto; overflow-x: hidden; padding-right: 8px; scrollbar-width: thin; scrollbar-color: var(--accent) transparent; transition: opacity 0.25s ease;">
+                    <!-- 🟢 Scrollable Body Box (Theme & Mobile Optimized) -->
+                    <div id="india-content" style="line-height: 1.7; font-size: clamp(12.5px, 1.1vw, 14px); color: var(--text); max-height: 380px; overflow-y: auto; overflow-x: hidden; padding-right: 6px; scrollbar-width: thin; scrollbar-color: var(--accent) transparent; transition: opacity 0.25s ease;">
                         <!-- Content rendered dynamically via JS -->
                     </div>
                 </div>
@@ -1760,19 +1936,35 @@
             </div>
             
             <div id="view-downloads" class="view-section">
-                <div class="section-title">
-                    <span>Downloads & Forwarding Tasks</span>
-                    <button class="primary-btn" style="width: auto; padding: 8px 16px; font-size: 12px;" onclick="openTaskModal()">+ Add</button>
+                <div class="srv-hero">
+                    <div class="srv-hero-left">
+                        <div class="srv-hero-icon">📥</div>
+                        <div>
+                            <h2 class="srv-hero-title">Downloads & Batch Forwarder</h2>
+                            <div class="srv-hero-sub">Range Cloning • Keyword Filters • Custom Thumbnails</div>
+                        </div>
+                    </div>
+                    <div class="srv-hero-right">
+                        <button type="button" class="primary-btn" style="width: auto; padding: 10px 16px; font-size: 12.5px;" onclick="openTaskModal('dl')">➕ New Batch Task</button>
+                    </div>
                 </div>
-                <div id="downloads-list"><div style="color: #64748b;">Loading downloads...</div></div>
+                <div id="downloads-list"><div style="color: var(--subtext);">Loading downloads...</div></div>
             </div>
 
             <div id="view-watchers" class="view-section">
-                <div class="section-title">
-                    <span>Live Auto-Watchers</span>
-                    <button class="primary-btn" style="width: auto; padding: 8px 16px; font-size: 12px;" onclick="openTaskModal()">+ Add Watcher</button>
+                <div class="srv-hero">
+                    <div class="srv-hero-left">
+                        <div class="srv-hero-icon">📡</div>
+                        <div>
+                            <h2 class="srv-hero-title">Live Auto-Watchers</h2>
+                            <div class="srv-hero-sub">Real-Time Channel & Topic Forwarding Pipelines</div>
+                        </div>
+                    </div>
+                    <div class="srv-hero-right">
+                        <button type="button" class="primary-btn" style="width: auto; padding: 10px 16px; font-size: 12.5px;" onclick="openTaskModal('watch')">➕ New Watcher</button>
+                    </div>
                 </div>
-                <div id="watchers-list"><div style="color: #64748b;">Loading watchers...</div></div>
+                <div id="watchers-list"><div style="color: var(--subtext);">Loading watchers...</div></div>
             </div>
 
             <div id="view-chats" class="view-section">
@@ -2011,48 +2203,98 @@
             </div>
 
             <div id="view-logs" class="view-section">
-                <div class="section-title">
-                    <span>System & Maintenance Logs</span>
-                    <div style="display: flex; gap: 8px;">
-                        <button class="primary-btn" style="width: auto; padding: 8px 14px; font-size: 11px;" onclick="fetchLogs()">🔄 Refresh</button>
-                        <button class="primary-btn" style="width: auto; padding: 8px 14px; font-size: 11px; background: #3b82f6;" onclick="copyLogs()">📋 Copy</button>
-                        <a id="download-log-btn" href="#" onclick="downloadLogsAuth(event)" class="primary-btn" style="width: auto; padding: 8px 14px; font-size: 11px; text-decoration: none; text-align: center; background: #10b981;">📥 Download</a>
+                <div class="srv-hero">
+                    <div class="srv-hero-left">
+                        <div class="srv-hero-icon">📋</div>
+                        <div>
+                            <h2 class="srv-hero-title">System & Maintenance Logs</h2>
+                            <div class="srv-hero-sub">Real-Time Diagnostics • Level Filters • Instant Export</div>
+                        </div>
+                    </div>
+                    <div class="srv-hero-right">
+                        <button type="button" class="srv-refresh-btn" onclick="fetchLogs()">🔄 Refresh</button>
+                        <button type="button" class="srv-refresh-btn" onclick="copyLogs()">📋 Copy</button>
+                        <a id="download-log-btn" href="#" onclick="downloadLogsAuth(event)" class="srv-refresh-btn" style="text-decoration: none;">📥 Download</a>
                     </div>
                 </div>
-                <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
-                    <input type="checkbox" id="live-logs-toggle" style="width: 16px; height: 16px; accent-color: var(--accent);" onchange="toggleLiveLogs(this.checked)">
-                    <label for="live-logs-toggle" style="font-size: 12px; color: #94a3b8; font-weight: 700; cursor: pointer;">LIVE TAIL (Auto-refresh every 3s)</label>
+
+                <div class="card">
+                    <div class="log-toolbar">
+                        <div class="log-filter-pills" id="log-filter-pills">
+                            <button type="button" class="log-pill active" data-lvl="all" onclick="setLogLevelFilter('all', this)">All Logs</button>
+                            <button type="button" class="log-pill" data-lvl="err" onclick="setLogLevelFilter('err', this)">⚠️ Errors & Warnings</button>
+                            <button type="button" class="log-pill" data-lvl="media" onclick="setLogLevelFilter('media', this)">🎬 Cinema & Music</button>
+                        </div>
+                        <label style="display: inline-flex; align-items: center; gap: 9px; font-size: 12px; font-weight: 700; color: var(--text); cursor: pointer;">
+                            <span>Live Tail (3s)</span>
+                            <span class="srv-switch"><input type="checkbox" id="live-logs-toggle" onchange="toggleLiveLogs(this.checked)"><span class="srv-slider"></span></span>
+                        </label>
+                    </div>
+
+                    <div class="input-group" style="margin-bottom: 12px;">
+                        <input type="text" id="log-search-input" placeholder="🔍 Filter logs by keyword, chat ID, or error..." oninput="renderFilteredLogs()">
+                    </div>
+
+                    <div class="log-terminal-box" id="log-terminal">Loading logs...</div>
                 </div>
-                <div style="background: #000; border: 1px solid var(--card-border); border-radius: 16px; padding: 16px; font-family: monospace; font-size: 11px; color: #38bdf8; height: 400px; overflow-y: auto; white-space: pre-wrap; word-break: break-all;" id="log-terminal">Loading logs...</div>
             </div>
 
             <div id="view-mediainfo" class="view-section">
-                <div class="section-title">MediaInfo Inspector</div>
-                <div class="card" style="margin-bottom: 20px;">
+                <div class="srv-hero">
+                    <div class="srv-hero-left">
+                        <div class="srv-hero-icon">🔍</div>
+                        <div>
+                            <h2 class="srv-hero-title">MediaInfo Inspector</h2>
+                            <div class="srv-hero-sub">Codec, Bitrate, HDR/DV & Container Track Probe</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="card" style="margin-bottom: 16px;">
                     <div class="input-group">
                         <label>Telegram File Link or Direct URL</label>
-                        <input type="text" id="mi-link" placeholder="https://t.me/c/123/456 or http://...">
+                        <div class="srv-inline-row">
+                            <input type="text" id="mi-link" placeholder="https://t.me/c/123/456 or https://...">
+                            <button type="button" class="primary-btn srv-inline-btn" style="background: #475569;" onclick="pasteToField('mi-link')">📋 Paste</button>
+                        </div>
                     </div>
-                    <button class="primary-btn" id="mi-btn" style="background: #8b5cf6;" onclick="runWebMediaInfo()">Analyze File</button>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button type="button" class="primary-btn" id="mi-btn" style="flex: 2; min-width: 160px;" onclick="runWebMediaInfo()">🔍 Analyze File</button>
+                        <button type="button" class="srv-cmd-btn rescan" style="flex: 1; min-width: 130px;" onclick="handoffLinkTo('mi-link', 'theater')">🍿 Play in Theater</button>
+                        <button type="button" class="srv-cmd-btn accent" style="flex: 1; min-width: 130px;" onclick="handoffLinkTo('mi-link', 'editor')">🛠️ Edit Tracks</button>
+                    </div>
                 </div>
                 <div class="card" id="mi-results-card" style="display: none;">
-                    <div id="mi-results-content" style="font-family: monospace; font-size: 13px; color: var(--text); overflow-x: auto; white-space: pre-wrap; line-height: 1.5;"></div>
+                    <div id="mi-results-content" style="font-family: 'JetBrains Mono', monospace; font-size: 12.5px; color: var(--text); overflow-x: auto; white-space: pre-wrap; line-height: 1.55;"></div>
                 </div>
             </div>
 
             <div id="view-spectrogram" class="view-section">
-                <div class="section-title">Spectrogram & DSP Analyzer</div>
-                <div class="card" style="margin-bottom: 20px;">
-                    <p style="font-size: 12px; color: var(--subtext); margin-bottom: 15px;">Paste a direct Telegram link (`t.me/c/...`) or HTTP link to an audio file. The server will download a small chunk and render the frequencies.</p>
+                <div class="srv-hero">
+                    <div class="srv-hero-left">
+                        <div class="srv-hero-icon">📉</div>
+                        <div>
+                            <h2 class="srv-hero-title">Audio Spectrogram & DSP</h2>
+                            <div class="srv-hero-sub">Lossless Frequency Cutoff & True Bit-Depth Verification</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="card" style="margin-bottom: 16px;">
+                    <p style="font-size: 12px; color: var(--subtext); margin: 0 0 12px;">Paste a Telegram post link (<code>t.me/c/...</code>) or direct HTTP audio URL to render its frequency spectrogram.</p>
                     <div class="input-group">
                         <label>Audio Link</label>
-                        <input type="text" id="spec-link" placeholder="https://t.me/c/123/456 or http://...">
+                        <div class="srv-inline-row">
+                            <input type="text" id="spec-link" placeholder="https://t.me/c/123/456 or https://...">
+                            <button type="button" class="primary-btn srv-inline-btn" style="background: #475569;" onclick="pasteToField('spec-link')">📋 Paste</button>
+                        </div>
                     </div>
-                    <button class="primary-btn" id="spec-btn" style="background: #e11d48;" onclick="runWebSpectrogram()">Generate Spectrogram</button>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button type="button" class="primary-btn" id="spec-btn" style="flex: 2; min-width: 170px;" onclick="runWebSpectrogram()">📉 Generate Spectrogram</button>
+                        <button type="button" class="srv-cmd-btn rescan" style="flex: 1; min-width: 140px;" onclick="handoffLinkTo('spec-link', 'theater')">🍿 Play in Theater</button>
+                    </div>
                 </div>
                 <div class="card" id="spec-results-card" style="display: none; text-align: center;">
-                    <img id="spec-image" style="max-width: 100%; border-radius: 12px; margin-bottom: 15px; border: 1px solid var(--card-border);" />
-                    <div id="spec-html" style="font-family: monospace; font-size: 13px; color: var(--text); overflow-x: auto; white-space: pre-wrap; line-height: 1.5; text-align: left;"></div>
+                    <img id="spec-image" style="max-width: 100%; border-radius: 12px; margin-bottom: 14px; border: 1px solid var(--card-border);" />
+                    <div id="spec-html" style="font-family: 'JetBrains Mono', monospace; font-size: 12.5px; color: var(--text); overflow-x: auto; white-space: pre-wrap; line-height: 1.55; text-align: left;"></div>
                 </div>
             </div>
 
@@ -2724,225 +2966,267 @@
             </div>
 
             <div id="view-settings" class="view-section">
-
-                <div class="section-title">App Branding (Custom Name & Logo)</div>
-                <div class="card" style="margin-bottom: 20px;">
-                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">Custom App Name</h3>
-                    <p style="font-size: 12px; color: var(--subtext); margin-bottom: 12px;">Override the default <b>Destiny TG Portal</b> name across the title, login screen, navbar, and PWA app install.</p>
-                    <div class="input-group" style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 20px;">
-                        <input type="text" id="brand-name-input" placeholder="Destiny TG Portal" maxlength="40" style="flex: 2; min-width: 180px;">
-                        <button type="button" class="primary-btn" style="width: auto; padding: 0 20px;" onclick="saveAppBranding()">Save</button>
-                        <button type="button" class="btn-cancel" style="flex: 0; padding: 0 16px;" onclick="resetAppBranding()">Reset</button>
-                    </div>
-
-                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">App Logo Themes</h3>
-                    <p style="font-size: 12px; color: var(--subtext); margin-bottom: 12px;">Pick a themed logo icon or paste your own image URL below.</p>
-                    <div id="brand-logo-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(95px, 1fr)); gap: 10px; margin-bottom: 18px;">
-                        <button type="button" class="theme-btn" data-logo="portal" onclick="selectAppLogo('portal')" style="flex-direction: column; padding: 10px;">
-                            <img src="/logo.svg?style=portal" style="width: 42px; height: 42px; border-radius: 10px;"><span>Portal Blue</span>
-                        </button>
-                        <button type="button" class="theme-btn" data-logo="crimson" onclick="selectAppLogo('crimson')" style="flex-direction: column; padding: 10px;">
-                            <img src="/logo.svg?style=crimson" style="width: 42px; height: 42px; border-radius: 10px;"><span>Crimson</span>
-                        </button>
-                        <button type="button" class="theme-btn" data-logo="gold" onclick="selectAppLogo('gold')" style="flex-direction: column; padding: 10px;">
-                            <img src="/logo.svg?style=gold" style="width: 42px; height: 42px; border-radius: 10px;"><span>Royal Gold</span>
-                        </button>
-                        <button type="button" class="theme-btn" data-logo="emerald" onclick="selectAppLogo('emerald')" style="flex-direction: column; padding: 10px;">
-                            <img src="/logo.svg?style=emerald" style="width: 42px; height: 42px; border-radius: 10px;"><span>Emerald</span>
-                        </button>
-                        <button type="button" class="theme-btn" data-logo="violet" onclick="selectAppLogo('violet')" style="flex-direction: column; padding: 10px;">
-                            <img src="/logo.svg?style=violet" style="width: 42px; height: 42px; border-radius: 10px;"><span>Violet</span>
-                        </button>
-                        <button type="button" class="theme-btn" data-logo="sakura" onclick="selectAppLogo('sakura')" style="flex-direction: column; padding: 10px;">
-                            <img src="/logo.svg?style=sakura" style="width: 42px; height: 42px; border-radius: 10px;"><span>Sakura</span>
-                        </button>
-                        <button type="button" class="theme-btn" data-logo="cyber" onclick="selectAppLogo('cyber')" style="flex-direction: column; padding: 10px;">
-                            <img src="/logo.svg?style=cyber" style="width: 42px; height: 42px; border-radius: 10px;"><span>Cyber</span>
-                        </button>
-                        <button type="button" class="theme-btn" data-logo="amoled" onclick="selectAppLogo('amoled')" style="flex-direction: column; padding: 10px;">
-                            <img src="/logo.svg?style=amoled" style="width: 42px; height: 42px; border-radius: 10px;"><span>AMOLED</span>
-                        </button>
-                    </div>
-
-                    <div class="input-group" style="margin-bottom: 0;">
-                        <label>Custom Logo Image URL (Optional — overrides preset above)</label>
-                        <input type="url" id="brand-logo-url-input" placeholder="https://example.com/my-logo.png" onchange="saveAppBranding()">
-                    </div>
-                </div>
-                
-                <div class="section-title">Interface Settings</div>
-                <div class="card" style="margin-bottom: 20px;">
-
-                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">UI Design Style</h3>
-                    <p style="font-size: 12px; color: var(--subtext); margin-bottom: 15px;">Choose how interface surfaces, borders, and shadows behave.</p>
-                    <div style="display: flex; gap: 8px; margin-bottom: 25px; flex-wrap: wrap;">
-                        <button class="theme-btn active" id="style-btn-default" onclick="setStyle('default')">Default Clean</button>
-                        <button class="theme-btn" id="style-btn-glassy" onclick="setStyle('glassy')">Glassy Frosted</button>
-                        <button class="theme-btn" id="style-btn-neo_brutal" onclick="setStyle('neo_brutal')">Neo-Brutalism</button>
-                        <button class="theme-btn" id="style-btn-minimalist" onclick="setStyle('minimalist')">Minimalist</button>
-                        <button class="theme-btn" id="style-btn-cyber_glitch" onclick="setStyle('cyber_glitch')">Cyberpunk</button>
-                    </div>
-
-                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">Performance Mode (Anti-Lag)</h3>
-                    <p style="font-size: 12px; color: #94a3b8; margin-bottom: 15px;">Disables 3D background blobs, glassmorphism, and heavy shadows. Highly recommended for Android TVs.</p>
-                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 25px;">
-                        <input type="checkbox" id="perf-mode-toggle" style="width: 18px; height: 18px; accent-color: var(--accent);" onchange="togglePerformanceMode(this.checked)">
-                        <label for="perf-mode-toggle" style="font-size: 13px; color: #fff; font-weight: bold; cursor: pointer;">Enable Maximum Performance</label>
-                    </div>
-
-                    <!-- 🌦️ AMBIENT WEATHER & SEASONS CONTROL -->
-                    <h3 style="margin-top: 0; font-size: 16px; color: var(--text);">Atmospheric & Weather Effects</h3>
-                    <p style="font-size: 12px; color: var(--subtext); margin-bottom: 15px;">Turn on realistic raindrops, lightning thunderstorms, snow, stars, or embers across your screen.</p>
-                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 15px;">
-                        <input type="checkbox" id="ambient-effect-toggle" style="width: 18px; height: 18px; accent-color: var(--accent);" onchange="toggleAmbientEffect(this.checked)">
-                        <label for="ambient-effect-toggle" style="font-size: 13px; color: #fff; font-weight: bold; cursor: pointer;">Enable Atmosphere Effects</label>
-                    </div>
-                    <div style="display: flex; gap: 8px; margin-bottom: 25px; flex-wrap: wrap;" id="ambient-presets-container">
-                        <button class="theme-btn" id="fx-btn-thunderstorm" onclick="setAmbientEffect('thunderstorm')">⛈️ Thunderstorm</button>
-                        <button class="theme-btn" id="fx-btn-rain" onclick="setAmbientEffect('rain')">🌧️ Gentle Rain</button>
-                        <button class="theme-btn" id="fx-btn-snow" onclick="setAmbientEffect('snow')">❄️ Snowfall</button>
-                        <button class="theme-btn" id="fx-btn-sakura" onclick="setAmbientEffect('sakura')">🌸 Sakura</button>
-                        <button class="theme-btn" id="fx-btn-stars" onclick="setAmbientEffect('stars')">✨ Starfield</button>
-                        <button class="theme-btn" id="fx-btn-embers" onclick="setAmbientEffect('embers')">🔥 Golden Embers</button>
-                    </div>
-
-                    <h3 style="margin-top: 0; font-size: 16px; color: #fff;">Liquid UI (Fluid Width)</h3>
-                    <p style="font-size: 12px; color: #94a3b8; margin-bottom: 15px;">Adjust how wide and fluid the dashboard feels. (50% to 100%)</p>
-                    <div class="input-group" style="margin-bottom: 25px;">
-                        <label>Current Width: <span id="liquid-val">50</span>%</label>
-                        <input type="range" id="liquid-slider" min="0" max="100" value="50" oninput="applyLiquidUI(this.value)" style="width: 100%; accent-color: var(--accent); cursor: pointer;">
-                    </div>
-                    
-                    <h3 style="margin-top: 0; font-size: 16px; color: #fff;">Glass Effect (Liquid Transparency)</h3>
-                    <p style="font-size: 12px; color: #94a3b8; margin-bottom: 15px;">Adjust the transparency and blur of panels to create a frosted glass aesthetic.</p>
-                    <div class="input-group">
-                        <label>Glass Intensity: <span id="glass-val">0</span>%</label>
-                        <input type="range" id="glass-slider" min="0" max="100" value="0" oninput="applyLiquidGlass(this.value)" style="width: 100%; accent-color: var(--accent); cursor: pointer;">
+                <div class="srv-hero">
+                    <div class="srv-hero-left">
+                        <div class="srv-hero-icon">⚙️</div>
+                        <div>
+                            <h2 class="srv-hero-title">Portal Settings</h2>
+                            <div class="srv-hero-sub">Appearance • Custom Branding • Telegram & Bots • Security</div>
+                        </div>
                     </div>
                 </div>
 
-                <div class="section-title">Multi-Bot Worker Pools (Separation of Concerns)</div>
-                <div class="card" style="margin-bottom: 20px;">
-                    <h3 style="margin-top: 0; font-size: 16px; color: #fff;">1. Streaming & Editor Bots</h3>
-                    <p style="font-size: 12px; color: #94a3b8; margin-bottom: 12px;">Used strictly for the Media Theater, Spectrograms, and Media Editor. Handles heavy parallel chunk downloads without affecting tasks.</p>
-                    <div class="input-group">
-                        <textarea id="stream-tokens-input" rows="2" placeholder="123456:ABC-DEF... (One per line)" style="width: 100%; padding: 12px; border-radius: 12px; border: 1px solid var(--card-border); background: var(--bg); color: var(--text); font-family: monospace; font-size: 12px; outline: none;"></textarea>
-                    </div>
-                    
-                    <h3 style="margin-top: 15px; font-size: 16px; color: #fff;">2. Task & Watcher Bots</h3>
-                    <p style="font-size: 12px; color: #94a3b8; margin-bottom: 12px;">Used strictly for /dl batch tasks and live /watch auto-forwarders.</p>
-                    <div class="input-group">
-                        <textarea id="task-tokens-input" rows="2" placeholder="987654:XYZ-UVW... (One per line)" style="width: 100%; padding: 12px; border-radius: 12px; border: 1px solid var(--card-border); background: var(--bg); color: var(--text); font-family: monospace; font-size: 12px; outline: none;"></textarea>
-                    </div>
-                    
-                    <p style="font-size: 11px; color: var(--accent); margin-bottom: 15px;">⚠️ <b>Note:</b> Do not use the exact same bot token in both boxes to avoid session lockouts.</p>
-                    <button class="primary-btn" style="padding: 10px; width: auto;" onclick="saveWorkerTokens()">Save All Worker Tokens</button>
+                <div class="srv-tabs" data-srv-tabs="settings">
+                    <button type="button" class="srv-tab active" data-tab="appearance" onclick="switchSettingsTab('appearance', this)">🎨 Appearance</button>
+                    <button type="button" class="srv-tab" data-tab="branding" onclick="switchSettingsTab('branding', this)">🏷️ Branding</button>
+                    <button type="button" class="srv-tab" data-tab="telegram" onclick="switchSettingsTab('telegram', this)">📱 Telegram & Bots</button>
+                    <button type="button" class="srv-tab" data-tab="security" onclick="switchSettingsTab('security', this)">🔐 Security</button>
                 </div>
 
-                <div class="section-title">Telegram Session Management</div>
-                <div class="card" style="margin-bottom: 20px;">
-                    <!-- 🟢 1. DISPLAYED ONLY WHEN SESSION IS ACTIVE -->
-                    <div id="tg-connected-box" style="display: none; padding: 10px 0;">
-                        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
-                            <div>
-                                <h3 style="margin: 0; font-size: 16px; color: #10b981;">✅ Telegram Session Connected</h3>
-                                <span style="font-size: 12px; color: var(--subtext);">Your account is authorized to forward restricted content and run watchers.</span>
-                            </div>
-                            <span style="background: rgba(16, 185, 129, 0.2); color: #10b981; padding: 6px 14px; border-radius: 10px; font-size: 11px; font-weight: 800;">ACTIVE</span>
-                        </div>
-                        <button id="tg-logout-btn" class="primary-btn" style="padding: 12px; background: rgba(239, 68, 68, 0.15); color: var(--danger); border: 1px solid rgba(239, 68, 68, 0.4); margin-top: 20px;" onclick="tgLogout()">
-                            🛑 Terminate Telegram Session
-                        </button>
-                    </div>
-
-                    <!-- 🟢 2. DISPLAYED ONLY WHEN LOGGED OUT -->
-                    <div id="tg-login-wrapper">
-                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 15px;">
-                            <div>
-                                <h3 style="margin: 0; font-size: 16px; color: #fff;">Connect Telegram via Web</h3>
-                                <span style="font-size: 11px; color: var(--subtext);">Link your account directly from your browser to enable downloading.</span>
-                            </div>
-                            <div style="display: flex; background: rgba(0,0,0,0.3); padding: 4px; border-radius: 12px; border: 1px solid var(--card-border);">
-                                <button id="btn-tab-qr" onclick="switchTgLoginTab('qr')" style="padding: 6px 14px; border-radius: 8px; border: none; background: var(--accent); color: #fff; font-weight: 700; font-size: 11px; cursor: pointer;">Scan QR Code</button>
-                                <button id="btn-tab-phone" onclick="switchTgLoginTab('phone')" style="padding: 6px 14px; border-radius: 8px; border: none; background: transparent; color: var(--subtext); font-weight: 700; font-size: 11px; cursor: pointer;">Phone OTP</button>
-                            </div>
+                <!-- TAB 1: APPEARANCE & PERFORMANCE -->
+                <div id="settings-panel-appearance" class="srv-panel active">
+                    <div class="card">
+                        <h3 style="margin: 0 0 6px; font-size: 15px; color: var(--text);">🎨 UI Surface Style</h3>
+                        <p style="font-size: 12px; color: var(--subtext); margin: 0 0 12px;">Choose how cards, borders, and shadows behave across your dashboard.</p>
+                        <div style="display: flex; gap: 8px; margin-bottom: 18px; flex-wrap: wrap;">
+                            <button type="button" class="theme-btn active" id="style-btn-default" onclick="setStyle('default')">Default Clean</button>
+                            <button type="button" class="theme-btn" id="style-btn-glassy" onclick="setStyle('glassy')">Glassy Frosted</button>
+                            <button type="button" class="theme-btn" id="style-btn-neo_brutal" onclick="setStyle('neo_brutal')">Neo-Brutalism</button>
+                            <button type="button" class="theme-btn" id="style-btn-minimalist" onclick="setStyle('minimalist')">Minimalist</button>
+                            <button type="button" class="theme-btn" id="style-btn-cyber_glitch" onclick="setStyle('cyber_glitch')">Cyberpunk</button>
                         </div>
 
-                        <!-- 📱 QR CODE METHOD -->
-                        <div id="tg-login-qr-section" style="text-align: center; padding: 15px 0;">
-                            <script src="https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js"></script>
-
-                            <div id="qr-loading-box" style="padding: 30px; font-size: 13px; color: var(--subtext);">
-                                <div style="font-size: 24px; margin-bottom: 8px;">⏳</div> Generating secure Telegram login token...
-                            </div>
-                            <div id="qr-display-box" style="display: none; flex-direction: column; align-items: center; gap: 12px;">
-                                <div style="background: #fff; padding: 12px; border-radius: 16px; box-shadow: 0 8px 30px rgba(0,0,0,0.5); display: inline-block;">
-                                    <canvas id="tg-qr-image" style="width: 200px; height: 200px; display: block; border-radius: 8px;"></canvas>
+                        <div class="srv-toggle-list">
+                            <label class="srv-toggle-row">
+                                <div class="srv-toggle-meta">
+                                    <div class="srv-toggle-title">Maximum Performance Mode (Anti-Lag)</div>
+                                    <div class="srv-toggle-desc">Disables animated blur blobs and glass shadows — ideal for Smart TVs & older devices</div>
                                 </div>
-                                <div style="font-size: 12px; color: var(--subtext); line-height: 1.6; max-width: 320px;">
-                                    Open <b>Telegram</b> on your phone ➔ <b>Settings</b> ➔ <b>Devices</b> ➔ tap <b>Link Desktop Device</b> and point your camera here.
+                                <span class="srv-switch"><input type="checkbox" id="perf-mode-toggle" onchange="togglePerformanceMode(this.checked)"><span class="srv-slider"></span></span>
+                            </label>
+                            <label class="srv-toggle-row">
+                                <div class="srv-toggle-meta">
+                                    <div class="srv-toggle-title">Atmospheric & Weather Effects</div>
+                                    <div class="srv-toggle-desc">Overlay animated rain, thunderstorm lightning, snow, sakura, stars, or embers</div>
                                 </div>
-                                <div id="qr-countdown" style="font-size: 11px; color: var(--accent); font-weight: 700;">Expires in: 30s</div>
-                            </div>
-
-                            <!-- 🔒 2FA CLOUD PASSWORD MODAL FOR QR -->
-                            <div id="qr-2fa-box" style="display: none; max-width: 380px; margin: 0 auto; text-align: left; background: rgba(0,0,0,0.3); padding: 20px; border-radius: 16px; border: 1px solid var(--card-border);">
-                                <h4 style="margin: 0 0 8px 0; color: #fff; font-size: 14px;">🔒 Two-Step Verification Required</h4>
-                                <p style="font-size: 12px; color: var(--subtext); margin-bottom: 15px;">QR scanned successfully! Enter your Telegram cloud password to complete authentication.</p>
-                                <div class="input-group">
-                                    <label>Cloud Password (2FA)</label>
-                                    <input type="password" id="tg-qr-2fa" placeholder="••••••••" onkeydown="if(event.key==='Enter') tgVerifyQr2FA()">
-                                </div>
-                                <div style="display: flex; gap: 10px; margin-top: 15px;">
-                                    <button type="button" class="primary-btn" id="btn-qr-2fa-submit" style="flex: 2; padding: 12px; background: #10b981;" onclick="tgVerifyQr2FA()">Verify Password</button>
-                                    <button type="button" class="btn-cancel" style="flex: 1; padding: 12px;" onclick="cancelQr2FA()">Cancel</button>
-                                </div>
-                            </div>
+                                <span class="srv-switch"><input type="checkbox" id="ambient-effect-toggle" onchange="toggleAmbientEffect(this.checked)"><span class="srv-slider"></span></span>
+                            </label>
                         </div>
 
-                        <!-- 📱 PHONE OTP METHOD -->
-                        <div id="tg-login-phone-section" style="display: none; margin-top: 10px;">
-                            <div id="tg-login-step1">
-                                <div class="input-group">
-                                    <label>Phone Number (with country code)</label>
-                                    <input type="text" id="tg-phone" placeholder="e.g. +1234567890">
-                                </div>
-                                <button type="button" class="primary-btn" style="padding: 12px; background: #10b981;" onclick="tgSendCode()">Send OTP Code</button>
-                            </div>
+                        <div style="display: flex; gap: 8px; margin-bottom: 18px; flex-wrap: wrap;" id="ambient-presets-container">
+                            <button type="button" class="theme-btn" id="fx-btn-thunderstorm" onclick="setAmbientEffect('thunderstorm')">⛈️ Thunderstorm</button>
+                            <button type="button" class="theme-btn" id="fx-btn-rain" onclick="setAmbientEffect('rain')">🌧️ Gentle Rain</button>
+                            <button type="button" class="theme-btn" id="fx-btn-snow" onclick="setAmbientEffect('snow')">❄️ Snowfall</button>
+                            <button type="button" class="theme-btn" id="fx-btn-sakura" onclick="setAmbientEffect('sakura')">🌸 Sakura</button>
+                            <button type="button" class="theme-btn" id="fx-btn-stars" onclick="setAmbientEffect('stars')">✨ Starfield</button>
+                            <button type="button" class="theme-btn" id="fx-btn-embers" onclick="setAmbientEffect('embers')">🔥 Golden Embers</button>
+                        </div>
 
-                            <div id="tg-login-step2" style="display: none;">
-                                <div class="input-group">
-                                    <label>Telegram OTP Code (Check your app)</label>
-                                    <input type="text" id="tg-code" placeholder="12345">
-                                </div>
-                                <button type="button" class="primary-btn" style="padding: 12px; background: #10b981;" onclick="tgVerifyCode()">Verify Code</button>
+                        <div class="srv-form-grid">
+                            <div class="input-group" style="margin-bottom: 0;">
+                                <label>Liquid UI Width: <span id="liquid-val" style="color: var(--accent);">50</span>%</label>
+                                <input type="range" id="liquid-slider" min="0" max="100" value="50" oninput="applyLiquidUI(this.value)" style="width: 100%; accent-color: var(--accent); cursor: pointer;">
                             </div>
-
-                            <div id="tg-login-step3" style="display: none;">
-                                <div class="input-group">
-                                    <label>Two-Step Verification Password</label>
-                                    <input type="password" id="tg-2fa" placeholder="••••••••">
-                                </div>
-                                <button type="button" class="primary-btn" style="padding: 12px; background: #10b981;" onclick="tgVerify2FA()">Submit Password</button>
+                            <div class="input-group" style="margin-bottom: 0;">
+                                <label>Glass Transparency: <span id="glass-val" style="color: var(--accent);">0</span>%</label>
+                                <input type="range" id="glass-slider" min="0" max="100" value="0" oninput="applyLiquidGlass(this.value)" style="width: 100%; accent-color: var(--accent); cursor: pointer;">
                             </div>
                         </div>
                     </div>
                 </div>
 
-                <div class="section-title">Security & Credentials</div>
-                <div class="card" style="margin-bottom: 20px;">
-                    <h3 style="margin-top: 0; font-size: 16px; color: #fff;">Change Web Password</h3>
-                    <form onsubmit="changePassword(event)">
-                        <div class="input-group">
-                            <label>New Password</label>
-                            <input type="password" id="new-pwd" placeholder="Enter new password" required>
+                <!-- TAB 2: BRANDING -->
+                <div id="settings-panel-branding" class="srv-panel">
+                    <div class="card">
+                        <h3 style="margin: 0 0 6px; font-size: 15px; color: var(--text);">🏷️ Custom App Name & PWA Icon</h3>
+                        <p style="font-size: 12px; color: var(--subtext); margin: 0 0 12px;">Override <b>Destiny TG Portal</b> across the browser title, login screen, navbar, and installed PWA app.</p>
+                        <div class="srv-inline-row" style="margin-bottom: 18px; flex-wrap: wrap;">
+                            <input type="text" id="brand-name-input" placeholder="Destiny TG Portal" maxlength="40" style="min-width: 180px;">
+                            <button type="button" class="primary-btn srv-inline-btn" onclick="saveAppBranding()">💾 Save</button>
+                            <button type="button" class="btn-cancel srv-inline-btn" style="flex: 0;" onclick="resetAppBranding()">Reset</button>
                         </div>
-                        <button type="submit" class="primary-btn" style="padding: 12px;">Update Password</button>
-                    </form>
+
+                        <h4 style="margin: 0 0 8px; font-size: 13px; color: var(--text);">App Logo Themes</h4>
+                        <div id="brand-logo-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 9px; margin-bottom: 16px;">
+                            <button type="button" class="theme-btn" data-logo="portal" onclick="selectAppLogo('portal')" style="flex-direction: column; padding: 10px;">
+                                <img src="/logo.svg?style=portal" style="width: 40px; height: 40px; border-radius: 10px;"><span>Portal Blue</span>
+                            </button>
+                            <button type="button" class="theme-btn" data-logo="crimson" onclick="selectAppLogo('crimson')" style="flex-direction: column; padding: 10px;">
+                                <img src="/logo.svg?style=crimson" style="width: 40px; height: 40px; border-radius: 10px;"><span>Crimson</span>
+                            </button>
+                            <button type="button" class="theme-btn" data-logo="gold" onclick="selectAppLogo('gold')" style="flex-direction: column; padding: 10px;">
+                                <img src="/logo.svg?style=gold" style="width: 40px; height: 40px; border-radius: 10px;"><span>Royal Gold</span>
+                            </button>
+                            <button type="button" class="theme-btn" data-logo="emerald" onclick="selectAppLogo('emerald')" style="flex-direction: column; padding: 10px;">
+                                <img src="/logo.svg?style=emerald" style="width: 40px; height: 40px; border-radius: 10px;"><span>Emerald</span>
+                            </button>
+                            <button type="button" class="theme-btn" data-logo="violet" onclick="selectAppLogo('violet')" style="flex-direction: column; padding: 10px;">
+                                <img src="/logo.svg?style=violet" style="width: 40px; height: 40px; border-radius: 10px;"><span>Violet</span>
+                            </button>
+                            <button type="button" class="theme-btn" data-logo="sakura" onclick="selectAppLogo('sakura')" style="flex-direction: column; padding: 10px;">
+                                <img src="/logo.svg?style=sakura" style="width: 40px; height: 40px; border-radius: 10px;"><span>Sakura</span>
+                            </button>
+                            <button type="button" class="theme-btn" data-logo="cyber" onclick="selectAppLogo('cyber')" style="flex-direction: column; padding: 10px;">
+                                <img src="/logo.svg?style=cyber" style="width: 40px; height: 40px; border-radius: 10px;"><span>Cyber</span>
+                            </button>
+                            <button type="button" class="theme-btn" data-logo="amoled" onclick="selectAppLogo('amoled')" style="flex-direction: column; padding: 10px;">
+                                <img src="/logo.svg?style=amoled" style="width: 40px; height: 40px; border-radius: 10px;"><span>AMOLED</span>
+                            </button>
+                        </div>
+
+                        <div class="input-group" style="margin-bottom: 0;">
+                            <label>Custom Logo Image URL (Optional — overrides preset above)</label>
+                            <input type="url" id="brand-logo-url-input" placeholder="https://example.com/my-logo.png" onchange="saveAppBranding()">
+                        </div>
+                    </div>
+                </div>
+
+                <!-- TAB 3: TELEGRAM SESSION & WORKER BOTS -->
+                <div id="settings-panel-telegram" class="srv-panel">
+                    <div class="card" style="margin-bottom: 16px;">
+                        <!-- 🟢 1. DISPLAYED ONLY WHEN SESSION IS ACTIVE -->
+                        <div id="tg-connected-box" style="display: none;">
+                            <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+                                <div>
+                                    <h3 style="margin: 0; font-size: 15.5px; color: #10b981;">✅ Telegram Session Connected</h3>
+                                    <span style="font-size: 12px; color: var(--subtext);">Your account is authorized for restricted channels, scanners, and live watchers.</span>
+                                </div>
+                                <span style="background: rgba(16, 185, 129, 0.16); color: #10b981; border: 1px solid rgba(16,185,129,0.35); padding: 5px 12px; border-radius: 999px; font-size: 11px; font-weight: 800;">● ACTIVE</span>
+                            </div>
+                            <button id="tg-logout-btn" class="srv-cmd-btn stop" style="width: 100%; margin-top: 16px;" onclick="tgLogout()">
+                                🛑 Terminate Telegram Session
+                            </button>
+                        </div>
+
+                        <!-- 🟢 2. DISPLAYED ONLY WHEN LOGGED OUT -->
+                        <div id="tg-login-wrapper">
+                            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px;">
+                                <div>
+                                    <h3 style="margin: 0; font-size: 15.5px; color: var(--text);">📱 Connect Telegram via Web</h3>
+                                    <span style="font-size: 11.5px; color: var(--subtext);">Link your account directly from your browser.</span>
+                                </div>
+                                <div style="display: flex; background: var(--surface-subtle); padding: 4px; border-radius: 12px; border: 1px solid var(--card-border);">
+                                    <button type="button" id="btn-tab-qr" onclick="switchTgLoginTab('qr')" style="padding: 6px 14px; border-radius: 8px; border: none; background: var(--accent); color: #fff; font-weight: 700; font-size: 11px; cursor: pointer;">Scan QR Code</button>
+                                    <button type="button" id="btn-tab-phone" onclick="switchTgLoginTab('phone')" style="padding: 6px 14px; border-radius: 8px; border: none; background: transparent; color: var(--subtext); font-weight: 700; font-size: 11px; cursor: pointer;">Phone OTP</button>
+                                </div>
+                            </div>
+
+                            <!-- 📱 QR CODE METHOD -->
+                            <div id="tg-login-qr-section" style="text-align: center; padding: 12px 0;">
+                                <script src="https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js"></script>
+
+                                <div id="qr-loading-box" style="padding: 26px; font-size: 13px; color: var(--subtext);">
+                                    <div style="font-size: 24px; margin-bottom: 8px;">⏳</div> Generating secure Telegram login token...
+                                </div>
+                                <div id="qr-display-box" style="display: none; flex-direction: column; align-items: center; gap: 12px;">
+                                    <div style="background: #fff; padding: 12px; border-radius: 16px; box-shadow: 0 8px 30px rgba(0,0,0,0.35); display: inline-block;">
+                                        <canvas id="tg-qr-image" style="width: 200px; height: 200px; display: block; border-radius: 8px;"></canvas>
+                                    </div>
+                                    <div style="font-size: 12px; color: var(--subtext); line-height: 1.6; max-width: 320px;">
+                                        Open <b>Telegram</b> on your phone ➔ <b>Settings</b> ➔ <b>Devices</b> ➔ tap <b>Link Desktop Device</b> and point your camera here.
+                                    </div>
+                                    <div id="qr-countdown" style="font-size: 11px; color: var(--accent); font-weight: 700;">Expires in: 30s</div>
+                                </div>
+
+                                <!-- 🔒 2FA CLOUD PASSWORD MODAL FOR QR -->
+                                <div id="qr-2fa-box" style="display: none; max-width: 380px; margin: 0 auto; text-align: left; background: var(--surface-subtle); padding: 18px; border-radius: 16px; border: 1px solid var(--card-border);">
+                                    <h4 style="margin: 0 0 8px 0; color: var(--text); font-size: 14px;">🔒 Two-Step Verification Required</h4>
+                                    <p style="font-size: 12px; color: var(--subtext); margin-bottom: 14px;">QR scanned successfully! Enter your Telegram cloud password to complete authentication.</p>
+                                    <div class="input-group">
+                                        <label>Cloud Password (2FA)</label>
+                                        <input type="password" id="tg-qr-2fa" placeholder="••••••••" onkeydown="if(event.key==='Enter') tgVerifyQr2FA()">
+                                    </div>
+                                    <div style="display: flex; gap: 10px; margin-top: 14px;">
+                                        <button type="button" class="primary-btn" id="btn-qr-2fa-submit" style="flex: 2; padding: 11px;" onclick="tgVerifyQr2FA()">Verify Password</button>
+                                        <button type="button" class="btn-cancel" style="flex: 1; padding: 11px;" onclick="cancelQr2FA()">Cancel</button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- 📱 PHONE OTP METHOD -->
+                            <div id="tg-login-phone-section" style="display: none; margin-top: 10px;">
+                                <div id="tg-login-step1">
+                                    <div class="input-group">
+                                        <label>Phone Number (with country code)</label>
+                                        <input type="text" id="tg-phone" placeholder="e.g. +1234567890">
+                                    </div>
+                                    <button type="button" class="primary-btn" style="padding: 12px;" onclick="tgSendCode()">Send OTP Code</button>
+                                </div>
+
+                                <div id="tg-login-step2" style="display: none;">
+                                    <div class="input-group">
+                                        <label>Telegram OTP Code (Check your app)</label>
+                                        <input type="text" id="tg-code" placeholder="12345">
+                                    </div>
+                                    <button type="button" class="primary-btn" style="padding: 12px;" onclick="tgVerifyCode()">Verify Code</button>
+                                </div>
+
+                                <div id="tg-login-step3" style="display: none;">
+                                    <div class="input-group">
+                                        <label>Two-Step Verification Password</label>
+                                        <input type="password" id="tg-2fa" placeholder="••••••••">
+                                    </div>
+                                    <button type="button" class="primary-btn" style="padding: 12px;" onclick="tgVerify2FA()">Submit Password</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="card">
+                        <h3 style="margin: 0 0 6px; font-size: 15.5px; color: var(--text);">🤖 Multi-Bot Worker Pools</h3>
+                        <p style="font-size: 12px; color: var(--subtext); margin: 0 0 14px;">Separate bot tokens for streaming vs. batch forwarding so heavy streams never slow down tasks. Never put the same token in both boxes.</p>
+                        <div class="srv-form-grid">
+                            <div class="input-group" style="margin-bottom: 0;">
+                                <label>1. Streaming & Editor Bots (One per line)</label>
+                                <textarea id="stream-tokens-input" rows="3" placeholder="123456:ABC-DEF..." style="width: 100%; padding: 11px; border-radius: 12px; border: 1.5px solid var(--card-border); background: var(--bg); color: var(--text); font-family: 'JetBrains Mono', monospace; font-size: 12px; outline: none;"></textarea>
+                            </div>
+                            <div class="input-group" style="margin-bottom: 0;">
+                                <label>2. Task & Watcher Bots (One per line)</label>
+                                <textarea id="task-tokens-input" rows="3" placeholder="987654:XYZ-UVW..." style="width: 100%; padding: 11px; border-radius: 12px; border: 1.5px solid var(--card-border); background: var(--bg); color: var(--text); font-family: 'JetBrains Mono', monospace; font-size: 12px; outline: none;"></textarea>
+                            </div>
+                        </div>
+                        <button type="button" class="primary-btn" style="margin-top: 14px;" onclick="saveWorkerTokens()">💾 Save Worker Tokens</button>
+                    </div>
+                </div>
+
+                <!-- TAB 4: SECURITY -->
+                <div id="settings-panel-security" class="srv-panel">
+                    <div class="card">
+                        <h3 style="margin: 0 0 6px; font-size: 15.5px; color: var(--text);">🔐 Web Portal Password</h3>
+                        <p style="font-size: 12px; color: var(--subtext); margin: 0 0 14px;">Update your login password for the Destiny TG Web Portal.</p>
+                        <form onsubmit="changePassword(event)">
+                            <div class="input-group">
+                                <label>New Password</label>
+                                <input type="password" id="new-pwd" placeholder="Enter new password" required>
+                            </div>
+                            <button type="submit" class="primary-btn" style="padding: 12px;">💾 Update Password</button>
+                        </form>
+                    </div>
                 </div>
             </div>
-
         </div>
+
+        <!-- Cross-Device Floating Quick-Dock (Phone / Tablet / Desktop / TV) -->
+        <nav id="portal-quick-dock" class="portal-dock" aria-label="Quick Navigation">
+            <button type="button" class="portal-dock-item active" data-view="home" onclick="switchView('home', 'Home')">
+                <span class="dock-ico">🏠</span><span>Home</span>
+            </button>
+            <button type="button" class="portal-dock-item" data-view="downloads" onclick="switchView('downloads', 'Downloads')">
+                <span class="dock-ico">📥</span><span>Tasks</span>
+            </button>
+            <button type="button" class="portal-dock-item" data-view="theater" onclick="switchView('theater', 'Media Theater')">
+                <span class="dock-ico">🍿</span><span>Theater</span>
+            </button>
+            <button type="button" class="portal-dock-item" data-view="music" onclick="switchView('music', 'Music Server')">
+                <span class="dock-ico">🎵</span><span>Music</span>
+            </button>
+            <button type="button" class="portal-dock-item" data-view="video" onclick="switchView('video', 'Cinema / Stremio')">
+                <span class="dock-ico">🎬</span><span>Cinema</span>
+            </button>
+            <button type="button" class="portal-dock-item" data-view="menu" onclick="toggleSidebar()">
+                <span class="dock-ico">☰</span><span>All</span>
+            </button>
+        </nav>
     </div>
 
     <div class="modal" id="taskModal">
@@ -3320,24 +3604,49 @@
             document.querySelector('.sidebar-overlay').classList.toggle('open');
         }
         function toggleProfile() { document.getElementById('profile-menu').classList.toggle('show'); }
+
+        function switchSettingsTab(tabName, btnEl = null) {
+            const bar = document.querySelector('.srv-tabs[data-srv-tabs="settings"]');
+            if (bar) {
+                bar.querySelectorAll('.srv-tab').forEach(b => b.classList.toggle('active', b === btnEl || b.dataset.tab === tabName));
+            }
+            ['appearance', 'branding', 'telegram', 'security'].forEach(t => {
+                const panel = document.getElementById(`settings-panel-${t}`);
+                if (panel) panel.classList.toggle('active', t === tabName);
+            });
+            if (tabName === 'telegram') {
+                const qrSection = document.getElementById('tg-login-qr-section');
+                const isConnected = document.getElementById('tg-status')?.innerText.includes('Active');
+                if (!isConnected && qrSection && qrSection.style.display !== 'none') {
+                    startTelegramQR();
+                }
+            }
+        }
+
         function switchView(viewId, title) {
             if (viewId === 'admin' && !isAdminGlobal) {
-                alert("⛔ Unauthorized: This area is restricted to Admins.");
+                showToast("⛔ Unauthorized: This area is restricted to Admins.", "error");
                 return;
             }
             document.querySelectorAll('.view-section').forEach(el => el.classList.remove('active'));
             document.getElementById('view-' + viewId).classList.add('active');
-            document.querySelectorAll('.menu-item').forEach(el => el.classList.remove('active'));
-            event.currentTarget.classList.add('active');
+            document.querySelectorAll('.menu-item').forEach(el => {
+                const oc = el.getAttribute('onclick') || '';
+                el.classList.toggle('active', oc.includes(`'${viewId}'`));
+            });
+            const dockView = viewId === 'watchers' ? 'downloads' : viewId;
+            document.querySelectorAll('.portal-dock-item').forEach(el => {
+                el.classList.toggle('active', el.dataset.view === dockView);
+            });
             document.getElementById('nav-title').innerText = title;
-            toggleSidebar();
+            document.getElementById('sidebar')?.classList.remove('open');
+            document.querySelector('.sidebar-overlay')?.classList.remove('open');
 
             if (viewId === 'chats') loadWebChats();
             if (viewId === 'network') fetchNetworkStats();
             if (viewId === 'sos') loadSosStats();
             if (viewId === 'settings') {
                 loadWorkerTokens();
-                // 🟢 FIX: Auto-start the QR generation instantly when Settings is opened!
                 const qrSection = document.getElementById('tg-login-qr-section');
                 const isConnected = document.getElementById('tg-status')?.innerText.includes('Active');
                 if (!isConnected && qrSection && qrSection.style.display !== 'none') {
@@ -3347,7 +3656,7 @@
             if (viewId === 'music') loadMusicAddonConfig();
             if (viewId === 'video') loadVideoAddonConfig();
             if (viewId === 'admin') { loadAdminUsers(); loadUpdateStatus(); }
-            if (viewId === 'globe') setTimeout(initWorldGlobe, 300); // 🟢 Boot Globe when tab opens
+            if (viewId === 'globe') setTimeout(initWorldGlobe, 300);
         }
         
         async function fetchNetworkStats() {
@@ -3833,11 +4142,42 @@
             navigator.serviceWorker.register('/sw.js').catch(() => {});
         }
 
-        function openTaskModal() {
+        function openTaskModal(defaultMode = 'dl') {
+            const modeSel = document.getElementById('m-type');
+            if (modeSel) {
+                modeSel.value = defaultMode;
+                toggleMode(defaultMode);
+            }
             document.getElementById('task-include-keywords').value = '';
             document.getElementById('task-exclude-keywords').value = '';
             document.getElementById('task-custom-thumbnail').value = '';
             document.getElementById('taskModal').classList.add('show');
+        }
+
+        async function pasteToField(inputId) {
+            try {
+                const text = await navigator.clipboard.readText();
+                if (text) {
+                    document.getElementById(inputId).value = text.trim();
+                    showToast('Pasted link from clipboard', 'success');
+                }
+            } catch (_) {
+                showToast('Clipboard permission denied — paste manually', 'error');
+            }
+        }
+
+        function handoffLinkTo(sourceInputId, target) {
+            const link = (document.getElementById(sourceInputId)?.value || '').trim();
+            if (!link) return showToast('Enter a link first!', 'error');
+            if (target === 'theater') {
+                switchView('theater', 'Media Theater');
+                document.getElementById('theater-stream-url').value = link;
+                loadTheaterMedia();
+            } else if (target === 'editor') {
+                switchView('editor', 'Media Editor');
+                document.getElementById('editor-stream-url').value = link;
+                loadEditorMedia();
+            }
         }
         function closeTaskModal() { document.getElementById('taskModal').classList.remove('show'); }
         function toggleMode(val) { document.getElementById('delay-group').style.display = 'block'; }
@@ -4557,17 +4897,57 @@
         }
 
         let liveLogInterval = null;
-        let isFetchingLogs = false; // Lock variable to prevent overlapping request freezes
+        let isFetchingLogs = false;
+        let rawLogsCache = '';
+        let currentLogLevelFilter = 'all';
+
+        function setLogLevelFilter(lvl, btnEl) {
+            currentLogLevelFilter = lvl;
+            document.querySelectorAll('#log-filter-pills .log-pill').forEach(b => b.classList.toggle('active', b === btnEl));
+            renderFilteredLogs();
+        }
+
+        function renderFilteredLogs() {
+            const term = document.getElementById('log-terminal');
+            if (!term) return;
+            const q = (document.getElementById('log-search-input')?.value || '').trim().toLowerCase();
+            const wasAtBottom = (term.scrollHeight - term.scrollTop - term.clientHeight) < 40;
+
+            if (!rawLogsCache) {
+                term.textContent = 'No logs generated yet.';
+                return;
+            }
+            const lines = rawLogsCache.split('\n');
+            const filtered = lines.filter(line => {
+                if (currentLogLevelFilter === 'err' && !/( - ERROR - | - WARNING - |Traceback|Exception|Error:)/i.test(line)) return false;
+                if (currentLogLevelFilter === 'media' && !/(\[VideoAddon\]|\[MusicAddon\]|\/stremio\/|\/music\/)/i.test(line)) return false;
+                if (q && !line.toLowerCase().includes(q)) return false;
+                return true;
+            });
+
+            if (!filtered.length) {
+                term.textContent = 'No log lines match the current filter.';
+                return;
+            }
+            term.innerHTML = filtered.map(line => {
+                const safe = _escHtml(line);
+                if (/( - ERROR - |Traceback|Exception|Error:)/i.test(line)) return `<div class="log-line-err">${safe}</div>`;
+                if (/ - WARNING - /i.test(line)) return `<div class="log-line-warn">${safe}</div>`;
+                if (/(✅|Auto-stitched|Live-indexed|Ready \()/i.test(line)) return `<div class="log-line-ok">${safe}</div>`;
+                return `<div class="log-line-info">${safe}</div>`;
+            }).join('');
+
+            if (wasAtBottom) term.scrollTop = term.scrollHeight;
+        }
         
         async function fetchLogs() {
-            if (isFetchingLogs) return; // Prevent freeze if you click refresh 10 times fast
+            if (isFetchingLogs) return;
             isFetchingLogs = true;
             try {
                 const res = await fetch(`/api/logs?user_id=${currentUser}`);
                 const data = await res.json();
-                const term = document.getElementById('log-terminal');
-                term.innerText = data.logs || "No logs generated yet.";
-                term.scrollTop = term.scrollHeight;
+                rawLogsCache = data.logs || '';
+                renderFilteredLogs();
             } catch(e) {} finally {
                 isFetchingLogs = false;
             }
@@ -4584,9 +4964,9 @@
         }
 
         function copyLogs() {
-            const term = document.getElementById('log-terminal');
-            if (!term || !term.innerText) return showToast("No logs to copy!", "error");
-            navigator.clipboard.writeText(term.innerText)
+            const textToCopy = rawLogsCache || document.getElementById('log-terminal')?.innerText || '';
+            if (!textToCopy) return showToast("No logs to copy!", "error");
+            navigator.clipboard.writeText(textToCopy)
                 .then(() => showToast("Logs copied to clipboard!", "success"))
                 .catch(() => showToast("Failed to copy logs.", "error"));
         }
@@ -7927,51 +8307,44 @@
                 if (subtitleEl) subtitleEl.innerText = data.subtitle;
 
                 contentEl.innerHTML = `
-                    <div style="background: rgba(0,0,0,0.35); border-left: 4px solid var(--accent); padding: 16px; border-radius: 14px; margin-bottom: 20px; color: #fff; box-shadow: inset 0 0 15px rgba(0,0,0,0.3);">
+                    <div class="india-subcard" style="border-left: 4px solid var(--accent); margin-bottom: 14px;">
                         ${data.intro}
                     </div>
 
-                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px;">
-                        <!-- The Great Colonial Plunder -->
-                        <div style="background: rgba(0,0,0,0.25); border: 1px solid rgba(239, 68, 68, 0.45); padding: 16px; border-radius: 14px; box-shadow: 0 4px 15px rgba(239, 68, 68, 0.08);">
-                            <div style="font-weight: 800; color: #f87171; margin-bottom: 8px; font-size: 13px;">${data.loot_title}</div>
-                            <div style="line-height: 1.65; color: #e2e8f0;">${data.loot_body}</div>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 12px;">
+                        <div class="india-subcard" style="border-color: rgba(239, 68, 68, 0.4);">
+                            <div style="font-weight: 800; color: #ef4444; margin-bottom: 6px; font-size: 13px;">${data.loot_title}</div>
+                            <div style="line-height: 1.65; color: var(--subtext);">${data.loot_body}</div>
                         </div>
 
-                        <!-- 11% Literacy to Self-Sufficiency -->
-                        <div style="background: rgba(0,0,0,0.25); border: 1px solid rgba(245, 158, 11, 0.45); padding: 16px; border-radius: 14px; box-shadow: 0 4px 15px rgba(245, 158, 11, 0.08);">
-                            <div style="font-weight: 800; color: #fbbf24; margin-bottom: 8px; font-size: 13px;">${data.literacy_title}</div>
-                            <div style="line-height: 1.65; color: #e2e8f0;">${data.literacy_body}</div>
+                        <div class="india-subcard" style="border-color: rgba(245, 158, 11, 0.4);">
+                            <div style="font-weight: 800; color: #d97706; margin-bottom: 6px; font-size: 13px;">${data.literacy_title}</div>
+                            <div style="line-height: 1.65; color: var(--subtext);">${data.literacy_body}</div>
                         </div>
 
-                        <!-- Ancient Science, Zero & Surgery -->
-                        <div style="background: rgba(0,0,0,0.25); border: 1px solid var(--card-border); padding: 16px; border-radius: 14px;">
-                            <div style="font-weight: 800; color: #a78bfa; margin-bottom: 8px; font-size: 13px;">${data.ancient_title}</div>
-                            <div style="line-height: 1.65; color: #e2e8f0;">${data.ancient_body}</div>
+                        <div class="india-subcard">
+                            <div style="font-weight: 800; color: #8b5cf6; margin-bottom: 6px; font-size: 13px;">${data.ancient_title}</div>
+                            <div style="line-height: 1.65; color: var(--subtext);">${data.ancient_body}</div>
                         </div>
 
-                        <!-- Metallurgy, Wootz Steel & Kailasa Temple -->
-                        <div style="background: rgba(0,0,0,0.25); border: 1px solid var(--card-border); padding: 16px; border-radius: 14px;">
-                            <div style="font-weight: 800; color: #f472b6; margin-bottom: 8px; font-size: 13px;">${data.engineering_title}</div>
-                            <div style="line-height: 1.65; color: #e2e8f0;">${data.engineering_body}</div>
+                        <div class="india-subcard">
+                            <div style="font-weight: 800; color: #ec4899; margin-bottom: 6px; font-size: 13px;">${data.engineering_title}</div>
+                            <div style="line-height: 1.65; color: var(--subtext);">${data.engineering_body}</div>
                         </div>
 
-                        <!-- Chola Navy, Global Maritime & Textiles -->
-                        <div style="background: rgba(0,0,0,0.25); border: 1px solid var(--card-border); padding: 16px; border-radius: 14px;">
-                            <div style="font-weight: 800; color: #38bdf8; margin-bottom: 8px; font-size: 13px;">${data.trade_title}</div>
-                            <div style="line-height: 1.65; color: #e2e8f0;">${data.trade_body}</div>
+                        <div class="india-subcard">
+                            <div style="font-weight: 800; color: #0ea5e9; margin-bottom: 6px; font-size: 13px;">${data.trade_title}</div>
+                            <div style="line-height: 1.65; color: var(--subtext);">${data.trade_body}</div>
                         </div>
 
-                        <!-- World's Largest Living Democracy -->
-                        <div style="background: rgba(0,0,0,0.25); border: 1px solid var(--card-border); padding: 16px; border-radius: 14px;">
-                            <div style="font-weight: 800; color: #60a5fa; margin-bottom: 8px; font-size: 13px;">${data.democracy_title}</div>
-                            <div style="line-height: 1.65; color: #e2e8f0;">${data.democracy_body}</div>
+                        <div class="india-subcard">
+                            <div style="font-weight: 800; color: #3b82f6; margin-bottom: 6px; font-size: 13px;">${data.democracy_title}</div>
+                            <div style="line-height: 1.65; color: var(--subtext);">${data.democracy_body}</div>
                         </div>
 
-                        <!-- Modern Giant: Moon Landing, Pharmacy of World, UPI -->
-                        <div style="background: rgba(0,0,0,0.3); border: 1px solid rgba(16, 185, 129, 0.45); padding: 18px; border-radius: 14px; grid-column: 1 / -1; box-shadow: 0 4px 20px rgba(16, 185, 129, 0.1);">
-                            <div style="font-weight: 800; color: #34d399; margin-bottom: 8px; font-size: 14px;">${data.tech_title}</div>
-                            <div style="line-height: 1.65; color: #f1f5f9;">${data.tech_body}</div>
+                        <div class="india-subcard" style="border-color: rgba(16, 185, 129, 0.45); grid-column: 1 / -1;">
+                            <div style="font-weight: 800; color: #10b981; margin-bottom: 6px; font-size: 13.5px;">${data.tech_title}</div>
+                            <div style="line-height: 1.65; color: var(--text);">${data.tech_body}</div>
                         </div>
                     </div>
                 `;
