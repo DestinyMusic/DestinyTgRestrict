@@ -813,42 +813,134 @@
             }
         }
         .pop-title { font-size: 14px; font-weight: 800; margin-bottom: 12px; color: var(--accent); text-transform: uppercase; letter-spacing: 0.5px; }
-        .pop-select { display: none; /* Hidden entirely to replace with Custom Glass Selects */ }
-        
-        /* 🟢 NEW: Custom Liquid Glass Dropdown Overrides for Mobile */
-        .glass-select-container { position: relative; width: 100%; margin-bottom: 14px; user-select: none; }
-        .glass-select-display {
-            padding: 12px 14px;
-            background: color-mix(in srgb, var(--bg) var(--glass-bg, 100%), transparent);
-            border: 1px solid color-mix(in srgb, var(--card-border) var(--glass-border, 100%), transparent);
-            border-radius: 12px; color: #fff; font-size: 12px; cursor: pointer; font-weight: 600;
-            backdrop-filter: blur(calc(10px + var(--glass-blur, 0px))); -webkit-backdrop-filter: blur(calc(10px + var(--glass-blur, 0px)));
-            display: flex; justify-content: space-between; align-items: center; transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-            box-shadow: inset 0 0 10px rgba(255,255,255,0.02);
+        select.glass-native-select, .pop-select {
+            display: none !important; pointer-events: none !important;
+            position: absolute !important; width: 0 !important; height: 0 !important; opacity: 0 !important;
         }
-        .glass-select-display::after { content: '▼'; font-size: 10px; color: var(--accent); transition: transform 0.3s; }
-        .glass-select-display.active { border-color: var(--accent); box-shadow: 0 0 15px var(--glow), inset 0 0 10px rgba(255,255,255,0.05); }
+
+        /* Compact Universal Liquid Glass Dropdowns (All Views, Modals & Fullscreen) */
+        .glass-select-container {
+            position: relative; display: inline-flex; align-items: stretch;
+            min-width: 0; user-select: none; -webkit-user-select: none;
+        }
+        .input-group .glass-select-container,
+        .settings-popup .glass-select-container { width: 100%; }
+        .settings-popup .glass-select-container { margin-bottom: 14px; }
+        .srv-add-bar .glass-select-container { flex: 0 0 auto; min-width: 145px; }
+
+        .glass-select-display {
+            width: 100%; padding: 10px 12px; gap: 8px;
+            background: color-mix(in srgb, var(--bg) 66%, transparent);
+            border: 1.5px solid color-mix(in srgb, var(--card-border) var(--glass-border, 100%), transparent);
+            border-radius: 12px; color: var(--text); font-size: 13px; font-weight: 600;
+            cursor: pointer; text-align: left; font-family: inherit;
+            backdrop-filter: blur(calc(12px + var(--glass-blur, 0px))) saturate(140%);
+            -webkit-backdrop-filter: blur(calc(12px + var(--glass-blur, 0px))) saturate(140%);
+            display: flex; justify-content: space-between; align-items: center;
+            transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+        }
+        .glass-select-label {
+            flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .glass-select-display::after {
+            content: '▾'; font-size: 11px; color: var(--accent); flex-shrink: 0;
+            transition: transform 0.18s ease; line-height: 1;
+        }
+        .glass-select-display:hover {
+            border-color: color-mix(in srgb, var(--accent) 55%, var(--card-border));
+            background: var(--surface-hover);
+        }
+        .glass-select-display.active {
+            border-color: var(--accent);
+            box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+            background: color-mix(in srgb, var(--card) 92%, transparent);
+        }
         .glass-select-display.active::after { transform: rotate(180deg); }
+        .glass-select-display:disabled { opacity: 0.5; cursor: not-allowed; }
 
         .glass-select-dropdown {
-            position: absolute; top: calc(100% + 6px); left: 0; right: 0;
-            background: color-mix(in srgb, #050505 var(--glass-bg, 95%), transparent);
-            backdrop-filter: blur(calc(25px + var(--glass-blur, 0px))); -webkit-backdrop-filter: blur(calc(25px + var(--glass-blur, 0px)));
-            border: 1px solid var(--accent);
-            border-radius: 14px; max-height: 240px; overflow-y: auto; z-index: 9999;
-            display: none; box-shadow: 0 20px 50px rgba(0,0,0,0.9), 0 0 30px var(--glow);
+            position: fixed; z-index: 100000; display: none; padding: 4px;
+            background: color-mix(in srgb, var(--bg) 78%, var(--card));
+            backdrop-filter: blur(22px) saturate(155%);
+            -webkit-backdrop-filter: blur(22px) saturate(155%);
+            border: 1px solid color-mix(in srgb, var(--accent) 44%, var(--card-border));
+            border-radius: 13px; overflow-y: auto; overscroll-behavior: contain;
+            box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
             scrollbar-width: thin; scrollbar-color: var(--accent) transparent;
         }
-        .glass-select-dropdown.show { display: block; animation: glassDropFade 0.25s cubic-bezier(0.4, 0, 0.2, 1) forwards; }
-        @keyframes glassDropFade { from { opacity: 0; transform: translateY(-10px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
-
-        .glass-select-item {
-            padding: 14px 16px; font-size: 12px; color: #cbd5e1; border-bottom: 1px solid rgba(255,255,255,0.05); cursor: pointer; transition: all 0.2s;
-            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        .glass-select-dropdown.show { display: block; animation: glassDropFade 0.14s ease forwards; }
+        @keyframes glassDropFade {
+            from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
         }
-        .glass-select-item:last-child { border-bottom: none; }
-        .glass-select-item:hover { background: rgba(56, 189, 248, 0.15); color: #fff; padding-left: 20px; }
-        .glass-select-item.same-as-selected { background: rgba(56, 189, 248, 0.25); color: #fff; font-weight: 800; border-left: 4px solid var(--accent); }
+        .glass-select-group-label {
+            padding: 6px 9px 3px; font-size: 9.5px; font-weight: 800; letter-spacing: 0.7px;
+            text-transform: uppercase; color: var(--accent); opacity: 0.85; user-select: none;
+        }
+        .glass-select-item {
+            width: 100%; border: 1px solid transparent; background: transparent;
+            padding: 8px 10px; border-radius: 8px; font-size: 12px; font-weight: 600;
+            color: var(--text); cursor: pointer; text-align: left; font-family: inherit;
+            display: flex; align-items: center; justify-content: space-between; gap: 8px;
+            transition: background 0.12s ease, border-color 0.12s ease;
+        }
+        .glass-select-item span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .glass-select-item:hover, .glass-select-item:focus-visible {
+            background: var(--surface-hover); outline: none;
+        }
+        .glass-select-item.same-as-selected {
+            background: color-mix(in srgb, var(--accent) 18%, var(--card));
+            border-color: color-mix(in srgb, var(--accent) 45%, var(--card-border));
+            color: var(--text); font-weight: 700;
+        }
+        .glass-select-item.same-as-selected::after {
+            content: '✓'; color: var(--accent); font-size: 11px; font-weight: 800; flex-shrink: 0;
+        }
+        .glass-select-item:disabled { opacity: 0.45; cursor: not-allowed; }
+        body.fast-mode .glass-select-display,
+        body.fast-mode .glass-select-dropdown {
+            backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+            background: var(--card) !important; box-shadow: none !important;
+        }
+        @supports not (background: color-mix(in srgb, red 50%, blue)) {
+            .glass-select-display { background: var(--bg); border-color: var(--card-border); }
+            .glass-select-dropdown { background: var(--card); border-color: var(--accent); }
+        }
+
+        /* Live Stremio / Nuvio Stream Card Preview */
+        .stream-preview-wrap {
+            margin: 2px 0 14px; padding: 12px 13px; border-radius: 14px;
+            background: color-mix(in srgb, var(--bg) 62%, var(--surface-subtle));
+            border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--card-border));
+        }
+        .stream-preview-head {
+            display: flex; justify-content: space-between; align-items: center; gap: 8px;
+            margin-bottom: 8px; font-size: 10px; font-weight: 800; text-transform: uppercase;
+            letter-spacing: 0.6px; color: var(--subtext);
+        }
+        .stream-preview-card {
+            display: flex; align-items: stretch; gap: 11px; padding: 10px 12px; border-radius: 11px;
+            background: color-mix(in srgb, var(--card) 92%, transparent);
+            border: 1px solid var(--card-border); border-left: 3px solid var(--accent);
+        }
+        .stream-prev-left {
+            flex: 0 0 auto; min-width: 84px; max-width: 118px;
+            display: flex; flex-direction: column; justify-content: center;
+            padding-right: 10px; border-right: 1px solid var(--card-border);
+            font-size: 11.5px; font-weight: 800; color: var(--text);
+            white-space: pre-line; line-height: 1.35;
+        }
+        .stream-prev-right {
+            flex: 1; min-width: 0; font-size: 11px; color: var(--subtext);
+            white-space: pre-line; line-height: 1.45; word-break: break-word;
+        }
+        @media (max-width: 420px) {
+            .stream-preview-card { flex-direction: column; gap: 7px; }
+            .stream-prev-left {
+                max-width: none; border-right: none; padding-right: 0;
+                border-bottom: 1px solid var(--card-border); padding-bottom: 6px;
+            }
+        }
 
         /* 🟢 SYNC DEBUGGER OVERLAY */
         #sync-debugger {
@@ -1111,7 +1203,7 @@
         @media (max-width: 420px) {
             .srv-hero { padding: 14px; }
             .srv-tab { font-size: 11px; padding: 9px 4px; }
-            .srv-add-bar select, .srv-add-bar input, .srv-add-bar .srv-inline-btn { width: 100% !important; min-width: 0; }
+            .srv-add-bar select, .srv-add-bar .glass-select-container, .srv-add-bar input, .srv-add-bar .srv-inline-btn { width: 100% !important; min-width: 0; }
         }
 
         /* TV D-Pad & Keyboard focus ring for custom toggle switches & server controls */
@@ -1261,7 +1353,7 @@
         @media (min-width: 1024px) {
             .portal-dock {
                 left: 50%; right: auto; transform: translateX(-50%);
-                width: var(--liquid-width); bottom: 16px;
+                width: var(--liquid-width); min-width: min(560px, calc(100vw - 32px)); bottom: 16px;
                 border-radius: 20px; padding: 8px 12px;
                 border: 1px solid color-mix(in srgb, var(--card-border) var(--glass-border, 100%), transparent);
                 box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
@@ -3166,11 +3258,11 @@
                         <div class="srv-form-grid">
                             <div class="input-group">
                                 <label>Addon Display Name</label>
-                                <input type="text" id="video-addon-name" placeholder="Destiny TG" maxlength="32">
+                                <input type="text" id="video-addon-name" placeholder="Destiny TG" maxlength="32" oninput="renderStreamPresetPreview()">
                             </div>
                             <div class="input-group">
                                 <label>Stream Card Preset (Stremio / Nuvio)</label>
-                                <select id="video-formatter-preset">
+                                <select id="video-formatter-preset" onchange="renderStreamPresetPreview()">
                                     <option value="gdrive">GDrive 5.2 (Rich Detailed)</option>
                                     <option value="lightgdrive">Light GDrive (Compact)</option>
                                     <option value="prism">Prism (Colorful Badges)</option>
@@ -3179,6 +3271,11 @@
                                     <option value="torbox">TorBox Labeled</option>
                                 </select>
                             </div>
+                        </div>
+
+                        <div id="stream-preset-preview-box" class="stream-preview-wrap"></div>
+
+                        <div class="srv-form-grid">
                             <div class="input-group">
                                 <label>Custom URL Secret</label>
                                 <div class="srv-inline-row">
@@ -3794,78 +3891,222 @@
             }, 3200);
         }
 
-        // 🟢 NEW: Custom Liquid Glass Dropdown Engine
-        function initCustomSelects() {
-            document.querySelectorAll('.pop-select').forEach(select => {
-                // Wipe any existing custom dropdowns if re-rendering (e.g. on new movie load)
-                const existing = select.nextElementSibling;
-                if (existing && existing.classList.contains('glass-select-container')) {
-                    existing.remove();
-                }
+        // Compact Universal Liquid Glass Dropdown Engine (Replaces All Native <select> Pickers)
+        let _activeGlassSelect = null;
+        let _activeGlassTrigger = null;
+        let _activeGlassAnchorTop = 0;
 
-                // Create Wrapper
-                const container = document.createElement('div');
-                container.className = 'glass-select-container';
+        function _getGlassMenuEl() {
+            let menu = document.getElementById('global-glass-select-menu');
+            if (!menu) {
+                menu = document.createElement('div');
+                menu.id = 'global-glass-select-menu';
+                menu.className = 'glass-select-dropdown';
+                menu.setAttribute('role', 'listbox');
+            }
+            const host = document.fullscreenElement || document.webkitFullscreenElement || document.body;
+            if (menu.parentNode !== host) host.appendChild(menu);
+            return menu;
+        }
 
-                // Create Display Box
-                const display = document.createElement('div');
-                display.className = 'glass-select-display';
-                display.innerHTML = select.options[select.selectedIndex]?.text || 'Select...';
+        function closeGlobalGlassMenu() {
+            const menu = document.getElementById('global-glass-select-menu');
+            if (menu) menu.classList.remove('show');
+            if (_activeGlassTrigger) _activeGlassTrigger.classList.remove('active');
+            _activeGlassSelect = null;
+            _activeGlassTrigger = null;
+        }
 
-                // Create Options List
-                const dropdown = document.createElement('div');
-                dropdown.className = 'glass-select-dropdown';
+        function _openGlassMenuFor(select, trigger) {
+            if (_activeGlassSelect === select) {
+                closeGlobalGlassMenu();
+                return;
+            }
+            closeGlobalGlassMenu();
+            if (select.disabled) return;
 
-                Array.from(select.options).forEach((opt, idx) => {
-                    const item = document.createElement('div');
-                    item.className = 'glass-select-item';
-                    if (idx === select.selectedIndex) item.classList.add('same-as-selected');
-                    item.innerHTML = opt.text;
-                    item.addEventListener('click', (e) => {
-                        e.stopPropagation();
-                        select.selectedIndex = idx;
-                        display.innerHTML = opt.text;
-                        dropdown.querySelectorAll('.same-as-selected').forEach(el => el.classList.remove('same-as-selected'));
-                        item.classList.add('same-as-selected');
-                        dropdown.classList.remove('show');
-                        display.classList.remove('active');
-                        // Fire the native onchange event (applyTrackSelection, etc.)
-                        select.dispatchEvent(new Event('change'));
-                    });
-                    dropdown.appendChild(item);
-                });
+            const menu = _getGlassMenuEl();
+            menu.innerHTML = '';
 
-                display.addEventListener('click', (e) => {
+            const appendOptionBtn = (opt) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'glass-select-item';
+                if (opt.selected) btn.classList.add('same-as-selected');
+                btn.disabled = Boolean(opt.disabled);
+                const sp = document.createElement('span');
+                sp.textContent = opt.textContent || opt.label || '';
+                btn.appendChild(sp);
+                btn.addEventListener('click', (e) => {
                     e.stopPropagation();
-                    // Close other open dropdowns
-                    document.querySelectorAll('.glass-select-dropdown.show').forEach(d => {
-                        if (d !== dropdown) {
-                            d.classList.remove('show');
-                            d.previousElementSibling.classList.remove('active');
-                        }
+                    if (opt.disabled) return;
+                    const changed = select.selectedIndex !== opt.index;
+                    select.selectedIndex = opt.index;
+                    if (typeof select._syncGlassDisplay === 'function') select._syncGlassDisplay();
+                    closeGlobalGlassMenu();
+                    if (changed) select.dispatchEvent(new Event('change', { bubbles: true }));
+                });
+                menu.appendChild(btn);
+            };
+
+            Array.from(select.children).forEach(child => {
+                if (child.tagName === 'OPTGROUP') {
+                    const gl = document.createElement('div');
+                    gl.className = 'glass-select-group-label';
+                    gl.textContent = child.label || '';
+                    menu.appendChild(gl);
+                    Array.from(child.children).forEach(opt => {
+                        if (opt.tagName === 'OPTION') appendOptionBtn(opt);
                     });
-                    dropdown.classList.toggle('show');
-                    display.classList.toggle('active');
-                    // Auto-scroll to selected item
-                    if (dropdown.classList.contains('show')) {
-                        const activeItem = dropdown.querySelector('.same-as-selected');
-                        if (activeItem) activeItem.scrollIntoView({block: 'nearest'});
+                } else if (child.tagName === 'OPTION') {
+                    appendOptionBtn(child);
+                }
+            });
+
+            const rect = trigger.getBoundingClientRect();
+            const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+            const bottomPad = isFs ? 14 : 84;
+            const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - bottomPad);
+            const spaceAbove = Math.max(0, rect.top - 14);
+            const openUp = spaceBelow < 150 && spaceAbove > spaceBelow;
+            const maxH = Math.max(105, Math.min(220, (openUp ? spaceAbove : spaceBelow) - 8));
+            const menuW = Math.min(Math.max(rect.width, 165), Math.min(310, window.innerWidth - 20));
+            const leftPos = Math.max(10, Math.min(rect.left, window.innerWidth - menuW - 10));
+
+            menu.style.width = `${menuW}px`;
+            menu.style.left = `${leftPos}px`;
+            menu.style.maxHeight = `${maxH}px`;
+            if (openUp) {
+                menu.style.top = 'auto';
+                menu.style.bottom = `${Math.max(10, window.innerHeight - rect.top + 5)}px`;
+            } else {
+                menu.style.bottom = 'auto';
+                menu.style.top = `${rect.bottom + 5}px`;
+            }
+
+            menu.classList.add('show');
+            trigger.classList.add('active');
+            _activeGlassSelect = select;
+            _activeGlassTrigger = trigger;
+            _activeGlassAnchorTop = rect.top;
+
+            const activeItem = menu.querySelector('.same-as-selected');
+            if (activeItem) activeItem.scrollIntoView({ block: 'nearest' });
+        }
+
+        function _upgradeSingleSelect(select) {
+            if (!select || select.tagName !== 'SELECT' || select.multiple || select.dataset.nativeSelect === '1') return;
+            if (select.dataset.glassInit === '1') {
+                if (typeof select._syncGlassDisplay === 'function') select._syncGlassDisplay();
+                return;
+            }
+            select.dataset.glassInit = '1';
+            select.classList.add('glass-native-select');
+
+            const container = document.createElement('div');
+            container.className = 'glass-select-container';
+
+            const trigger = document.createElement('button');
+            trigger.type = 'button';
+            trigger.className = 'glass-select-display';
+            const labelSpan = document.createElement('span');
+            labelSpan.className = 'glass-select-label';
+            trigger.appendChild(labelSpan);
+
+            const syncDisplay = () => {
+                const selOpt = select.options[select.selectedIndex];
+                labelSpan.textContent = selOpt ? (selOpt.textContent || selOpt.label || 'Select...') : 'Select...';
+                trigger.disabled = Boolean(select.disabled);
+                container.style.display = (select.style.display === 'none') ? 'none' : '';
+                if (select.style.flex) container.style.flex = select.style.flex;
+                if (select.style.width && select.style.width !== '100%') container.style.width = select.style.width;
+                if (select.style.minWidth) container.style.minWidth = select.style.minWidth;
+                if (select.style.maxWidth) container.style.maxWidth = select.style.maxWidth;
+                if (select.style.fontFamily) trigger.style.fontFamily = select.style.fontFamily;
+                if (select.style.fontSize) trigger.style.fontSize = select.style.fontSize;
+                if (select.style.padding) trigger.style.padding = select.style.padding;
+            };
+
+            select._syncGlassDisplay = syncDisplay;
+            syncDisplay();
+
+            trigger.addEventListener('click', (e) => {
+                e.stopPropagation();
+                _openGlassMenuFor(select, trigger);
+            });
+            select.addEventListener('change', syncDisplay);
+
+            container.appendChild(trigger);
+            select.parentNode.insertBefore(container, select.nextSibling);
+        }
+
+        function initCustomSelects(root = document) {
+            (root || document).querySelectorAll('select').forEach(_upgradeSingleSelect);
+        }
+
+        try {
+            const _valDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+            if (_valDesc && _valDesc.set && _valDesc.get) {
+                Object.defineProperty(HTMLSelectElement.prototype, 'value', {
+                    configurable: true,
+                    get() { return _valDesc.get.call(this); },
+                    set(v) {
+                        _valDesc.set.call(this, v);
+                        if (typeof this._syncGlassDisplay === 'function') this._syncGlassDisplay();
                     }
                 });
+            }
+            const _idxDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex');
+            if (_idxDesc && _idxDesc.set && _idxDesc.get) {
+                Object.defineProperty(HTMLSelectElement.prototype, 'selectedIndex', {
+                    configurable: true,
+                    get() { return _idxDesc.get.call(this); },
+                    set(v) {
+                        _idxDesc.set.call(this, v);
+                        if (typeof this._syncGlassDisplay === 'function') this._syncGlassDisplay();
+                    }
+                });
+            }
+        } catch (_) {}
 
-                container.appendChild(display);
-                container.appendChild(dropdown);
-                select.parentNode.insertBefore(container, select.nextSibling);
+        if (typeof MutationObserver !== 'undefined') {
+            new MutationObserver((mutations) => {
+                for (const m of mutations) {
+                    if (m.target && m.target.tagName === 'SELECT') {
+                        if (typeof m.target._syncGlassDisplay === 'function') m.target._syncGlassDisplay();
+                        else _upgradeSingleSelect(m.target);
+                        continue;
+                    }
+                    if (m.type === 'childList' && m.addedNodes.length) {
+                        for (const node of m.addedNodes) {
+                            if (node.nodeType !== 1) continue;
+                            if (node.tagName === 'SELECT') _upgradeSingleSelect(node);
+                            else if (node.querySelectorAll) node.querySelectorAll('select:not([data-glass-init])').forEach(_upgradeSingleSelect);
+                        }
+                    }
+                }
+            }).observe(document.documentElement, {
+                childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'disabled']
             });
         }
 
-        // Global click listener to close custom dropdowns if clicking outside
-        document.addEventListener('click', () => {
-            document.querySelectorAll('.glass-select-dropdown.show').forEach(d => {
-                d.classList.remove('show');
-                d.previousElementSibling.classList.remove('active');
-            });
+        document.addEventListener('click', (e) => {
+            if (e.target && e.target.closest && e.target.closest('#global-glass-select-menu')) return;
+            closeGlobalGlassMenu();
         });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') closeGlobalGlassMenu();
+        });
+        window.addEventListener('resize', closeGlobalGlassMenu);
+        window.addEventListener('scroll', (e) => {
+            if (!_activeGlassTrigger) return;
+            if (e.target && e.target.closest && e.target.closest('#global-glass-select-menu')) return;
+            if (Math.abs(_activeGlassTrigger.getBoundingClientRect().top - _activeGlassAnchorTop) > 16) {
+                closeGlobalGlassMenu();
+            }
+        }, true);
+
+        setTimeout(() => initCustomSelects(), 60);
 
         function applyLiquidUI(val) {
             document.getElementById('liquid-val').innerText = val;
@@ -9381,14 +9622,6 @@
             switchIndiaLanguage(savedLang);
         }, 200);
 
-        // Initialize saved or default language on startup
-        setTimeout(() => {
-            const savedLang = localStorage.getItem('india_note_lang') || 'en';
-            const selectEl = document.getElementById('india-lang-select');
-            if (selectEl) selectEl.value = savedLang;
-            switchIndiaLanguage(savedLang);
-        }, 200);
-
         let _globeResizeTimer = null;
         function resizeGlobeEngine() {
             const container = document.getElementById('globe-container');
@@ -10766,6 +10999,7 @@
                 document.getElementById('video-auto-catalogs').checked = Boolean(d.auto_catalogs_enabled);
                 if (document.activeElement?.id !== 'video-addon-name') document.getElementById('video-addon-name').value = d.addon_name || 'Destiny TG';
                 if (document.activeElement?.id !== 'video-formatter-preset') document.getElementById('video-formatter-preset').value = d.stream_formatter || 'gdrive';
+                if (typeof renderStreamPresetPreview === 'function') renderStreamPresetPreview();
                 if (document.activeElement?.id !== 'video-secret-input') document.getElementById('video-secret-input').value = d.url_secret || '';
                 if (document.activeElement?.id !== 'video-public-url') document.getElementById('video-public-url').value = d.public_url || '';
                 if (document.activeElement?.id !== 'video-auth-username') document.getElementById('video-auth-username').value = d.auth_username || '';
@@ -10841,6 +11075,60 @@
                 showToast('Failed to load Cinema Server config', 'error');
             }
         }
+
+        function renderStreamPresetPreview() {
+            const box = document.getElementById('stream-preset-preview-box');
+            if (!box) return;
+            const preset = (document.getElementById('video-formatter-preset')?.value || 'gdrive').toLowerCase();
+            const addonName = (document.getElementById('video-addon-name')?.value || '').trim() || 'Destiny TG';
+            const fname = 'Kalki.2898.AD.2024.2160p.WEB-DL.DV.HDR10.DDP5.1.Atmos.HEVC.mkv';
+
+            const samples = {
+                gdrive: {
+                    badge: 'GDrive 5.2 • Rich Detailed',
+                    left: `[${addonName}] 2160p • DV + HDR10`,
+                    right: `🎬 WEB-DL | 🎞️ HEVC (x265) | 💾 24.60 GB | 📡 Netflix | 📝 ESub\n📺 DV | HDR10 | 🎧 Atmos DD+ 5.1 | 🌐 Telugu, Hindi, English | ⏱️ 2h 48m | 📢 Movies\n📁 ${fname}`,
+                },
+                lightgdrive: {
+                    badge: 'Light GDrive • Compact',
+                    left: `[${addonName}⚡] 2160p • DV + HDR10`,
+                    right: `🎥 WEB-DL • 🎞️ HEVC (x265) • 📡 Netflix\n📺 DV | HDR10 • 🎧 Atmos DD+ 5.1\n📦 24.60 GB • ⏱️ 2h 48m • 🔍 Movies • 📝 ESub\n🌐 🇮🇳 / 🇮🇳 / 🇬🇧`,
+                },
+                prism: {
+                    badge: 'Prism • Colorful Badges',
+                    left: `🔥 4K UHD • DV + HDR10`,
+                    right: `🎬 Kalki 2898 AD\n🎥 WEB-DL | 📺 DV | HDR10 | 🎞️ HEVC (x265) | ⏱️ 2h 48m\n🎧 Atmos DD+ 5.1 | 🗣️ 🇮🇳 / 🇮🇳 / 🇬🇧\n📦 24.60 GB | 📡 Movies | 📝 ESub\n📁 ${fname}`,
+                },
+                torrentio: {
+                    badge: 'Torrentio Style',
+                    left: `${addonName} 2160p\nDV | HDR10`,
+                    right: `${fname}\n💾 24.60 GB ⏱️ 2h 48m ⚙️ Movies 📝 ESub\n🇮🇳 / 🇮🇳 / 🇬🇧`,
+                },
+                minimalistic: {
+                    badge: 'Minimalistic • 4K/FHD',
+                    left: `✨ 4K ⚡\nWEB-DL`,
+                    right: `🔆 DV | HDR10 • 🔊 Atmos DD+ 5.1\n📦 24.60 GB • 📝 ESub\n🌎 Telugu • Hindi • English`,
+                },
+                torbox: {
+                    badge: 'TorBox Labeled',
+                    left: `${addonName} (2160p)`,
+                    right: `Quality: WEB-DL • HEVC (x265) • DV | HDR10\nName: ${fname}\nSize: 24.60 GB | Source: Movies | Duration: 2h 48m\nLanguages: Telugu, Hindi, English\n📝 ESub`,
+                },
+            };
+
+            const s = samples[preset] || samples.gdrive;
+            box.innerHTML = `
+                <div class="stream-preview-head">
+                    <span>👁️ Stremio / Nuvio Card Preview</span>
+                    <span style="color: var(--accent);">${_escHtml(s.badge)}</span>
+                </div>
+                <div class="stream-preview-card">
+                    <div class="stream-prev-left">${_escHtml(s.left)}</div>
+                    <div class="stream-prev-right">${_escHtml(s.right)}</div>
+                </div>
+            `;
+        }
+        renderStreamPresetPreview();
 
         async function saveVideoSettings(extra = {}) {
             const payload = {
