@@ -11,11 +11,11 @@ app_port: 8080
 <div align="center">
 
 <!-- Animated Wave Banner -->
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0b0f19,50:1e1b4b,100:0ea5e9&height=210&section=header&text=Destiny%20TG%20Portal&fontSize=50&fontColor=ffffff&fontAlignY=38&desc=Self-Hosted%20Telegram%20Media%20Cloud%20%E2%80%A2%20Music%20%26%20Stremio%20Servers%20%E2%80%A2%2024%2F7%20Automation&descAlignY=62&descSize=15&animation=fadeIn" width="100%" alt="Destiny TG Portal Banner" />
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0b0f19,50:1e1b4b,100:0ea5e9&height=210&section=header&text=Destiny%20TG%20Portal&fontSize=48&fontColor=ffffff&fontAlignY=38&desc=Telegram%20Media%20Cloud%20%E2%80%A2%20Music%20%2B%20Stremio%20Servers%20%E2%80%A2%2024%2F7%20Automation&descAlignY=62&descSize=15&animation=fadeIn" width="100%" alt="Destiny TG Portal Banner" />
 
 <!-- Animated Feature Ticker -->
 <a href="https://github.com/DestinyMusic/DestinyTgRestrict">
-  <img src="https://readme-typing-svg.demolab.com?font=Plus+Jakarta+Sans&weight=700&size=19&duration=2600&pause=900&color=38BDF8&center=true&vCenter=true&width=760&lines=Lossless+Music+Server+%E2%80%A2+Resonada+%E2%80%A2+OpenSubsonic+%E2%80%A2+WebDAV+%E2%80%A2+BitChord+%26+Laya;Stremio+Server+%E2%80%A2+Nuvio+%E2%80%A2+Auto-Stitched+Splits+%26+ZIP64+Streaming;Universal+Media+Theater+%E2%80%A2+WebGL+3D+Anaglyph+%E2%80%A2+MKVToolNix+Remuxer;Liquid+Glass+PWA+%E2%80%A2+24%2F7+Live+Watchers+%E2%80%A2+1-Click+Git+Branch+Updater" alt="Typing SVG" />
+  <img src="https://readme-typing-svg.demolab.com?font=Plus+Jakarta+Sans&weight=700&size=17&duration=2600&pause=900&color=38BDF8&center=true&vCenter=true&width=780&lines=Lossless+Music+Server+%E2%80%A2+Resonada,+OpenSubsonic,+WebDAV+%2B+BitChord;Stremio+%2B+Nuvio+Server+%E2%80%A2+Auto-Stitched+Splits+%2B+ZIP64+Streaming;Universal+Media+Theater+%E2%80%A2+WebGL+3D+Anaglyph+%2B+MKVToolNix+Editor;Liquid+Glass+PWA+%E2%80%A2+24/7+Live+Watchers+%2B+1-Click+Git+Branch+Updater" alt="Typing SVG" />
 </a>
 
 <br/>
