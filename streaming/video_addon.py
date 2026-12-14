@@ -904,6 +904,35 @@ async def _jikan_mal_search(title: str):
         return None
 
 
+async def _mdl_kuryana_search(title: str):
+    """Public MyDramaList lookup via Kuryana v2 (zero API key, enriches romanized Asian Dramas)."""
+    sess = await _video_http()
+    try:
+        async with sess.get(
+            "https://kuryana.tbdh.app/v2/search",
+            params={"q": title, "page": "1"},
+            timeout=aiohttp.ClientTimeout(total=6),
+        ) as resp:
+            if resp.status != 200:
+                return None
+            payload = await resp.json()
+            data = payload.get("data") if isinstance(payload, dict) else None
+            res = (data.get("results") if isinstance(data, dict) else None) or (payload.get("results") if isinstance(payload, dict) else None) or {}
+            dramas = res.get("dramas") if isinstance(res, dict) else (res if isinstance(res, list) else [])
+            if not dramas or not isinstance(dramas[0], dict):
+                return None
+            top = dramas[0]
+            yr_val = str(top.get("year") or "")
+            return {
+                "mdl_slug": top.get("slug") or None,
+                "title": top.get("title") or title,
+                "year": int(yr_val) if yr_val.isdigit() else None,
+                "poster": top.get("thumb") or top.get("poster") or None,
+            }
+    except Exception:
+        return None
+
+
 def _v_merge_meta(dest: dict, src: dict, overwrite_title: bool = False):
     if not src:
         return
@@ -962,6 +991,13 @@ async def _resolve_video_metadata(clean_title: str, year=None, media_type: str =
                 if mal:
                     _v_merge_meta(meta, mal)
                     sources_hit.append("mal")
+        elif media_type == "asian_drama" and bool(cfg.get("mdl_enabled", True)):
+            mdl = await _mdl_kuryana_search(clean_title)
+            if mdl:
+                _v_merge_meta(meta, mdl)
+                if mdl.get("title"):
+                    query_title = mdl["title"]
+                sources_hit.append("mdl")
 
         # 2. Custom TMDB API (if user added a key)
         if (cfg.get("tmdb_api_key") or os.environ.get("TMDB_API_KEY") or "").strip():
@@ -1013,6 +1049,27 @@ async def _resolve_video_metadata(clean_title: str, year=None, media_type: str =
             if om:
                 _v_merge_meta(meta, om)
                 sources_hit.append("omdb")
+
+        # 5. Auto-Detect Anime Backfill: if TMDB/Cinemeta revealed East Asian Animation, pull AniList/Kitsu/MAL IDs too
+        g_low = {str(g).lower() for g in (meta.get("genres") or [])}
+        olang = str(meta.get("original_language") or "").lower()
+        if media_type != "anime" and ("animation" in g_low or "anime" in g_low) and olang in ("ja", "zh", "cn", "ko"):
+            ani_q = meta.get("title") or query_title
+            if use_anilist and not meta.get("anilist_id"):
+                ani = await _anilist_search(ani_q, year=meta.get("year") or year, is_movie=tmdb_is_movie)
+                if ani:
+                    _v_merge_meta(meta, ani)
+                    sources_hit.append("anilist")
+            if use_kitsu and not meta.get("kitsu_id"):
+                kit = await _kitsu_search(ani_q)
+                if kit:
+                    _v_merge_meta(meta, kit)
+                    sources_hit.append("kitsu")
+            if use_jikan and not meta.get("mal_id"):
+                mal = await _jikan_mal_search(ani_q)
+                if mal:
+                    _v_merge_meta(meta, mal)
+                    sources_hit.append("mal")
 
         if sources_hit:
             meta["meta_source"] = "+".join(dict.fromkeys(sources_hit))
@@ -1163,6 +1220,7 @@ def _v_sync_memory_structures():
         for key_id in dict.fromkeys([
             cid,
             str(item["imdb_id"]) if item.get("imdb_id") else None,
+            f"tmdb:{item['tmdb_id']}" if item.get("tmdb_id") else None,
             f"kitsu:{item['kitsu_id']}" if item.get("kitsu_id") else None,
             f"anilist:{item['anilist_id']}" if item.get("anilist_id") else None,
         ]):
@@ -1177,6 +1235,7 @@ def _v_sync_memory_structures():
         for k in dict.fromkeys([
             sub.get("canonical_id"),
             sub.get("imdb_id"),
+            f"tmdb:{sub['tmdb_id']}" if sub.get("tmdb_id") else None,
             f"kitsu:{sub['kitsu_id']}" if sub.get("kitsu_id") else None,
             f"anilist:{sub['anilist_id']}" if sub.get("anilist_id") else None,
         ]):
@@ -1454,6 +1513,7 @@ async def _v_parse_subtitle_message(msg, chat_id: int, topic_id=None, source_key
         "source_key": source_key or _v_make_source_key(chat_id, topic_id),
         "canonical_id": meta["canonical_id"],
         "imdb_id": meta.get("imdb_id"),
+        "tmdb_id": meta.get("tmdb_id"),
         "kitsu_id": meta.get("kitsu_id"),
         "anilist_id": meta.get("anilist_id"),
         "media_type": parsed["media_type"],
@@ -2419,12 +2479,12 @@ async def _v_manifest_handler(request):
         "logo": f"{base}/logo.png",
         "resources": [
             "catalog",
-            {"name": "meta", "types": ["movie", "series"], "idPrefixes": ["destiny_", "anilist:", "kitsu:", "tt"]},
-            {"name": "stream", "types": ["movie", "series"], "idPrefixes": ["tt", "kitsu:", "destiny_", "anilist:"]},
-            {"name": "subtitles", "types": ["movie", "series"], "idPrefixes": ["tt", "kitsu:", "destiny_", "anilist:"]},
+            {"name": "meta", "types": ["movie", "series"], "idPrefixes": ["destiny_", "anilist:", "kitsu:", "tmdb:", "tt"]},
+            {"name": "stream", "types": ["movie", "series"], "idPrefixes": ["tt", "tmdb:", "kitsu:", "destiny_", "anilist:"]},
+            {"name": "subtitles", "types": ["movie", "series"], "idPrefixes": ["tt", "tmdb:", "kitsu:", "destiny_", "anilist:"]},
         ],
         "types": ["movie", "series"],
-        "idPrefixes": ["tt", "kitsu:", "destiny_", "anilist:"],
+        "idPrefixes": ["tt", "tmdb:", "kitsu:", "destiny_", "anilist:"],
         "catalogs": _v_build_catalogs_list(),
         "behaviorHints": {"configurable": False, "configurationRequired": False},
     }
@@ -2551,8 +2611,10 @@ async def _v_meta_handler(request):
         ep_map = {}
         for it in items:
             s = int(it.get("season") or 1)
-            e = int(it.get("episode") or 1)
-            ep_map.setdefault((s, e), it)
+            e1 = int(it.get("episode") or 1)
+            e2 = max(e1, int(it.get("episode_end") or e1))
+            for ep_n in range(e1, min(e2, e1 + 50) + 1):
+                ep_map.setdefault((s, ep_n), it)
         videos = []
         for (s, e) in sorted(ep_map.keys()):
             it = ep_map[(s, e)]
@@ -2579,7 +2641,7 @@ async def _v_stream_handler(request):
     base_id = raw_id
     if ":" in raw_id:
         parts = raw_id.split(":")
-        if (raw_id.startswith("anilist:") or raw_id.startswith("kitsu:")) and len(parts) >= 3 and parts[-1].isdigit():
+        if (raw_id.startswith("anilist:") or raw_id.startswith("kitsu:") or raw_id.startswith("tmdb:")) and len(parts) >= 3 and parts[-1].isdigit():
             base_id = f"{parts[0]}:{parts[1]}"
             if len(parts) >= 4 and parts[-2].isdigit():
                 season_filter, ep_filter = int(parts[-2]), int(parts[-1])
@@ -2716,7 +2778,7 @@ async def _v_subtitles_handler(request):
     season_f, ep_f, base_id = None, None, raw_id
     if ":" in raw_id:
         parts = raw_id.split(":")
-        if (raw_id.startswith("anilist:") or raw_id.startswith("kitsu:")) and len(parts) >= 3 and parts[-1].isdigit():
+        if (raw_id.startswith("anilist:") or raw_id.startswith("kitsu:") or raw_id.startswith("tmdb:")) and len(parts) >= 3 and parts[-1].isdigit():
             base_id = f"{parts[0]}:{parts[1]}"
             season_f, ep_f = (int(parts[-2]), int(parts[-1])) if (len(parts) >= 4 and parts[-2].isdigit()) else (1, int(parts[-1]))
         elif len(parts) >= 3 and parts[-1].isdigit() and parts[-2].isdigit():
@@ -3149,6 +3211,7 @@ async def _api_video_get_config(request):
         "anilist_enabled": bool(cfg.get("anilist_enabled", True)),
         "kitsu_enabled": bool(cfg.get("kitsu_enabled", True)),
         "jikan_enabled": bool(cfg.get("jikan_enabled", True)),
+        "mdl_enabled": bool(cfg.get("mdl_enabled", True)),
         "auto_scan_new": bool(cfg.get("auto_scan_new", True)),
         "stream_formatter": cfg.get("stream_formatter") or "gdrive",
         "auto_catalogs_enabled": bool(cfg.get("auto_catalogs_enabled", True)),
@@ -3198,6 +3261,7 @@ async def _api_video_save_settings(request):
     cfg["anilist_enabled"] = bool(data.get("anilist_enabled", True))
     cfg["kitsu_enabled"] = bool(data.get("kitsu_enabled", True))
     cfg["jikan_enabled"] = bool(data.get("jikan_enabled", True))
+    cfg["mdl_enabled"] = bool(data.get("mdl_enabled", True))
     preset = str(data.get("stream_formatter") or cfg.get("stream_formatter") or "gdrive").strip().lower()
     if preset not in ("gdrive", "lightgdrive", "minimalistic", "prism", "torrentio", "torbox"):
         preset = "gdrive"
