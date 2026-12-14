@@ -335,7 +335,7 @@
             .filter-grid, .matrix-grid { grid-template-columns: 1fr; } /* Stack filters on small phones */
             #view-globe > div { flex-direction: column; } /* Stack the 3D globe vertically */
             .task-row { flex-direction: column; align-items: stretch; text-align: left; }
-            .task-kill { width: 100%; text-align: center; margin-top: 10px; }
+            .task-row > .task-kill { width: 100%; text-align: center; margin-top: 10px; }
             
             /* Shift the settings popup to use full screen width on mobile */
             .settings-popup {
@@ -2183,11 +2183,15 @@
                             <input type="checkbox" id="video-jikan-enabled" style="width: 18px; height: 18px; accent-color: var(--accent);" checked>
                             Public Jikan / MyAnimeList API (Anime — No Key Needed)
                         </label>
+                        <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--subtext); cursor: pointer;">
+                            <input type="checkbox" id="video-mdl-enabled" style="width: 18px; height: 18px; accent-color: var(--accent);" checked>
+                            Public MyDramaList / Kuryana API (Asian Dramas — No Key Needed)
+                        </label>
                     </div>
 
                     <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--subtext); cursor: pointer; margin-bottom: 14px;">
                         <input type="checkbox" id="video-auto-catalogs" style="width: 18px; height: 18px; accent-color: var(--accent);" checked>
-                        Enable Smart Auto-Catalogs (Telugu, South Indian, Bollywood, Hollywood, K-Drama, Top Rated, OTT)
+                        Enable Smart Auto-Catalogs (Telugu, South Indian, Bollywood, Hollywood, K/C/J/Thai Dramas, Top Rated, OTT)
                     </label>
 
                     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
@@ -2210,25 +2214,25 @@
 
                     <div class="input-group">
                         <label>TMDB API Key / Token (Optional) <span id="video-tmdb-badge" style="color:#94a3b8;"></span></label>
-                        <div style="display: flex; gap: 8px;">
-                            <input type="password" id="video-tmdb-key" placeholder="Paste TMDB v3 Key or v4 Token" style="flex: 1;">
-                            <button type="button" class="task-kill" onclick="clearVideoApiKey('clear_tmdb_key', 'TMDB')">🗑️ Remove</button>
+                        <div style="display: flex; gap: 8px; align-items: stretch;">
+                            <input type="password" id="video-tmdb-key" placeholder="Paste TMDB v3 Key or v4 Token" style="flex: 1; min-width: 0;">
+                            <button type="button" class="task-kill" style="width: auto; flex-shrink: 0; white-space: nowrap; margin-top: 0; padding: 0 12px;" onclick="clearVideoApiKey('clear_tmdb_key', 'TMDB')">🗑️ Remove</button>
                         </div>
                     </div>
 
                     <div class="input-group">
                         <label>OMDb API Key (Optional IMDb Fallback) <span id="video-omdb-badge" style="color:#94a3b8;"></span></label>
-                        <div style="display: flex; gap: 8px;">
-                            <input type="password" id="video-omdb-key" placeholder="Paste OMDb Key" style="flex: 1;">
-                            <button type="button" class="task-kill" onclick="clearVideoApiKey('clear_omdb_key', 'OMDb')">🗑️ Remove</button>
+                        <div style="display: flex; gap: 8px; align-items: stretch;">
+                            <input type="password" id="video-omdb-key" placeholder="Paste OMDb Key" style="flex: 1; min-width: 0;">
+                            <button type="button" class="task-kill" style="width: auto; flex-shrink: 0; white-space: nowrap; margin-top: 0; padding: 0 12px;" onclick="clearVideoApiKey('clear_omdb_key', 'OMDb')">🗑️ Remove</button>
                         </div>
                     </div>
 
                     <div class="input-group">
                         <label>MyAnimeList Client ID (Optional) <span id="video-mal-badge" style="color:#94a3b8;"></span></label>
-                        <div style="display: flex; gap: 8px;">
-                            <input type="password" id="video-mal-cid" placeholder="Paste MAL Client ID" style="flex: 1;">
-                            <button type="button" class="task-kill" onclick="clearVideoApiKey('clear_mal_client_id', 'MAL')">🗑️ Remove</button>
+                        <div style="display: flex; gap: 8px; align-items: stretch;">
+                            <input type="password" id="video-mal-cid" placeholder="Paste MAL Client ID" style="flex: 1; min-width: 0;">
+                            <button type="button" class="task-kill" style="width: auto; flex-shrink: 0; white-space: nowrap; margin-top: 0; padding: 0 12px;" onclick="clearVideoApiKey('clear_mal_client_id', 'MAL')">🗑️ Remove</button>
                         </div>
                     </div>
 
@@ -8886,6 +8890,7 @@
                 document.getElementById('video-anilist-enabled').checked = Boolean(d.anilist_enabled);
                 document.getElementById('video-kitsu-enabled').checked = Boolean(d.kitsu_enabled);
                 document.getElementById('video-jikan-enabled').checked = Boolean(d.jikan_enabled);
+                document.getElementById('video-mdl-enabled').checked = d.mdl_enabled !== false;
                 document.getElementById('video-auto-catalogs').checked = Boolean(d.auto_catalogs_enabled);
                 if (document.activeElement?.id !== 'video-addon-name') document.getElementById('video-addon-name').value = d.addon_name || 'Destiny TG';
                 if (document.activeElement?.id !== 'video-formatter-preset') document.getElementById('video-formatter-preset').value = d.stream_formatter || 'gdrive';
@@ -8962,6 +8967,7 @@
                 anilist_enabled: document.getElementById('video-anilist-enabled').checked,
                 kitsu_enabled: document.getElementById('video-kitsu-enabled').checked,
                 jikan_enabled: document.getElementById('video-jikan-enabled').checked,
+                mdl_enabled: document.getElementById('video-mdl-enabled').checked,
                 tmdb_api_key: document.getElementById('video-tmdb-key').value.trim(),
                 omdb_api_key: document.getElementById('video-omdb-key').value.trim(),
                 mal_client_id: document.getElementById('video-mal-cid').value.trim(),
