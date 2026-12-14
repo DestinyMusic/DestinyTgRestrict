@@ -1393,7 +1393,8 @@ async def _v_gather_split_parts_window(client, chat_id: int, seed_msg, seed_fnam
                 return
             except FloodWait as fw:
                 await _video_sleep_floodwait(fw.value + 1, owner_id=owner_id)
-            except Exception:
+            except Exception as exc:
+                logger.warning(f"[VideoAddon] Split gather failed for {chat_id} near #{seed_msg.id}: {exc}")
                 return
 
     seed_id = int(seed_msg.id)
@@ -1421,9 +1422,11 @@ async def _v_gather_split_parts_window(client, chat_id: int, seed_msg, seed_fnam
         await _scan_ids(list(range(nxt_start, win_end + 1)))
 
     if len(parts_by_num) < 2:
+        logger.debug(f"[VideoAddon] Split '{stripped_name}' has only {len(parts_by_num)} part(s) so far.")
         return None, 0, stripped_name, is_zip
     nums = sorted(parts_by_num.keys())
     if nums != list(range(1, len(nums) + 1)):
+        logger.warning(f"[VideoAddon] Incomplete split '{stripped_name}' in {chat_id}: found parts {nums}")
         return None, 0, stripped_name, is_zip
 
     parts_map = []
@@ -1623,7 +1626,7 @@ async def _v_parse_video_message(msg, chat_id: int, topic_id=None, source_key: s
         "season": parsed["season"],
         "episode": parsed["episode"],
         "episode_end": parsed["episode_end"],
-        "segment_part": None if is_split else parsed["segment_part"],
+        "segment_part": None if is_split_video else parsed["segment_part"],
         "canonical_id": meta.get("canonical_id"),
         "imdb_id": meta.get("imdb_id"),
         "tmdb_id": meta.get("tmdb_id"),
@@ -1715,7 +1718,8 @@ async def _v_parse_zip_message(msg, fallback_client, chat_id: int, topic_id=None
         if VIDEO_STATE["stop_requested"]:
             break
         iid = _v_make_item_id(chat_id, anchor_msg_id, zip_idx=idx)
-        if iid in VIDEO_BY_ID:
+        prev = VIDEO_BY_ID.get(iid)
+        if prev and int(prev.get("split_parts_count") or 1) >= len(parts_map):
             continue
         base_file, ext = e["base"], e["ext"]
         VIDEO_STATE["current_item"] = f"#{anchor_msg_id} [ZIP] • {base_file[:50]}"
@@ -1746,7 +1750,7 @@ async def _v_parse_zip_message(msg, fallback_client, chat_id: int, topic_id=None
             "season": parsed["season"],
             "episode": parsed["episode"],
             "episode_end": parsed["episode_end"],
-            "segment_part": None if is_split_video else parsed["segment_part"],
+            "segment_part": None if is_split else parsed["segment_part"],
             "canonical_id": meta.get("canonical_id"),
             "imdb_id": meta.get("imdb_id"),
             "tmdb_id": meta.get("tmdb_id"),
@@ -1968,6 +1972,81 @@ async def _v_purge_stale_split_docs(chat_id: int, anchor_msg_id: int, parts_map:
             VIDEO_BY_ID.pop(sid, None)
         await db.delete_video_items(found)
 
+
+async def _v_consolidate_existing_splits():
+    """Auto-stitches unstitched consecutive split video parts already stored in MongoDB."""
+    groups = {}
+    for item in VIDEO_INDEX:
+        if item.get("is_split_video") or item.get("is_zip_entry"):
+            continue
+        sp = _v_parse_split_info(item.get("fileName") or "")
+        if not sp or sp[3]:
+            continue
+        norm_key, part_num, stripped_name, _ = sp
+        chat_id = int(item.get("chat_id") or 0)
+        if not chat_id:
+            continue
+        groups.setdefault((chat_id, norm_key), []).append((part_num, stripped_name, item))
+
+    updated_anchors = []
+    delete_ids = []
+    for (chat_id, _norm_key), entries in groups.items():
+        by_num = {}
+        for part_num, stripped_name, item in sorted(entries, key=lambda x: int(x[2].get("msg_id") or 0)):
+            by_num.setdefault(part_num, (stripped_name, item))
+        if len(by_num) < 2:
+            continue
+        nums = sorted(by_num.keys())
+        if nums != list(range(1, len(nums) + 1)):
+            continue
+        msg_ids = [int(by_num[n][1].get("msg_id") or 0) for n in nums]
+        if max(msg_ids) - min(msg_ids) > 100:
+            continue
+
+        stripped_name, anchor = by_num[1]
+        parts_map = []
+        cum = 0
+        for n in nums:
+            it = by_num[n][1]
+            sz = int(it.get("sizeBytes") or 0)
+            if sz <= 0:
+                parts_map = []
+                break
+            parts_map.append({"msg_id": int(it["msg_id"]), "start": cum, "end": cum + sz, "size": sz})
+            cum += sz
+        if len(parts_map) < 2:
+            continue
+
+        anchor["is_split_video"] = True
+        anchor["split_parts_count"] = len(parts_map)
+        anchor["zip_parts"] = parts_map
+        anchor["sizeBytes"] = cum
+        anchor["fileName"] = stripped_name
+        anchor.pop("segment_part", None)
+        updated_anchors.append(_v_strip_internal(anchor))
+
+        for n in nums[1:]:
+            delete_ids.append(str(by_num[n][1]["id"]))
+        logger.info(f"🧩 [VideoAddon] Auto-stitched {len(parts_map)} part(s) -> {stripped_name} ({_v_pretty_size(cum)})")
+
+    if not updated_anchors and not delete_ids:
+        return 0
+
+    if delete_ids:
+        del_set = set(delete_ids)
+        VIDEO_INDEX[:] = [v for v in VIDEO_INDEX if v["id"] not in del_set]
+        await db.delete_video_items(delete_ids)
+    if updated_anchors:
+        await db.bulk_upsert_video_items(updated_anchors)
+
+    _v_sync_memory_structures()
+    cfg = VIDEO_STATE.get("config") or {}
+    for s in cfg.get("sources", []):
+        _v_recalc_source_counts(s)
+    await _video_save_config_safe(cfg)
+    return len(updated_anchors)
+
+
 async def _v_scan_single_source(client, src: dict, mode: str = "resume"):
     chat_id = int(src["chat_id"])
     topic_id = src.get("topic_id")
@@ -1982,6 +2061,8 @@ async def _v_scan_single_source(client, src: dict, mode: str = "resume"):
         src["skipped_non_video"] = 0
         src["skipped_existing"] = 0
         src["error_count"] = 0
+        VIDEO_INDEXED_SPLIT_MSGS.difference_update({x for x in VIDEO_INDEXED_SPLIT_MSGS if x[0] == chat_id})
+        VIDEO_INDEXED_ZIP_MSGS.difference_update({x for x in VIDEO_INDEXED_ZIP_MSGS if x[0] == chat_id})
 
     src["status"] = "scanning"
     src["last_error"] = ""
@@ -2035,6 +2116,10 @@ async def _v_scan_single_source(client, src: dict, mode: str = "resume"):
                         else:
                             VIDEO_INDEXED_ZIP_MSGS.add((int(chat_id), int(msg.id)))
                             for zi in z_items:
+                                if zi.get("zip_parts"):
+                                    await _v_purge_stale_split_docs(chat_id, zi["msg_id"], zi["zip_parts"])
+                                if zi["id"] in VIDEO_BY_ID:
+                                    VIDEO_INDEX[:] = [v for v in VIDEO_INDEX if v["id"] != zi["id"]]
                                 VIDEO_INDEX.append(zi)
                                 VIDEO_BY_ID[zi["id"]] = zi
                                 batch_upsert.append(_v_strip_internal(zi))
@@ -2093,6 +2178,7 @@ async def _v_scan_single_source(client, src: dict, mode: str = "resume"):
         src["status"] = "paused" if VIDEO_STATE["stop_requested"] else "completed"
         await _video_save_config_safe()
         _v_sync_memory_structures()
+        await _v_consolidate_existing_splits()
     except asyncio.CancelledError:
         if batch_upsert:
             await db.bulk_upsert_video_items(batch_upsert)
@@ -2376,6 +2462,7 @@ async def init_video_addon_service():
     if stored or stored_subs:
         VIDEO_INDEX[:] = stored
         _v_sync_memory_structures()
+        await _v_consolidate_existing_splits()
         for s in cfg.get("sources", []):
             _v_recalc_source_counts(s)
         logger.info(f"🎬 [VideoAddon] Loaded {len(VIDEO_INDEX)} video(s) & {len(VIDEO_SUBTITLES)} subtitle(s) from MongoDB.")
