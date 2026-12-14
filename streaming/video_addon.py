@@ -5,6 +5,7 @@ import asyncio
 import base64
 import gzip
 import hashlib
+import hmac
 import html as _html
 import io
 import json
@@ -2483,8 +2484,61 @@ async def init_video_addon_service():
 
 
 # ------------------------------------------------------------------------------
-# Secret Verification & Base URL Helpers
+# Secret Verification, Username/Password Auth & Base URL Helpers
 # ------------------------------------------------------------------------------
+
+_VIDEO_AUTH_FAILS = {}
+_VIDEO_AUTH_MAX_FAILS = 15
+_VIDEO_AUTH_WINDOW_SEC = 60
+
+
+def _video_client_ip(request) -> str:
+    fwd = (request.headers.get("CF-Connecting-IP") or request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    return fwd or (request.remote or "unknown")
+
+
+def _video_is_rate_limited(request) -> bool:
+    ip = _video_client_ip(request)
+    now = time.monotonic()
+    hits = [ts for ts in _VIDEO_AUTH_FAILS.get(ip, []) if now - ts < _VIDEO_AUTH_WINDOW_SEC]
+    if hits:
+        _VIDEO_AUTH_FAILS[ip] = hits
+    else:
+        _VIDEO_AUTH_FAILS.pop(ip, None)
+    return len(hits) >= _VIDEO_AUTH_MAX_FAILS
+
+
+def _video_note_auth_result(request, ok: bool):
+    ip = _video_client_ip(request)
+    if ok:
+        _VIDEO_AUTH_FAILS.pop(ip, None)
+        return
+    now = time.monotonic()
+    hits = [ts for ts in _VIDEO_AUTH_FAILS.get(ip, []) if now - ts < _VIDEO_AUTH_WINDOW_SEC]
+    hits.append(now)
+    _VIDEO_AUTH_FAILS[ip] = hits
+    if len(_VIDEO_AUTH_FAILS) > 500:
+        _VIDEO_AUTH_FAILS.clear()
+
+
+def _video_parse_basic_auth(request):
+    auth = request.headers.get("Authorization", "")
+    if not auth.startswith("Basic "):
+        return None, None
+    try:
+        raw_creds = base64.b64decode(auth[6:].strip()).decode("utf-8", errors="ignore")
+        if ":" not in raw_creds:
+            return None, None
+        user, _, pwd = raw_creds.partition(":")
+        return user, pwd
+    except Exception:
+        return None, None
+
+
+def _video_has_custom_login(cfg=None) -> bool:
+    c = cfg if cfg is not None else (VIDEO_STATE.get("config") or {})
+    return bool((c.get("auth_username") or "").strip() and (c.get("auth_password") or "").strip())
+
 
 def _video_check_secret(request):
     cfg = VIDEO_STATE.get("config") or {}
@@ -2496,28 +2550,38 @@ def _video_check_secret(request):
         or request.query.get("secret")
         or request.headers.get("X-Secret-Token", "")
     )
-    if provided == expected:
+    if provided and hmac.compare_digest(str(provided), expected):
         return True
     auth = request.headers.get("Authorization", "")
     if auth == f"Bearer {expected}":
         return True
-    if auth.startswith("Basic "):
-        try:
-            raw_creds = base64.b64decode(auth[6:]).decode("utf-8", errors="ignore")
-            user, _, pwd = raw_creds.partition(":")
-            if user == expected or pwd == expected:
+    user, pwd = _video_parse_basic_auth(request)
+    if user is not None:
+        if _video_has_custom_login(cfg):
+            if hmac.compare_digest(user, cfg["auth_username"].strip()) and hmac.compare_digest(pwd, cfg["auth_password"].strip()):
                 return True
-        except Exception:
-            pass
+        elif hmac.compare_digest(user, expected) or hmac.compare_digest(pwd, expected):
+            return True
     return False
 
 
-def _video_base_url(request):
+def _video_check_webdav_auth(request) -> bool:
     cfg = VIDEO_STATE.get("config") or {}
-    secret = (cfg.get("url_secret") or "").strip()
+    if _video_has_custom_login(cfg):
+        user, pwd = _video_parse_basic_auth(request)
+        if user is None:
+            return False
+        return (
+            hmac.compare_digest(user, cfg["auth_username"].strip())
+            and hmac.compare_digest(pwd, cfg["auth_password"].strip())
+        )
+    return _video_check_secret(request)
+
+
+def _video_root_url(request):
+    cfg = VIDEO_STATE.get("config") or {}
     pub = (cfg.get("public_url") or os.environ.get("VIDEO_PUBLIC_URL") or "").strip().rstrip("/")
     if not pub:
-        # Also reuse Music Server's public_url if set (e.g. Cloudflare Tunnel)
         m_pub = ((MUSIC_STATE.get("config") or {}).get("public_url") or "").strip().rstrip("/") if "MUSIC_STATE" in globals() else ""
         if m_pub:
             pub = m_pub
@@ -2525,8 +2589,14 @@ def _video_base_url(request):
             proto = request.headers.get("X-Forwarded-Proto", request.scheme or "http").split(",")[0].strip()
             host = request.headers.get("X-Forwarded-Host") or request.host
             pub = f"{proto}://{host}"
-    return f"{pub}/stremio/{secret}" if secret else f"{pub}/stremio"
+    return f"{pub}/stremio"
 
+
+def _video_base_url(request):
+    cfg = VIDEO_STATE.get("config") or {}
+    secret = (cfg.get("url_secret") or "").strip()
+    root = _video_root_url(request)
+    return f"{root}/{secret}" if secret else root
 
 # ------------------------------------------------------------------------------
 # Stremio Addon Protocol (/stremio/{secret}/...)
@@ -3274,8 +3344,12 @@ async def _v_webdav_handler(request):
     method = request.method.upper()
     if method == "OPTIONS":
         return web.Response(status=200, headers=_v_cors_headers({"DAV": "1, 2", "MS-Author-Via": "DAV", "Allow": "OPTIONS, GET, HEAD, PROPFIND"}))
-    if not _video_check_secret(request):
-        return web.Response(status=401, text="Unauthorized", headers=_v_cors_headers({"WWW-Authenticate": 'Basic realm="DestinyCinema WebDAV"'}))
+    if _video_is_rate_limited(request):
+        return web.Response(status=429, text="Too Many Requests", headers=_v_cors_headers({"Retry-After": "60"}))
+    if not _video_check_webdav_auth(request):
+        _video_note_auth_result(request, False)
+        return web.Response(status=401, text="Unauthorized", headers=_v_cors_headers({"WWW-Authenticate": 'Basic realm="DestinyStremio WebDAV"'}))
+    _video_note_auth_result(request, True)
 
     secret = request.match_info.get("secret", "")
     base_prefix = f"/stremio/{secret}/dav" if secret else "/stremio/dav"
@@ -3394,6 +3468,8 @@ async def _api_video_get_config(request):
         for s in cfg["sources"]:
             _v_recalc_source_counts(s)
     base = _video_base_url(request)
+    root = _video_root_url(request)
+    has_auth = _video_has_custom_login(cfg)
     owner_id = int(cfg.get("owner_user_id") or uid)
     manifest_url = f"{base}/manifest.json"
     stremio_install_url = re.sub(r"^https?://", "stremio://", manifest_url)
@@ -3403,6 +3479,9 @@ async def _api_video_get_config(request):
         "enabled": bool(cfg.get("enabled", False)),
         "url_secret": cfg.get("url_secret", ""),
         "public_url": cfg.get("public_url", ""),
+        "auth_username": cfg.get("auth_username", ""),
+        "auth_password_set": bool((cfg.get("auth_password") or "").strip()),
+        "auth_enabled": has_auth,
         "addon_name": cfg.get("addon_name") or "Destiny TG",
         "tmdb_api_key_set": bool((cfg.get("tmdb_api_key") or os.environ.get("TMDB_API_KEY") or "").strip()),
         "omdb_api_key_set": bool((cfg.get("omdb_api_key") or os.environ.get("OMDB_API_KEY") or "").strip()),
@@ -3434,10 +3513,9 @@ async def _api_video_get_config(request):
         "stream_bots_count": len(USER_STREAM_BOTS.get(owner_id, [])),
         "manifest_url": manifest_url,
         "stremio_install_url": stremio_install_url,
-        "webdav_url": f"{base}/dav/",
+        "webdav_url": f"{root}/dav/" if has_auth else f"{base}/dav/",
         "m3u_url": f"{base}/playlist.m3u",
     })
-
 
 async def _api_video_save_settings(request):
     uid = request["authenticated_user_id"]
@@ -3451,6 +3529,40 @@ async def _api_video_save_settings(request):
     raw_secret = str(data.get("url_secret", "")).strip()
     if raw_secret and not re.fullmatch(r"[A-Za-z0-9._-]{3,64}", raw_secret):
         return web.json_response({"status": "error", "message": "Secret must be 3-64 URL-safe characters."}, status=400)
+
+    if data.get("clear_auth"):
+        cfg.pop("auth_username", None)
+        cfg.pop("auth_password", None)
+    else:
+        raw_user = str(data.get("auth_username", cfg.get("auth_username", ""))).strip()
+        raw_pass = str(data.get("auth_password", "")).strip()
+        if raw_user and not re.fullmatch(r"[A-Za-z0-9._@-]{2,64}", raw_user):
+            return web.json_response(
+                {"status": "error", "message": "Username must be 2-64 characters (letters, numbers, ., _, -, @)."},
+                status=400,
+            )
+        if raw_pass and len(raw_pass) < 4:
+            return web.json_response(
+                {"status": "error", "message": "Media password must be at least 4 characters."},
+                status=400,
+            )
+        if raw_user and not (raw_pass or (cfg.get("auth_password") or "").strip()):
+            return web.json_response(
+                {"status": "error", "message": "Enter a password to activate WebDAV Username/Password login."},
+                status=400,
+            )
+        if raw_pass and not raw_user:
+            return web.json_response(
+                {"status": "error", "message": "Enter a username along with your password."},
+                status=400,
+            )
+        if raw_user:
+            cfg["auth_username"] = raw_user
+        else:
+            cfg.pop("auth_username", None)
+            cfg.pop("auth_password", None)
+        if raw_pass:
+            cfg["auth_password"] = raw_pass
 
     cfg["enabled"] = bool(data.get("enabled", cfg.get("enabled", True)))
     cfg["addon_name"] = str(data.get("addon_name") or cfg.get("addon_name") or "Destiny TG").strip()[:32] or "Destiny TG"
