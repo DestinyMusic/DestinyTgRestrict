@@ -1747,12 +1747,45 @@ async def _v_parse_zip_message(msg, fallback_client, chat_id: int, topic_id=None
 
 async def _v_iter_source_messages(client, chat_id, topic_id=None, start_after_id=0, owner_id=0, rescan_unmatched=False):
     peer = await client.resolve_peer(chat_id)
-    last_id = int(start_after_id or 0)
+    floor_id = int(start_after_id or 0)
     use_topic_replies = topic_id is not None and int(topic_id) != 1
 
     async def _ensure_connected():
         if not getattr(client, "is_connected", False):
             await client.connect()
+
+    async def _invoke_page(offset_id: int, limit: int = 100):
+        nonlocal use_topic_replies
+        for attempt in range(5):
+            if VIDEO_STATE["stop_requested"]:
+                return []
+            await _video_wait_user_flood_lock(owner_id)
+            try:
+                await _ensure_connected()
+                if use_topic_replies:
+                    res = await client.invoke(raw.functions.messages.GetReplies(
+                        peer=peer, msg_id=int(topic_id), offset_id=int(offset_id),
+                        offset_date=0, add_offset=0, limit=int(limit), max_id=0, min_id=0, hash=0,
+                    ))
+                else:
+                    res = await client.invoke(raw.functions.messages.GetHistory(
+                        peer=peer, offset_id=int(offset_id), offset_date=0,
+                        add_offset=0, limit=int(limit), max_id=0, min_id=0, hash=0,
+                    ))
+                return list(getattr(res, "messages", None) or [])
+            except FloodWait as fw:
+                await _video_sleep_floodwait(fw.value + 2, owner_id=owner_id)
+            except (AuthKeyUnregistered, UserDeactivated):
+                raise
+            except Exception as exc:
+                err_u = str(exc).upper()
+                if use_topic_replies and any(k in err_u for k in ("MSG_ID_INVALID", "TOPIC", "PEER_ID_INVALID")):
+                    use_topic_replies = False
+                    continue
+                if attempt == 4:
+                    raise
+                await _video_interruptible_sleep(min(30, 2 ** (attempt + 1)))
+        return []
 
     async def _fetch_batch(msg_ids):
         for attempt in range(5):
@@ -1775,103 +1808,99 @@ async def _v_iter_source_messages(client, chat_id, topic_id=None, start_after_id
                 await _video_interruptible_sleep(min(30, 2 ** (attempt + 1)))
         return []
 
-    transient = 0
-    while True:
+    # 1. Probe actual latest message ID in this channel/topic
+    top_msgs = await _invoke_page(offset_id=0, limit=1)
+    top_id = max((int(getattr(m, "id", 0) or 0) for m in top_msgs), default=0)
+    logger.info(f"🔎 [VideoAddon] Probe {chat_id} (topic={topic_id}): checkpoint=#{floor_id}, latest=#{top_id}")
+    if top_id <= floor_id:
+        return
+
+    # 2. Stream forward in bounded 1,000-ID windows using pure top-down pagination
+    window_size = 1000
+    cur_floor = floor_id
+    while cur_floor < top_id:
         if VIDEO_STATE["stop_requested"]:
             return
-        await _video_wait_user_flood_lock(owner_id)
-        upper_bound = last_id + 101
-        try:
-            await _ensure_connected()
-            if use_topic_replies:
-                res = await client.invoke(raw.functions.messages.GetReplies(
-                    peer=peer, msg_id=int(topic_id), offset_id=upper_bound,
-                    offset_date=0, add_offset=0, limit=100, max_id=0, min_id=last_id, hash=0,
-                ))
-            else:
-                res = await client.invoke(raw.functions.messages.GetHistory(
-                    peer=peer, offset_id=0, offset_date=0,
-                    add_offset=0, limit=100, max_id=upper_bound, min_id=last_id, hash=0,
-                ))
-            transient = 0
-        except FloodWait as fw:
-            await _video_sleep_floodwait(fw.value + 2, owner_id=owner_id)
-            continue
-        except (AuthKeyUnregistered, UserDeactivated):
-            raise
-        except Exception as exc:
-            err_u = str(exc).upper()
-            if use_topic_replies and any(k in err_u for k in ("MSG_ID_INVALID", "TOPIC", "PEER_ID_INVALID")):
-                use_topic_replies = False
-                continue
-            transient += 1
-            if transient >= 5:
-                raise
-            await _video_interruptible_sleep(min(30, 2 ** transient))
-            continue
+        win_end = min(top_id, cur_floor + window_size)
+        is_final_win = (win_end >= top_id)
+        back_offset = 0 if is_final_win else (win_end + 1)
+        win_raw = {}
 
-        raw_msgs = getattr(res, "messages", None) or []
-        new_raw = sorted([m for m in raw_msgs if getattr(m, "id", 0) > last_id], key=lambda x: x.id)
-        if not new_raw:
-            if not use_topic_replies:
-                try:
-                    probe_top = await client.invoke(raw.functions.messages.GetHistory(
-                        peer=peer, offset_id=0, offset_date=0, add_offset=0, limit=1, max_id=0, min_id=last_id, hash=0,
-                    ))
-                    top_id = max((getattr(m, "id", 0) for m in (getattr(probe_top, "messages", None) or [])), default=0)
-                    if top_id > last_id:
-                        last_id = max(last_id + 100, top_id - 100)
+        while True:
+            if VIDEO_STATE["stop_requested"]:
+                return
+            raw_msgs = await _invoke_page(offset_id=back_offset, limit=100)
+            if not raw_msgs:
+                break
+            reached_floor = False
+            oldest = None
+            for rm in raw_msgs:
+                mid = int(getattr(rm, "id", 0) or 0)
+                if mid <= 0:
+                    continue
+                if oldest is None or mid < oldest:
+                    oldest = mid
+                if mid <= cur_floor:
+                    reached_floor = True
+                elif is_final_win or mid <= win_end:
+                    win_raw[mid] = rm
+            if reached_floor or oldest is None or oldest <= 1 or oldest == back_offset:
+                break
+            back_offset = oldest
+            await _video_interruptible_sleep(0.2)
+
+        if win_raw:
+            ordered = [win_raw[k] for k in sorted(win_raw.keys())]
+            for chunk_start in range(0, len(ordered), 100):
+                if VIDEO_STATE["stop_requested"]:
+                    return
+                chunk = ordered[chunk_start:chunk_start + 100]
+                plan, fetch_ids = [], []
+                for rm in chunk:
+                    if VIDEO_STATE["stop_requested"]:
+                        return
+                    if not use_topic_replies and "_raw_msg_matches_topic" in globals() and not _raw_msg_matches_topic(rm, topic_id):
                         continue
-                except Exception:
-                    pass
-            return
+                    rm_id = int(rm.id)
+                    if not _v_raw_msg_is_candidate(rm):
+                        plan.append(("non_video", rm_id))
+                        continue
+                    iid = _v_make_item_id(chat_id, rm_id)
+                    sub_id = f"sub_{str(int(chat_id)).replace('-', 'n')}_{rm_id}"
+                    existing = VIDEO_BY_ID.get(iid)
+                    if (
+                        (existing and (not rescan_unmatched or existing.get("matched")))
+                        or sub_id in VIDEO_SUB_BY_ID
+                        or (int(chat_id), rm_id) in VIDEO_INDEXED_ZIP_MSGS
+                        or (int(chat_id), rm_id) in VIDEO_INDEXED_SPLIT_MSGS
+                    ):
+                        plan.append(("existing", rm_id))
+                        continue
+                    plan.append(("fetch", rm_id))
+                    fetch_ids.append(rm_id)
 
-        plan, fetch_ids = [], []
-        for rm in new_raw:
-            if VIDEO_STATE["stop_requested"]:
-                return
-            if not use_topic_replies and "_raw_msg_matches_topic" in globals() and not _raw_msg_matches_topic(rm, topic_id):
-                continue
-            rm_id = int(rm.id)
-            if not _v_raw_msg_is_candidate(rm):
-                plan.append(("non_video", rm_id))
-                continue
-            iid = _v_make_item_id(chat_id, rm_id)
-            sub_id = f"sub_{str(int(chat_id)).replace('-', 'n')}_{rm_id}"
-            existing = VIDEO_BY_ID.get(iid)
-            if (
-                (existing and (not rescan_unmatched or existing.get("matched")))
-                or sub_id in VIDEO_SUB_BY_ID
-                or (int(chat_id), rm_id) in VIDEO_INDEXED_ZIP_MSGS
-                or (int(chat_id), rm_id) in VIDEO_INDEXED_SPLIT_MSGS
-            ):
-                plan.append(("existing", rm_id))
-                continue
-            plan.append(("fetch", rm_id))
-            fetch_ids.append(rm_id)
+                fetched_by_id = {}
+                if fetch_ids:
+                    for m in await _fetch_batch(fetch_ids):
+                        fetched_by_id[int(m.id)] = m
 
-        fetched_by_id = {}
-        if fetch_ids:
-            for m in await _fetch_batch(fetch_ids):
-                fetched_by_id[int(m.id)] = m
+                for kind, rm_id in plan:
+                    if VIDEO_STATE["stop_requested"]:
+                        return
+                    if kind in ("non_video", "existing"):
+                        yield (kind, rm_id)
+                    else:
+                        m = fetched_by_id.get(rm_id)
+                        if not m:
+                            yield ("non_video", rm_id)
+                        elif use_topic_replies or ("_msg_matches_topic" not in globals()) or _msg_matches_topic(m, topic_id):
+                            yield ("message", m)
+                        else:
+                            yield ("non_video", rm_id)
 
-        for kind, rm_id in plan:
-            if VIDEO_STATE["stop_requested"]:
-                return
-            if kind in ("non_video", "existing"):
-                yield (kind, rm_id)
-            else:
-                m = fetched_by_id.get(rm_id)
-                if not m:
-                    yield ("non_video", rm_id)
-                elif use_topic_replies or ("_msg_matches_topic" not in globals()) or _msg_matches_topic(m, topic_id):
-                    yield ("message", m)
-                else:
-                    yield ("non_video", rm_id)
+                await _video_interruptible_sleep(0.25)
 
-        last_id = int(new_raw[-1].id)
-        await _video_interruptible_sleep(0.35)
-
+        cur_floor = win_end
 
 def _v_recalc_source_counts(src: dict):
     skey = src["key"]
