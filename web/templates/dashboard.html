@@ -7738,6 +7738,9 @@
         let globeActiveFetchSeq = 0;
         let liveClockInterval = null;
         const _countryDataCache = {};
+        let _countryDirByCode = null;
+        let _countryDirList = [];
+        let _countryDirPromise = null;
 
         const _NON_INT_TZ = {
             IN: 'UTC+05:30', LK: 'UTC+05:30', NP: 'UTC+05:45', IR: 'UTC+03:30',
@@ -7745,8 +7748,68 @@
             AU: 'UTC+10:00', NZ: 'UTC+12:00', JP: 'UTC+09:00', KR: 'UTC+09:00',
             CN: 'UTC+08:00', SG: 'UTC+08:00', GB: 'UTC+00:00', FR: 'UTC+01:00',
             DE: 'UTC+01:00', US: 'UTC-05:00', CA: 'UTC-05:00', RU: 'UTC+03:00',
-            BR: 'UTC-03:00', AE: 'UTC+04:00', SA: 'UTC+03:00',
+            BR: 'UTC-03:00', AE: 'UTC+04:00', SA: 'UTC+03:00', PK: 'UTC+05:00',
+            BD: 'UTC+06:00', ID: 'UTC+07:00', MX: 'UTC-06:00', ZA: 'UTC+02:00',
         };
+        const _MULTI_TZ_PRESETS = {
+            US: ['UTC-05:00', 'UTC-06:00', 'UTC-07:00', 'UTC-08:00', 'UTC-09:00', 'UTC-10:00'],
+            CA: ['UTC-03:30', 'UTC-04:00', 'UTC-05:00', 'UTC-06:00', 'UTC-07:00', 'UTC-08:00'],
+            RU: ['UTC+02:00', 'UTC+03:00', 'UTC+04:00', 'UTC+05:00', 'UTC+06:00', 'UTC+07:00', 'UTC+08:00', 'UTC+09:00', 'UTC+10:00', 'UTC+12:00'],
+            AU: ['UTC+08:00', 'UTC+09:30', 'UTC+10:00'],
+            BR: ['UTC-02:00', 'UTC-03:00', 'UTC-04:00', 'UTC-05:00'],
+            ID: ['UTC+07:00', 'UTC+08:00', 'UTC+09:00'],
+            MX: ['UTC-05:00', 'UTC-06:00', 'UTC-07:00', 'UTC-08:00'],
+        };
+
+        async function _ensureCountryDirectory() {
+            if (_countryDirByCode) return _countryDirByCode;
+            if (_countryDirPromise) return _countryDirPromise;
+            const urls = [
+                'https://cdn.jsdelivr.net/gh/mledoze/countries@master/dist/countries.json',
+                'https://raw.githubusercontent.com/mledoze/countries/master/dist/countries.json',
+            ];
+            _countryDirPromise = (async () => {
+                for (const url of urls) {
+                    try {
+                        const res = await _fetchWithTimeout(url, 8000);
+                        if (!res.ok) continue;
+                        const arr = await res.json();
+                        if (Array.isArray(arr) && arr.length > 100) {
+                            const map = {};
+                            for (const c of arr) {
+                                if (c.cca2) map[String(c.cca2).toUpperCase()] = c;
+                                if (c.cca3) map[String(c.cca3).toUpperCase()] = c;
+                                if (c.cioc) map[String(c.cioc).toUpperCase()] = c;
+                            }
+                            _countryDirList = arr;
+                            _countryDirByCode = map;
+                            return map;
+                        }
+                    } catch (_) {}
+                }
+                _countryDirPromise = null;
+                return null;
+            })();
+            return _countryDirPromise;
+        }
+
+        function _findInCountryDirectory(isoCode, nameHint) {
+            if (!_countryDirByCode) return null;
+            const code = String(isoCode || '').trim().toUpperCase();
+            if (code && _countryDirByCode[code]) return _countryDirByCode[code];
+            const q = String(nameHint || '').trim().toLowerCase();
+            if (!q) return null;
+            return _countryDirList.find(c => {
+                const com = String(c.name?.common || '').toLowerCase();
+                const off = String(c.name?.official || '').toLowerCase();
+                const alts = (c.altSpellings || []).map(a => String(a).toLowerCase());
+                return com === q || off === q || alts.includes(q);
+            }) || _countryDirList.find(c => {
+                const com = String(c.name?.common || '').toLowerCase();
+                const off = String(c.name?.official || '').toLowerCase();
+                return com.includes(q) || off.includes(q);
+            }) || null;
+        }
 
         function _globeCleanIso(props, kind = 'a2') {
             if (!props) return '';
@@ -8966,22 +9029,20 @@
 
             let countryData = _countryDataCache[cacheKey] || null;
             if (!countryData) {
-                const fields = 'name,cca2,cca3,capital,region,subregion,population,area,languages,currencies,flags,timezones,borders,idd,tld,latlng,capitalInfo,maps';
-                const endpoints = [];
-                if (cleanIso) endpoints.push(`https://restcountries.com/v3.1/alpha/${encodeURIComponent(cleanIso)}?fields=${fields}`);
-                endpoints.push(`https://restcountries.com/v3.1/name/${encodeURIComponent(fallbackName)}?fields=${fields}`);
-                endpoints.push(`/api/proxy/country?iso=${encodeURIComponent(cleanIso)}&name=${encodeURIComponent(fallbackName)}`);
-
-                for (const url of endpoints) {
+                await _ensureCountryDirectory();
+                countryData = _findInCountryDirectory(cleanIso || _globeCleanIso(props, 'a2') || _globeCleanIso(props, 'a3'), fallbackName);
+                if (countryData) {
+                    _countryDataCache[cacheKey] = countryData;
+                } else {
                     try {
-                        const res = await _fetchWithTimeout(url, 6500);
-                        if (!res.ok) continue;
-                        const rawJson = await res.json();
-                        const parsed = Array.isArray(rawJson) ? rawJson[0] : (rawJson && typeof rawJson === 'object' ? rawJson : null);
-                        if (parsed && (parsed.name || parsed.capital)) {
-                            countryData = parsed;
-                            _countryDataCache[cacheKey] = parsed;
-                            break;
+                        const res = await _fetchWithTimeout(`/api/proxy/country?iso=${encodeURIComponent(cleanIso)}&name=${encodeURIComponent(fallbackName)}`, 5000);
+                        if (res.ok) {
+                            const rawJson = await res.json();
+                            const parsed = Array.isArray(rawJson) ? rawJson[0] : (rawJson && typeof rawJson === 'object' ? rawJson : null);
+                            if (parsed && !parsed.errors && (parsed.name || parsed.capital)) {
+                                countryData = parsed;
+                                _countryDataCache[cacheKey] = parsed;
+                            }
                         }
                     } catch (_) {}
                 }
@@ -9047,7 +9108,9 @@
 
             // Live Clock + Multi-Timezone Switcher (picks capital/centroid zone, never Tahiti for France!)
             const refLng = latlng ? latlng[1] : (feature?._center?.lng ?? 0);
-            const tzList = Array.isArray(countryData?.timezones) ? countryData.timezones.filter(Boolean) : [];
+            const tzList = (Array.isArray(countryData?.timezones) && countryData.timezones.length)
+                ? countryData.timezones.filter(Boolean)
+                : (_MULTI_TZ_PRESETS[cIso2] || []);
             const primaryTz = _pickPrimaryTimezone(tzList, cIso2, refLng);
             const tzSel = document.getElementById('c-tz-select');
             const tzBadge = document.getElementById('c-tz-badge');
