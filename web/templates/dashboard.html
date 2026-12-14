@@ -1152,32 +1152,36 @@
         }
 
         /* =========================================================
-           CROSS-DEVICE FLOATING QUICK-DOCK (PHONE / TABLET / PC / TV)
+           CROSS-DEVICE NAVIGATION BAR (MIRRORS TOP NAVBAR)
            ========================================================= */
         .container {
-            padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)) !important;
+            padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px)) !important;
         }
         .portal-dock {
-            position: fixed; left: 50%; bottom: calc(12px + env(safe-area-inset-bottom, 0px));
-            transform: translateX(-50%); z-index: 180;
+            position: fixed; left: 0; right: 0; bottom: 0; width: 100%;
+            transform: none; z-index: 180;
             display: flex; align-items: center; justify-content: space-between; gap: 4px;
-            width: min(520px, calc(100vw - 20px)); padding: 6px;
-            border-radius: 18px;
-            background: color-mix(in srgb, var(--sidebar) 90%, var(--card));
-            backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
-            border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--card-border));
-            box-shadow: 0 14px 38px rgba(0, 0, 0, 0.48);
+            padding: 7px clamp(6px, 2vw, 18px) calc(8px + env(safe-area-inset-bottom, 0px));
+            border-radius: 0;
+            background: color-mix(in srgb, var(--sidebar) var(--glass-bg, 88%), transparent);
+            backdrop-filter: blur(calc(20px + var(--glass-blur, 0px)));
+            -webkit-backdrop-filter: blur(calc(20px + var(--glass-blur, 0px)));
+            border: none;
+            border-top: 1px solid var(--card-border);
+            box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.35);
+            transition: width 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+            user-select: none; -webkit-user-select: none;
         }
         body.fast-mode .portal-dock {
             background: var(--sidebar) !important; backdrop-filter: none !important;
             -webkit-backdrop-filter: none !important; box-shadow: none !important;
         }
         @supports not (background: color-mix(in srgb, red 50%, blue)) {
-            .portal-dock { background: var(--sidebar); border-color: var(--card-border); }
+            .portal-dock { background: var(--sidebar); border-top-color: var(--card-border); }
         }
         .portal-dock-item {
             flex: 1; min-width: 0; border: 1px solid transparent; background: transparent;
-            color: var(--subtext); border-radius: 13px; padding: 7px 4px;
+            color: var(--subtext); border-radius: 12px; padding: 7px 4px;
             display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
             font-size: 10px; font-weight: 700; cursor: pointer; transition: all 0.18s ease;
             white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -1191,27 +1195,101 @@
             box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 22%, transparent);
         }
         @media (max-width: 380px) {
-            .portal-dock { width: calc(100vw - 12px); padding: 5px; gap: 2px; }
+            .portal-dock { padding: 6px 4px calc(7px + env(safe-area-inset-bottom, 0px)); gap: 2px; }
             .portal-dock-item { font-size: 9px; padding: 6px 2px; }
         }
-        /* Tablet, Laptop & Desktop (Mac / Windows / Linux): wide horizontal pill dock */
+        /* Tablets (768px - 1023px): Full-width horizontal labels */
         @media (min-width: 768px) {
-            .portal-dock {
-                width: max-content; max-width: calc(100vw - 40px);
-                padding: 7px 10px; gap: 6px; border-radius: 20px; bottom: 18px;
-            }
+            .portal-dock { gap: 8px; padding: 8px 16px calc(9px + env(safe-area-inset-bottom, 0px)); }
             .portal-dock-item {
-                flex: 0 0 auto; flex-direction: row; gap: 8px;
-                padding: 10px 15px; font-size: 12.5px;
+                flex-direction: row; gap: 8px; padding: 10px 12px; font-size: 12.5px;
             }
             .portal-dock-item .dock-ico { font-size: 15px; }
         }
+        /* Desktop & Large iPad (>= 1024px): Mirrors the Floating Island Navbar */
+        @media (min-width: 1024px) {
+            .portal-dock {
+                left: 50%; right: auto; transform: translateX(-50%);
+                width: var(--liquid-width); bottom: 16px;
+                border-radius: 20px; padding: 8px 12px;
+                border: 1px solid color-mix(in srgb, var(--card-border) var(--glass-border, 100%), transparent);
+                box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+            }
+        }
         /* Smart TV & 4K Displays: D-Pad friendly targets */
         @media (min-width: 1920px) {
-            .portal-dock { padding: 10px 14px; gap: 10px; bottom: 26px; border-radius: 24px; }
-            .portal-dock-item { padding: 14px 22px; font-size: 16px; min-height: 54px; }
+            .portal-dock { padding: 12px 18px; gap: 12px; bottom: 24px; border-radius: 26px; }
+            .portal-dock-item { padding: 14px 20px; font-size: 16px; min-height: 54px; }
             .portal-dock-item .dock-ico { font-size: 20px; }
         }
+
+        /* =========================================================
+           CUSTOMIZE NAVIGATION BAR SHEET / MODAL
+           ========================================================= */
+        .nav-cust-modal { align-items: flex-end; padding: 0; }
+        .nav-cust-sheet {
+            width: 100%; max-width: 520px; max-height: 88dvh;
+            border-radius: 24px 24px 0 0; padding: 14px 20px calc(20px + env(safe-area-inset-bottom, 0px));
+            background: color-mix(in srgb, var(--bg) 96%, var(--card));
+            border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--card-border));
+            border-bottom: none; overflow-y: auto;
+            box-shadow: 0 -16px 50px rgba(0, 0, 0, 0.7);
+            animation: navSheetUp 0.2s ease;
+        }
+        @keyframes navSheetUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
+        @media (min-width: 768px) {
+            .nav-cust-modal { align-items: center; padding: 20px; }
+            .nav-cust-sheet { border-radius: 24px; border-bottom: 1px solid color-mix(in srgb, var(--accent) 28%, var(--card-border)); padding: 22px 24px; }
+        }
+        .nav-cust-handle {
+            width: 40px; height: 4px; border-radius: 999px; background: var(--card-border);
+            margin: 0 auto 14px;
+        }
+        @media (min-width: 768px) { .nav-cust-handle { display: none; } }
+        .nav-cust-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 4px; }
+        .nav-cust-reset {
+            background: none; border: none; color: var(--accent); font-size: 12.5px;
+            font-weight: 700; cursor: pointer; padding: 4px 8px; border-radius: 8px;
+        }
+        .nav-cust-reset:hover { background: var(--surface-hover); }
+        .nav-cust-sec-label {
+            font-size: 11.5px; font-weight: 800; color: var(--accent);
+            margin: 14px 0 8px; letter-spacing: 0.3px;
+        }
+        .nav-cust-active-list { display: flex; flex-direction: column; gap: 8px; }
+        .nav-cust-row {
+            display: flex; align-items: center; justify-content: space-between; gap: 10px;
+            padding: 10px 12px; border-radius: 14px;
+            background: var(--surface-subtle); border: 1px solid var(--card-border);
+        }
+        .nav-cust-row-left { display: flex; align-items: center; gap: 11px; min-width: 0; flex: 1; }
+        .nav-cust-ico {
+            width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
+            display: flex; align-items: center; justify-content: center; font-size: 16px;
+            background: color-mix(in srgb, var(--accent) 14%, var(--card));
+            border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--card-border));
+        }
+        .nav-cust-name { font-size: 13px; font-weight: 700; color: var(--text); }
+        .nav-cust-cat { font-size: 10.5px; color: var(--subtext); }
+        .nav-cust-row-acts { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+        .nav-cust-mini-btn {
+            width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--card-border);
+            background: var(--surface-subtle); color: var(--subtext); font-size: 12px; font-weight: 700;
+            cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: 0.15s;
+        }
+        .nav-cust-mini-btn:hover:not(:disabled) { color: var(--text); border-color: var(--accent); background: var(--surface-hover); }
+        .nav-cust-mini-btn:disabled { opacity: 0.3; cursor: default; }
+        .nav-cust-mini-btn.rm:hover { color: #fb7185; border-color: rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.14); }
+        .nav-cust-lock { width: 30px; text-align: center; font-size: 13px; color: var(--subtext); opacity: 0.7; }
+
+        .nav-cust-avail-grid { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 18px; }
+        .nav-cust-chip {
+            display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: 999px;
+            background: var(--surface-subtle); border: 1px solid var(--card-border);
+            color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer; transition: all 0.16s ease;
+        }
+        .nav-cust-chip:hover { border-color: var(--accent); background: var(--surface-hover); transform: translateY(-1px); }
+        .nav-cust-chip .plus { color: var(--accent); font-weight: 800; font-size: 13px; }
 
         /* =========================================================
            FILTERABLE & COLOR-CODED SYSTEM LOGS TERMINAL
@@ -1411,6 +1489,7 @@
 
             <div class="sidebar-group-label">System</div>
             <div class="menu-item" onclick="switchView('settings', 'Settings')">⚙️ Settings</div>
+            <div class="menu-item" onclick="openNavCustomizer()">🧭 Customize Nav Bar</div>
             <div class="menu-item" id="nav-admin" onclick="switchView('admin', 'Admin Panel')" style="display: none; color: var(--accent); border-left-color: var(--accent);">👑 Admin Panel</div>
         </div>
 
@@ -3301,6 +3380,14 @@
                                 <input type="range" id="glass-slider" min="0" max="100" value="0" oninput="applyLiquidGlass(this.value)" style="width: 100%; accent-color: var(--accent); cursor: pointer;">
                             </div>
                         </div>
+
+                        <div style="margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--card-border); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+                            <div>
+                                <div style="font-size: 13px; font-weight: 700; color: var(--text);">🧭 Bottom Navigation Bar</div>
+                                <div style="font-size: 11px; color: var(--subtext);">Choose, add, remove, or reorder 1–6 shortcuts (tip: long-press the bar anytime)</div>
+                            </div>
+                            <button type="button" class="srv-refresh-btn" onclick="openNavCustomizer()">✏️ Customize</button>
+                        </div>
                     </div>
                 </div>
 
@@ -3496,6 +3583,29 @@
                 <span class="dock-ico">☰</span><span>All</span>
             </button>
         </nav>
+    </div>
+
+    <!-- 🧭 Customize Navigation Bar Sheet / Modal -->
+    <div class="modal nav-cust-modal" id="navCustomizeModal" onclick="if(event.target===this) closeNavCustomizer()">
+        <div class="nav-cust-sheet">
+            <div class="nav-cust-handle"></div>
+            <div class="nav-cust-head">
+                <h3 style="margin: 0; font-size: 17px; font-weight: 800; color: var(--text);">Customize Navigation Bar</h3>
+                <button type="button" class="nav-cust-reset" onclick="resetNavCustomizerDraft()">Reset</button>
+            </div>
+            <div style="font-size: 12px; color: var(--subtext); margin-bottom: 4px;">Choose and reorder 1 to 6 items for the bottom navigation bar.</div>
+
+            <div class="nav-cust-sec-label" id="nav-cust-active-label">Active (6/6)</div>
+            <div id="nav-cust-active-list" class="nav-cust-active-list"></div>
+
+            <div class="nav-cust-sec-label" style="color: var(--subtext); margin-top: 16px;">Available destinations</div>
+            <div id="nav-cust-avail-grid" class="nav-cust-avail-grid"></div>
+
+            <div style="display: flex; gap: 10px;">
+                <button type="button" class="btn-cancel" style="flex: 0.9; padding: 12px;" onclick="closeNavCustomizer()">Cancel</button>
+                <button type="button" class="primary-btn" style="flex: 2; padding: 12px;" onclick="applyNavCustomizer()">Apply</button>
+            </div>
+        </div>
     </div>
 
     <div class="modal" id="taskModal">
@@ -3892,21 +4002,188 @@
             }
         }
 
+        const PORTAL_NAV_MAX = 6;
+        const PORTAL_NAV_DEFAULT = ['home', 'downloads', 'theater', 'music', 'video', 'menu'];
+        const PORTAL_NAV_CATALOG = [
+            { id: 'home',        label: 'Home',        fullTitle: 'Home',              icon: '🏠', cat: 'Core',         locked: true },
+            { id: 'downloads',   label: 'Tasks',       fullTitle: 'Downloads',         icon: '📥', cat: 'Workspace' },
+            { id: 'watchers',    label: 'Watchers',    fullTitle: 'Watchers',          icon: '📡', cat: 'Workspace' },
+            { id: 'theater',     label: 'Theater',     fullTitle: 'Media Theater',     icon: '🍿', cat: 'Media Studio' },
+            { id: 'music',       label: 'Music',       fullTitle: 'Music Server',      icon: '🎵', cat: 'Media Studio' },
+            { id: 'video',       label: 'Stremio',     fullTitle: 'Stremio Server',    icon: '🎬', cat: 'Media Studio' },
+            { id: 'editor',      label: 'Editor',      fullTitle: 'Media Editor',      icon: '🛠️', cat: 'Media Studio' },
+            { id: 'mediainfo',   label: 'Inspector',   fullTitle: 'Media Inspector',   icon: '🔍', cat: 'Media Studio' },
+            { id: 'spectrogram', label: 'Audio DSP',   fullTitle: 'Audio Spectrogram', icon: '📉', cat: 'Media Studio' },
+            { id: 'chats',       label: 'Chats',       fullTitle: 'Chats & IDs',       icon: '💬', cat: 'Telegram' },
+            { id: 'globe',       label: 'Explorer',    fullTitle: 'World Explorer',    icon: '🌎', cat: 'Explorer' },
+            { id: 'network',     label: 'Network',     fullTitle: 'Live Network',      icon: '🌍', cat: 'Telemetry' },
+            { id: 'sos',         label: 'SOS',         fullTitle: 'System SOS',        icon: '🖥', cat: 'Telemetry' },
+            { id: 'speedtest',   label: 'Speedtest',   fullTitle: 'Speedtest',         icon: '🚀', cat: 'Telemetry' },
+            { id: 'logs',        label: 'Logs',        fullTitle: 'Logs',              icon: '📋', cat: 'Telemetry' },
+            { id: 'settings',    label: 'Settings',    fullTitle: 'Settings',          icon: '⚙️', cat: 'System' },
+            { id: 'admin',       label: 'Admin',       fullTitle: 'Admin Panel',       icon: '👑', cat: 'System',       adminOnly: true },
+            { id: 'menu',        label: 'All',         fullTitle: 'All Menu',          icon: '☰',  cat: 'Drawer',       isDrawer: true },
+        ];
+        const PORTAL_NAV_BY_ID = Object.fromEntries(PORTAL_NAV_CATALOG.map(x => [x.id, x]));
+        let currentActiveViewId = 'home';
+        let navCustDraft = [];
+
+        function getSavedPortalDockIds() {
+            try {
+                const raw = JSON.parse(localStorage.getItem('portal_dock_items') || 'null');
+                if (Array.isArray(raw) && raw.length) {
+                    const clean = [];
+                    for (const id of raw) {
+                        const item = PORTAL_NAV_BY_ID[id];
+                        if (!item || clean.includes(id)) continue;
+                        if (item.adminOnly && !isAdminGlobal) continue;
+                        clean.push(id);
+                        if (clean.length >= PORTAL_NAV_MAX) break;
+                    }
+                    if (!clean.includes('home')) clean.unshift('home');
+                    return clean.slice(0, PORTAL_NAV_MAX);
+                }
+            } catch (_) {}
+            return [...PORTAL_NAV_DEFAULT];
+        }
+
+        function syncPortalDockActive(viewId) {
+            const hasWatchers = Boolean(document.querySelector('.portal-dock-item[data-view="watchers"]'));
+            document.querySelectorAll('.portal-dock-item').forEach(el => {
+                const dv = el.dataset.view;
+                const active = dv === viewId || (viewId === 'watchers' && dv === 'downloads' && !hasWatchers);
+                el.classList.toggle('active', active);
+            });
+        }
+
+        function renderPortalDock() {
+            const nav = document.getElementById('portal-quick-dock');
+            if (!nav) return;
+            const ids = getSavedPortalDockIds();
+            nav.innerHTML = ids.map(id => {
+                const item = PORTAL_NAV_BY_ID[id];
+                const action = item.isDrawer
+                    ? 'toggleSidebar()'
+                    : `switchView('${item.id}', '${item.fullTitle.replace(/'/g, "\\'")}')`;
+                return `<button type="button" class="portal-dock-item" data-view="${item.id}" onclick="${action}">
+                    <span class="dock-ico">${item.icon}</span><span>${item.label}</span>
+                </button>`;
+            }).join('');
+            syncPortalDockActive(currentActiveViewId);
+        }
+
+        function openNavCustomizer() {
+            document.getElementById('sidebar')?.classList.remove('open');
+            document.querySelector('.sidebar-overlay')?.classList.remove('open');
+            navCustDraft = getSavedPortalDockIds();
+            renderNavCustomizerUI();
+            document.getElementById('navCustomizeModal')?.classList.add('show');
+        }
+
+        function closeNavCustomizer() {
+            document.getElementById('navCustomizeModal')?.classList.remove('show');
+        }
+
+        function resetNavCustomizerDraft() {
+            navCustDraft = [...PORTAL_NAV_DEFAULT];
+            renderNavCustomizerUI();
+        }
+
+        function moveNavDraftItem(idx, delta) {
+            const nxt = idx + delta;
+            if (nxt < 0 || nxt >= navCustDraft.length) return;
+            [navCustDraft[idx], navCustDraft[nxt]] = [navCustDraft[nxt], navCustDraft[idx]];
+            renderNavCustomizerUI();
+        }
+
+        function removeNavDraftItem(id) {
+            if (PORTAL_NAV_BY_ID[id]?.locked || navCustDraft.length <= 1) return;
+            navCustDraft = navCustDraft.filter(x => x !== id);
+            renderNavCustomizerUI();
+        }
+
+        function addNavDraftItem(id) {
+            if (navCustDraft.includes(id)) return;
+            if (navCustDraft.length >= PORTAL_NAV_MAX) {
+                showToast(`Maximum ${PORTAL_NAV_MAX} items allowed — remove one first`, 'error');
+                return;
+            }
+            navCustDraft.push(id);
+            renderNavCustomizerUI();
+        }
+
+        function renderNavCustomizerUI() {
+            const lbl = document.getElementById('nav-cust-active-label');
+            const actList = document.getElementById('nav-cust-active-list');
+            const availGrid = document.getElementById('nav-cust-avail-grid');
+            if (!actList || !availGrid) return;
+            if (lbl) lbl.innerText = `Active (${navCustDraft.length}/${PORTAL_NAV_MAX})`;
+
+            actList.innerHTML = navCustDraft.map((id, idx) => {
+                const it = PORTAL_NAV_BY_ID[id];
+                if (!it) return '';
+                const rmHtml = it.locked
+                    ? `<span class="nav-cust-lock" title="Locked">🔒</span>`
+                    : `<button type="button" class="nav-cust-mini-btn rm" title="Remove" onclick="removeNavDraftItem('${id}')">✕</button>`;
+                return `<div class="nav-cust-row">
+                    <div class="nav-cust-row-left">
+                        <div class="nav-cust-ico">${it.icon}</div>
+                        <div style="min-width: 0;">
+                            <div class="nav-cust-name">${it.label}</div>
+                            <div class="nav-cust-cat">${it.cat}</div>
+                        </div>
+                    </div>
+                    <div class="nav-cust-row-acts">
+                        <button type="button" class="nav-cust-mini-btn" title="Move Up" ${idx === 0 ? 'disabled' : ''} onclick="moveNavDraftItem(${idx}, -1)">↑</button>
+                        <button type="button" class="nav-cust-mini-btn" title="Move Down" ${idx === navCustDraft.length - 1 ? 'disabled' : ''} onclick="moveNavDraftItem(${idx}, 1)">↓</button>
+                        ${rmHtml}
+                    </div>
+                </div>`;
+            }).join('');
+
+            const avail = PORTAL_NAV_CATALOG.filter(it => !navCustDraft.includes(it.id) && (!it.adminOnly || isAdminGlobal));
+            availGrid.innerHTML = avail.map(it => `
+                <button type="button" class="nav-cust-chip" onclick="addNavDraftItem('${it.id}')">
+                    <span>${it.icon}</span><span>${it.fullTitle === 'All Menu' ? 'All Menu' : it.label}</span><span class="plus">+</span>
+                </button>
+            `).join('') || '<div style="font-size: 12px; color: var(--subtext);">All destinations added.</div>';
+        }
+
+        function applyNavCustomizer() {
+            localStorage.setItem('portal_dock_items', JSON.stringify(navCustDraft));
+            renderPortalDock();
+            closeNavCustomizer();
+            showToast('Navigation bar updated!', 'success');
+        }
+
+        // Initial render + long-press shortcut on the bottom bar
+        renderPortalDock();
+        (function bindDockLongPress() {
+            const dock = document.getElementById('portal-quick-dock');
+            if (!dock) return;
+            let pressTimer = null;
+            const start = () => { pressTimer = setTimeout(() => openNavCustomizer(), 550); };
+            const clear = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+            dock.addEventListener('pointerdown', start, { passive: true });
+            dock.addEventListener('pointerup', clear, { passive: true });
+            dock.addEventListener('pointercancel', clear, { passive: true });
+            dock.addEventListener('pointermove', clear, { passive: true });
+            dock.addEventListener('contextmenu', (e) => { e.preventDefault(); openNavCustomizer(); });
+        })();
+
         function switchView(viewId, title) {
             if (viewId === 'admin' && !isAdminGlobal) {
                 showToast("⛔ Unauthorized: This area is restricted to Admins.", "error");
                 return;
             }
+            currentActiveViewId = viewId;
             document.querySelectorAll('.view-section').forEach(el => el.classList.remove('active'));
             document.getElementById('view-' + viewId).classList.add('active');
             document.querySelectorAll('.menu-item').forEach(el => {
                 const oc = el.getAttribute('onclick') || '';
                 el.classList.toggle('active', oc.includes(`'${viewId}'`));
             });
-            const dockView = viewId === 'watchers' ? 'downloads' : viewId;
-            document.querySelectorAll('.portal-dock-item').forEach(el => {
-                el.classList.toggle('active', el.dataset.view === dockView);
-            });
+            syncPortalDockActive(viewId);
             document.getElementById('nav-title').innerText = title;
             document.getElementById('sidebar')?.classList.remove('open');
             document.querySelector('.sidebar-overlay')?.classList.remove('open');
@@ -4917,8 +5194,11 @@
                     return;
                 }
                 
-                if (data.is_admin) {
+                if (data.is_admin && !isAdminGlobal) {
                     isAdminGlobal = true;
+                    document.getElementById('nav-admin').style.display = 'flex';
+                    renderPortalDock();
+                } else if (data.is_admin) {
                     document.getElementById('nav-admin').style.display = 'flex';
                 }
 
