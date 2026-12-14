@@ -416,8 +416,59 @@
         .primary-btn:active { transform: translateY(0); }
         .input-group { margin-bottom: 16px; text-align: left; }
         .input-group label { display: block; font-size: 12px; color: var(--subtext); margin-bottom: 6px; font-weight: 600; }
-        .input-group input, .input-group select { width: 100%; padding: 11px 14px; border-radius: 12px; border: 1.5px solid var(--card-border); background: color-mix(in srgb, var(--bg) 65%, transparent); color: var(--text); font-size: 14px; outline: none; transition: border-color 0.2s ease, box-shadow 0.2s ease; }
-        .input-group input:focus, .input-group select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); background: color-mix(in srgb, var(--card) 95%, transparent); }
+        .input-group input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+        .input-group select:not(.pop-select),
+        .input-group textarea,
+        .srv-inline-row input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+        .srv-inline-row select:not(.pop-select),
+        .srv-url-box input,
+        .srv-add-bar input,
+        .srv-add-bar select,
+        .card input[type="text"],
+        .card input[type="url"],
+        .card input[type="password"],
+        .card input[type="number"],
+        .card input[type="search"],
+        .card select:not(.pop-select),
+        .card textarea,
+        .modal-content input[type="text"],
+        .modal-content input[type="url"],
+        .modal-content input[type="password"],
+        .modal-content input[type="number"],
+        .modal-content select:not(.pop-select),
+        .modal-content textarea {
+            padding: 11px 14px; border-radius: 12px;
+            border: 1.5px solid color-mix(in srgb, var(--card-border) var(--glass-border, 100%), transparent);
+            background: color-mix(in srgb, var(--bg) 65%, transparent);
+            backdrop-filter: blur(calc(8px + var(--glass-blur, 0px)));
+            -webkit-backdrop-filter: blur(calc(8px + var(--glass-blur, 0px)));
+            color: var(--text); font-size: 13.5px; outline: none;
+            transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+        }
+        .input-group input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+        .input-group select:not(.pop-select),
+        .input-group textarea { width: 100%; }
+        :is(.input-group, .srv-inline-row, .srv-url-box, .srv-add-bar, .card, .modal-content) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), select:not(.pop-select), textarea):focus {
+            border-color: var(--accent);
+            box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+            background: color-mix(in srgb, var(--card) 95%, transparent);
+        }
+        :is(.input-group, .srv-inline-row, .srv-url-box, .srv-add-bar, .card, .modal-content) :is(input, textarea)::placeholder {
+            color: var(--subtext); opacity: 0.72;
+        }
+        .srv-url-box input[readonly] {
+            background: color-mix(in srgb, var(--bg) 52%, transparent);
+            color: var(--text); cursor: text;
+        }
+        body.fast-mode :is(input, select, textarea) {
+            backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+            background: var(--bg) !important;
+        }
+        @supports not (background: color-mix(in srgb, red 50%, blue)) {
+            :is(.input-group, .srv-inline-row, .srv-url-box, .srv-add-bar, .card, .modal-content) :is(input[type="text"], input[type="url"], input[type="password"], input[type="number"], select:not(.pop-select), textarea) {
+                background: var(--bg); border-color: var(--card-border);
+            }
+        }
 
         .task-row { background: color-mix(in srgb, var(--card) var(--glass-bg, 82%), transparent); border: 1px solid var(--card-border); border-left: 3px solid var(--accent); border-radius: 14px; padding: 14px 16px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; gap: 12px; transition: border-color 0.2s ease, background 0.2s ease; }
         .task-row:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--card-border)); background: color-mix(in srgb, var(--card) var(--glass-bg, 94%), transparent); }
@@ -1744,7 +1795,7 @@
                         <!-- Language Selector -->
                         <div style="display: flex; align-items: center; gap: 8px;">
                             <label for="india-lang-select" style="font-size: 11px; color: var(--subtext); font-weight: 700; text-transform: uppercase;">🌐 Language:</label>
-                            <select id="india-lang-select" onchange="switchIndiaLanguage(this.value)" style="padding: 8px 12px; border-radius: 12px; border: 1px solid var(--card-border); background: var(--bg); color: var(--text); font-size: 12px; font-weight: 700; outline: none; cursor: pointer;">
+                            <select id="india-lang-select" onchange="switchIndiaLanguage(this.value)" style="width: auto; padding: 8px 12px; font-size: 12px; font-weight: 700; cursor: pointer;">
                                 <optgroup label="🇮🇳 Indian Languages">
                                     <option value="en" selected>English (English)</option>
                                     <option value="te">తెలుగు (Telugu)</option>
@@ -2201,7 +2252,7 @@
                 <div id="web-chats-content">
                     <div class="input-group" style="display: flex; gap: 10px; flex-wrap: wrap;">
                         <input type="text" id="web-chat-search" placeholder="🔍 Search by name or chat ID..." oninput="renderFilteredChats()" style="flex: 2; min-width: 200px;">
-                        <select id="chat-sort-select" onchange="renderFilteredChats()" style="flex: 1; min-width: 140px; padding: clamp(14px, 2vh, 20px) 16px; border-radius: 16px; border: 2px solid var(--card-border); background: color-mix(in srgb, var(--bg) 50%, transparent); color: var(--text); font-size: clamp(14px, 1.2vw, 18px); outline: none; cursor: pointer;">
+                        <select id="chat-sort-select" onchange="renderFilteredChats()" style="flex: 1; min-width: 140px; cursor: pointer;">
                             <option value="default">Sort: Default</option>
                             <option value="name_asc">Name: A ➔ Z</option>
                             <option value="name_desc">Name: Z ➔ A</option>
@@ -2650,7 +2701,7 @@
                             <button class="primary-btn" style="width: auto; padding: 0 15px; background: rgba(239,68,68,0.2); color: #ef4444; border: 1px solid rgba(239,68,68,0.5);" onclick="removeCustomDestArchive()">Delete</button>
                         </div>
                         <div style="display: flex; gap: 8px; margin-top: 10px;">
-                            <input type="text" id="archive-custom-dest" placeholder="Add Custom ID (e.g. -100123/5)" style="flex: 1; padding: 12px; border-radius: 12px; border: 1px solid var(--card-border); background: rgba(0,0,0,0.3); color: #fff; font-size: 12px; outline: none;">
+                            <input type="text" id="archive-custom-dest" placeholder="Add Custom ID (e.g. -100123/5)" style="flex: 1; font-size: 12.5px;">
                             <button class="primary-btn" style="width: auto; padding: 0 15px; background: rgba(16,185,129,0.2); color: #10b981; border: 1px solid rgba(16,185,129,0.5);" onclick="addCustomDestArchive()">Save ID</button>
                         </div>
                     </div>
@@ -2718,7 +2769,7 @@
                             <button class="primary-btn" style="width: auto; padding: 0 15px; background: rgba(239,68,68,0.2); color: #ef4444; border: 1px solid rgba(239,68,68,0.5);" onclick="removeCustomDest()">Delete</button>
                         </div>
                         <div style="display: flex; gap: 8px; margin-top: 10px;">
-                            <input type="text" id="editor-custom-dest" placeholder="Add Custom ID (e.g. -100123/5)" style="flex: 1; padding: 12px; border-radius: 12px; border: 1px solid var(--card-border); background: rgba(0,0,0,0.3); color: #fff; font-size: 12px; outline: none;">
+                            <input type="text" id="editor-custom-dest" placeholder="Add Custom ID (e.g. -100123/5)" style="flex: 1; font-size: 12.5px;">
                             <button class="primary-btn" style="width: auto; padding: 0 15px; background: rgba(16,185,129,0.2); color: #10b981; border: 1px solid rgba(16,185,129,0.5);" onclick="addCustomDest()">Save ID</button>
                         </div>
                     </div>
@@ -3297,7 +3348,7 @@
                         <label>Add User ID & Role</label>
                         <div style="display: flex; gap: 8px;">
                             <input type="number" id="admin-add-uid" placeholder="e.g. 123456789" style="flex: 1;">
-                            <select id="admin-add-role" style="width: 120px; padding: 12px; border-radius: 12px; border: 2px solid var(--card-border); background: rgba(0,0,0,0.3); color: #fff; font-size: 14px; outline: none; cursor: pointer;">
+                            <select id="admin-add-role" style="width: 120px; cursor: pointer;">
                                 <option value="User">User</option>
                                 <option value="Sudo">Sudo</option>
                                 <option value="Admin">Admin</option>
@@ -3534,11 +3585,11 @@
                         <div class="srv-form-grid">
                             <div class="input-group" style="margin-bottom: 0;">
                                 <label>1. Streaming & Editor Bots (One per line)</label>
-                                <textarea id="stream-tokens-input" rows="3" placeholder="123456:ABC-DEF..." style="width: 100%; padding: 11px; border-radius: 12px; border: 1.5px solid var(--card-border); background: var(--bg); color: var(--text); font-family: 'JetBrains Mono', monospace; font-size: 12px; outline: none;"></textarea>
+                                <textarea id="stream-tokens-input" rows="3" placeholder="123456:ABC-DEF..." style="font-family: 'JetBrains Mono', monospace; font-size: 12px;"></textarea>
                             </div>
                             <div class="input-group" style="margin-bottom: 0;">
                                 <label>2. Task & Watcher Bots (One per line)</label>
-                                <textarea id="task-tokens-input" rows="3" placeholder="987654:XYZ-UVW..." style="width: 100%; padding: 11px; border-radius: 12px; border: 1.5px solid var(--card-border); background: var(--bg); color: var(--text); font-family: 'JetBrains Mono', monospace; font-size: 12px; outline: none;"></textarea>
+                                <textarea id="task-tokens-input" rows="3" placeholder="987654:XYZ-UVW..." style="font-family: 'JetBrains Mono', monospace; font-size: 12px;"></textarea>
                             </div>
                         </div>
                         <button type="button" class="primary-btn" style="margin-top: 14px;" onclick="saveWorkerTokens()">💾 Save Worker Tokens</button>
@@ -3635,7 +3686,7 @@
                 <div class="modal" id="chatSelectorModal" style="z-index: 310;">
                     <div class="modal-content" style="max-width: 400px; padding: 20px;">
                         <h3 style="margin-top: 0; color: #fff; font-size: 16px;">Select Destination</h3>
-                        <input type="text" id="chat-search-input" placeholder="Search chats..." oninput="filterSelectorChats()" style="width: 100%; padding: 12px; margin-bottom: 12px; border-radius: 12px; border: 1px solid var(--card-border); background: var(--bg); color: var(--text); outline: none;">
+                        <input type="text" id="chat-search-input" placeholder="Search chats..." oninput="filterSelectorChats()" style="width: 100%; margin-bottom: 12px;">
                         <div id="chat-selector-list" style="max-height: 250px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;"></div>
                         <button type="button" class="btn-cancel" style="margin-top: 12px; width: 100%;" onclick="closeChatSelector()">Close</button>
                     </div>
