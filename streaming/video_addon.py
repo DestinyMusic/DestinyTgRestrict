@@ -99,15 +99,26 @@ VIDEO_INDEX = []                # list[dict]
 VIDEO_BY_ID = {}                # dict[item_id, dict]
 VIDEO_BY_CANONICAL = {}         # dict[canonical_id, list[dict]]
 VIDEO_INDEXED_ZIP_MSGS = set()    # set[(chat_id, msg_id)]
-VIDEO_INDEXED_SPLIT_MSGS = set()  # set[(chat_id, msg_id)] for .mkv.002 / .zip.002 continuation parts
+VIDEO_INDEXED_SPLIT_MSGS = set()  # set[(chat_id, msg_id)] for all parts of stitched splits
+VIDEO_SUBTITLES = []              # list[dict]
+VIDEO_SUB_BY_ID = {}              # dict[sub_id, dict]
+VIDEO_SUBS_BY_CANONICAL = {}      # dict[canonical_id, list[dict]]
+VIDEO_SUB_BYTES_CACHE = _VideoLRU(20 if _V_LOW_RAM else 60)
 VIDEO_META_CACHE = {}             # dict[cache_key, dict]
 
-_RE_SPLIT_VIDEO_FIRST = re.compile(
-    r"\.(mkv|mp4|m4v|avi|mov|webm|ts|m2ts|mts|flv|wmv|mpg|mpeg)\.001$", re.I
+VIDEO_SUBTITLE_EXTS = (".srt", ".vtt", ".ass", ".ssa", ".sub")
+_V_SPLIT_EXTS_RX = r"mkv|mp4|avi|ts|m4v|mov|wmv|webm|flv|m2ts|mts|mpg|mpeg|zip"
+_V_TRAILING_SPLIT_RE = re.compile(rf"(?i)\.({_V_SPLIT_EXTS_RX})\.(\d{{2,3}})(?=$|\D)")
+_V_NORM_SPLIT_RE = re.compile(r"[\.\-_ ]+")
+_V_SEGMENT_PART_RE = re.compile(
+    r"(?:^|[\s._-])(?:part|cd|disc|disk)[\s._-]*0*(\d{1,3})(?=[\s._-]|\.\w+$|$)", re.I
 )
-_RE_SPLIT_CONTINUATION = re.compile(
-    r"\.(mkv|mp4|m4v|avi|mov|webm|ts|m2ts|mts|flv|wmv|mpg|mpeg|zip)\.(?!001$)\d{3}$", re.I
+_V_COMBINED_EP_RE = re.compile(
+    r"E(?:P|PISODE)?[\s._-]*0*(\d{1,4})[\s._-]*(?:-|–|~|\+|&|,|to)+[\s._-]*(?:E(?:P|PISODE)?[\s._-]*)?0*(\d{1,4})(?=\D|$)",
+    re.I,
 )
+_V_COMBINED_SEASON_RE = re.compile(r"S(?:EASON)?[\s._-]*0*(\d{1,3})", re.I)
+_V_SPLIT_SCAN_WINDOW = 20
 VIDEO_WEBDAV_MAP = {}           # dict[lower_path, item_id]
 VIDEO_WEBDAV_TREE = {}          # nested dict for 4/5-level WebDAV tree
 VIDEO_WEBDAV_DIR_LOOKUP = {}    # dict[lower_path, tuple[str, ...]]
@@ -179,17 +190,99 @@ def _v_make_source_key(chat_id: int, topic_id=None) -> str:
     return f"{int(chat_id)}/{int(topic_id)}" if topic_id is not None else str(int(chat_id))
 
 
+def _v_parse_split_info(filename: str):
+    """Returns (norm_group_key, part_num, stripped_name, is_zip) for .mkv.01/.mkv.001/.zip.001, else None."""
+    if not filename:
+        return None
+    name = str(filename).strip()
+    m = _V_TRAILING_SPLIT_RE.search(name)
+    if not m:
+        return None
+    ext = m.group(1).lower()
+    part_num = int(m.group(2))
+    if part_num <= 0:
+        return None
+    stripped = name[:m.start()] + "." + ext
+    norm_key = _V_NORM_SPLIT_RE.sub(".", stripped).strip(".").lower()
+    return norm_key, part_num, stripped, (ext == "zip")
+
+
 def _v_is_zip_filename(fname: str) -> bool:
     low = str(fname or "").lower().strip()
-    return low.endswith(".zip") or low.endswith(".zip.001")
+    if low.endswith(".zip"):
+        return True
+    sp = _v_parse_split_info(fname)
+    return bool(sp and sp[3])
 
 
-def _v_is_split_video_first(fname: str) -> bool:
-    return bool(_RE_SPLIT_VIDEO_FIRST.search(str(fname or "").strip()))
+def _v_is_split_video_any(fname: str) -> bool:
+    sp = _v_parse_split_info(fname)
+    return bool(sp and not sp[3])
 
 
-def _v_is_split_continuation(fname: str) -> bool:
-    return bool(_RE_SPLIT_CONTINUATION.search(str(fname or "").strip()))
+def _v_parse_combined_episodes(filename: str):
+    """Detects E01-E04 / S01E01-E03 multi-episode packs."""
+    if not filename:
+        return None
+    m = _V_COMBINED_EP_RE.search(filename)
+    if not m:
+        return None
+    start, end = int(m.group(1)), int(m.group(2))
+    if 1 <= start < end <= 99:
+        sm = _V_COMBINED_SEASON_RE.search(filename)
+        return {"season": int(sm.group(1)) if sm else 1, "start": start, "end": end}
+    return None
+
+
+def _v_is_subtitle_filename(fname: str) -> bool:
+    return bool(fname) and str(fname).lower().strip().endswith(VIDEO_SUBTITLE_EXTS)
+
+
+def _v_subtitle_ext(fname: str) -> str:
+    low = str(fname or "").lower()
+    for ext in VIDEO_SUBTITLE_EXTS:
+        if low.endswith(ext):
+            return ext
+    return ".srt"
+
+
+_V_SUB_LANGS = [
+    ("eng", "English", ("english", "eng", "en")), ("hin", "Hindi", ("hindi", "hin", "hi")),
+    ("tel", "Telugu", ("telugu", "tel", "te")), ("tam", "Tamil", ("tamil", "tam", "ta")),
+    ("kan", "Kannada", ("kannada", "kan", "kn")), ("mal", "Malayalam", ("malayalam", "mal", "ml")),
+    ("ben", "Bengali", ("bengali", "bangla", "ben", "bn")), ("mar", "Marathi", ("marathi", "mar", "mr")),
+    ("guj", "Gujarati", ("gujarati", "guj", "gu")), ("pan", "Punjabi", ("punjabi", "panjabi", "pan", "pa")),
+    ("urd", "Urdu", ("urdu", "urd", "ur")), ("ori", "Odia", ("odia", "oriya", "ori", "or")),
+    ("asm", "Assamese", ("assamese", "asm", "as")), ("bho", "Bhojpuri", ("bhojpuri", "bho")),
+    ("jpn", "Japanese", ("japanese", "jpn", "ja")), ("kor", "Korean", ("korean", "kor", "ko")),
+    ("chi", "Chinese", ("chinese", "mandarin", "cantonese", "chi", "zho", "zh")),
+    ("spa", "Spanish", ("spanish", "espanol", "spa", "es")), ("fre", "French", ("french", "francais", "fre", "fra", "fr")),
+    ("ger", "German", ("german", "deutsch", "ger", "deu", "de")), ("ita", "Italian", ("italian", "italiano", "ita", "it")),
+    ("por", "Portuguese", ("portuguese", "portugues", "por", "pt")), ("rus", "Russian", ("russian", "rus", "ru")),
+    ("ara", "Arabic", ("arabic", "ara", "ar")), ("tha", "Thai", ("thai", "tha", "th")),
+    ("vie", "Vietnamese", ("vietnamese", "vie", "vi")), ("ind", "Indonesian", ("indonesian", "bahasa", "ind", "id")),
+    ("tur", "Turkish", ("turkish", "turkce", "tur", "tr")), ("pol", "Polish", ("polish", "polski", "pol", "pl")),
+    ("dut", "Dutch", ("dutch", "nederlands", "dut", "nld", "nl")), ("ukr", "Ukrainian", ("ukrainian", "ukr", "uk")),
+    ("heb", "Hebrew", ("hebrew", "heb", "he")), ("per", "Persian", ("persian", "farsi", "per", "fas", "fa")),
+]
+_V_SUB_LANG_MAP = {a: (c, lbl) for c, lbl, aliases in _V_SUB_LANGS for a in aliases}
+_V_SUB_IGNORE_TOKS = {"forced", "sdh", "cc", "full", "default", "hearing", "impaired", "dubbed", "dub", "sub", "subs", "subtitle", "subtitles"}
+_V_SUB_EXT_TOKS = {e.lstrip(".") for e in VIDEO_SUBTITLE_EXTS}
+
+
+def _v_detect_subtitle_lang(fname: str):
+    toks = [t for t in re.split(r"[^a-z0-9]+", (fname or "").lower()) if t and t not in _V_SUB_EXT_TOKS]
+    while toks and toks[-1] in _V_SUB_IGNORE_TOKS:
+        toks.pop()
+    for t in reversed(toks):
+        if len(t) >= 4 and t in _V_SUB_LANG_MAP:
+            return _V_SUB_LANG_MAP[t]
+    for t in reversed(toks):
+        if len(t) == 3 and t in _V_SUB_LANG_MAP:
+            return _V_SUB_LANG_MAP[t]
+    if toks and len(toks[-1]) == 2 and toks[-1] in _V_SUB_LANG_MAP:
+        return _V_SUB_LANG_MAP[toks[-1]]
+    return "und", "Unknown"
 
 
 def _v_format_duration(seconds) -> str:
@@ -248,7 +341,11 @@ _RE_EP_ONLY_PATTERNS = [
 _RE_SEASON_ONLY = re.compile(r"\b(?:Season|S)[\s._-]*(\d{1,2})\b", re.I)
 _RE_YEAR = re.compile(r"(?:^|[\s.(_\[-])((?:19[3-9]\d|20[0-3]\d))(?:$|[\s.)_\]-])")
 _RE_ANIME_HINT = re.compile(
-    r"\b(subsplease|erai[-\s]?raws|horriblesubs|judas|ember|asw|nyaa|dkb|varyg|mtbb|commie|anime|dual[-\s]?audio|jpn|japanese|10bit|hi10p|ova|ona)\b",
+    r"\b(subsplease|erai[-\s]?raws|horriblesubs|judas|ember|asw|nyaa|dkb|varyg|mtbb|commie|anime|hi10p|ova|ona|donghua)\b",
+    re.I,
+)
+_RE_ASIAN_DRAMA_HINT = re.compile(
+    r"\b(k[-\s]?drama|c[-\s]?drama|j[-\s]?drama|tw[-\s]?drama|thai[-\s]?drama|asian[-\s]?drama|lakorn|viki|iqiyi|wetv|youku|tvn|jtbc|sbs|mbc|kbs)\b",
     re.I,
 )
 _RE_NOISE_CUT = re.compile(
@@ -261,64 +358,135 @@ _RE_NOISE_CUT = re.compile(
     re.I,
 )
 
-_LANG_MAP = [
-    (re.compile(r"\b(telugu|tel)\b", re.I), "Telugu"),
-    (re.compile(r"\b(hindi|hin)\b", re.I), "Hindi"),
-    (re.compile(r"\b(tamil|tam)\b", re.I), "Tamil"),
-    (re.compile(r"\b(malayalam|mal)\b", re.I), "Malayalam"),
-    (re.compile(r"\b(kannada|kan)\b", re.I), "Kannada"),
-    (re.compile(r"\b(english|eng)\b", re.I), "English"),
-    (re.compile(r"\b(japanese|jpn|jap)\b", re.I), "Japanese"),
-    (re.compile(r"\b(korean|kor)\b", re.I), "Korean"),
-    (re.compile(r"\b(dual[\s._-]?audio)\b", re.I), "Dual Audio"),
-    (re.compile(r"\b(multi[\s._-]?audio|multi)\b", re.I), "Multi Audio"),
+def _v_tag_rx(pat: str):
+    return re.compile(r"(?<![^\s\[(_\-.,])(" + pat + r")(?=[\s\[()\]_.\-,]|$)", re.I)
+
+
+_V_LANG_DEFS = [
+    ("Telugu", "🇮🇳", r"telugu|tel"), ("Hindi", "🇮🇳", r"hindi|hin"),
+    ("Tamil", "🇮🇳", r"tamil|tam"), ("Malayalam", "🇮🇳", r"malayalam|mal"),
+    ("Kannada", "🇮🇳", r"kannada|kan"), ("Bengali", "🇧🇩", r"bengali|ben(?![ .\-_]?the[ .\-_]?men)"),
+    ("Marathi", "🇮🇳", r"marathi|mar"), ("Gujarati", "🇮🇳", r"gujarati|guj"),
+    ("Punjabi", "🇵🇰", r"punjabi|pan"), ("English", "🇬🇧", r"english|eng"),
+    ("Japanese", "🇯🇵", r"japanese|jap|jpn"), ("Korean", "🇰🇷", r"korean|kor"),
+    ("Chinese", "🇨🇳", r"chinese|chi"), ("Spanish", "🇪🇸", r"spanish|spa|esp"),
+    ("French", "🇫🇷", r"french|fra|truefrench"), ("German", "🇩🇪", r"german|ger|deu"),
+    ("Italian", "🇮🇹", r"italian|ita"), ("Russian", "🇷🇺", r"russian|rus"),
+    ("Portuguese", "🇵🇹", r"portuguese|por"), ("Arabic", "🇸🇦", r"arabic|ara"),
+    ("Thai", "🇹🇭", r"thai|tha"), ("Indonesian", "🇮🇩", r"indonesian|ind"),
+    ("Turkish", "🇹🇷", r"turkish|tur"), ("Dual Audio", "🔊", r"dual[ .\-_]?(?:audio|lang)"),
+    ("Multi", "🌎", r"multi(?:[ .\-_]?audio)?"),
+]
+_V_LANG_RX = [(name, emo, _v_tag_rx(pat + r"(?![ .\-_]?sub(?:title)?s?)")) for name, emo, pat in _V_LANG_DEFS]
+_V_LANG_EMOJI_MAP = {name: emo for name, emo, _ in _V_LANG_DEFS}
+
+_V_VISUAL_TAGS = [
+    ("DV", _v_tag_rx(r"do?(?:lby)?[ .\-_]?vi?(?:sion)?|dv")),
+    ("HDR10+", _v_tag_rx(r"hdr[ .\-_]?10[ .\-_]?(?:p(?:lus)?|[+])")),
+    ("HDR10", _v_tag_rx(r"hdr[ .\-_]?10(?![ .\-_]?(?:\+|p(?:lus)?|bit|hi))")),
+    ("HDR", _v_tag_rx(r"hdr(?![ .\-_]?(?:10(?![ .\-_]?(?:bit|hi))|\+|p(?:lus)?))")),
+    ("HLG", _v_tag_rx(r"hlg")),
+    ("10bit", _v_tag_rx(r"10[ .\-_]?bit|hi10p?")),
+    ("IMAX", _v_tag_rx(r"imax")),
+    ("3D", _v_tag_rx(r"(?:bd)?(?:3|three)[ .\-_]?(?:d(?:imension)?(?:al)?)")),
+    ("H-SBS", _v_tag_rx(r"h?(?:alf)?[ .\-_]?(?:sbs|side[ .\-_]?by[ .\-_]?side)")),
+    ("H-OU", _v_tag_rx(r"h?(?:alf)?[ .\-_]?(?:ou|over[ .\-_]?under)")),
+]
+_V_AUDIO_TAGS = [
+    ("Atmos", _v_tag_rx(r"atmos|ddpa\d?")),
+    ("TrueHD", _v_tag_rx(r"true[ .\-_]?hd")),
+    ("DTS:X", _v_tag_rx(r"dts[ .\-:_]?x")),
+    ("DTS-HD MA", _v_tag_rx(r"dts[ .\-_]?hd[ .\-_]?ma")),
+    ("DTS-HD", _v_tag_rx(r"dts[ .\-_]?hd(?![ .\-_]?ma)")),
+    ("DTS", _v_tag_rx(r"dts(?![ .\-:_]?(?:x|hd))")),
+    ("DD+", _v_tag_rx(r"dd\+|ddp(?:a?\d?)?|e[ .\-_]?ac[ .\-_]?3|dolby[ .\-_]?digital[ .\-_]?plus")),
+    ("DD", _v_tag_rx(r"(?<!e)(?<!e[ .\-_])ac[ .\-_]?3|dd[ .\-_]?(?:5\.1|2\.0)")),
+    ("FLAC", _v_tag_rx(r"flac")),
+    ("Opus", _v_tag_rx(r"opus")),
+    ("AAC", _v_tag_rx(r"q?aac(?:[ .\-_]?2)?")),
+    ("PCM", _v_tag_rx(r"l?pcm")),
+]
+_V_CHANNELS_TAGS = [
+    ("7.1", _v_tag_rx(r"(?:ddp?|ac3)?7[ .\-_]?1(?:ch)?")),
+    ("6.1", _v_tag_rx(r"(?:ddp?|ac3)?6[ .\-_]?1(?:ch)?")),
+    ("5.1", _v_tag_rx(r"(?:ddp?|ac3)?5[ .\-_]?1(?:ch)?")),
+    ("2.0", _v_tag_rx(r"(?:ddp?|ac3)?2[ .\-_]?0(?:ch)?")),
+]
+_V_EDITIONS_TAGS = [
+    ("Extended", _v_tag_rx(r"extended(?:[ .\-_]?(?:cut|edition))?")),
+    ("Director's Cut", _v_tag_rx(r"director'?s?[ .\-_]?cut")),
+    ("IMAX", _v_tag_rx(r"imax(?:[ .\-_]?edition)?")),
+    ("Remastered", _v_tag_rx(r"remaster(?:ed)?")),
+    ("Uncut", _v_tag_rx(r"uncut")),
+    ("Unrated", _v_tag_rx(r"unrated")),
+]
+_V_NETWORK_TAGS = [
+    ("Netflix", _v_tag_rx(r"nf|netflix")), ("Prime Video", _v_tag_rx(r"amzn|amazon|prime[ .\-_]?video")),
+    ("Hotstar", _v_tag_rx(r"jhs|hs|hotstar|jiohotstar|dsnp|disney\+?")),
+    ("Apple TV", _v_tag_rx(r"atvp|aptv|apple[ .\-_]?tv\+?")), ("HBO", _v_tag_rx(r"hmax|hbo")),
+    ("JioCinema", _v_tag_rx(r"jc|jiocinema")), ("ZEE5", _v_tag_rx(r"zee5")),
+    ("SonyLIV", _v_tag_rx(r"sonyliv|sliv")), ("Crunchyroll", _v_tag_rx(r"cr|crunchyroll")),
 ]
 
 
 def _video_parse_release_info(file_name: str, caption: str = "", source_category: str = "auto", width: int = 0, height: int = 0):
     raw_name = str(file_name or "").strip()
+    sp_info = _v_parse_split_info(raw_name)
+    if sp_info:
+        raw_name = sp_info[2]
     stem = re.sub(r"\.[^.]+$", "", raw_name)
     combined = f"{stem} {caption or ''}"
 
-    # Strip @handles and website prefixes
+    # Detect standalone segmented parts (.part001.mkv, CD1.mkv) — NEVER byte-stitched!
+    seg_m = _V_SEGMENT_PART_RE.search(raw_name)
+    segment_part = int(seg_m.group(1)) if seg_m else None
+
+    # Strip @handles, website domains, leading [Group], and standalone part001 markers from title
     clean = re.sub(r"@\w+", " ", stem)
     clean = re.sub(r"\b(?:www\.)?[a-z0-9-]+\.(?:com|org|net|in|cc|to|me|info|xyz|mkv|site|pro)\b", " ", clean, flags=re.I)
     clean = re.sub(r"^\[[^\]]{2,35}\][\s._-]*", "", clean)
+    clean = _V_SEGMENT_PART_RE.sub(" ", clean)
     clean = re.sub(r"[_]+", " ", clean)
     clean = re.sub(r"\.(?!\d)", " ", clean)
 
-    # Season & Episode detection
-    season, episode = None, None
+    # Combined multi-episode range (E01-E04) or single S/E detection
+    season, episode, episode_end = None, None, None
     cut_pos = len(clean)
-    for pat in _RE_SE_PATTERNS:
-        m = pat.search(clean)
-        if m:
-            season = int(m.group(1))
-            episode = int(m.group(2))
-            cut_pos = min(cut_pos, m.start())
-            break
-    if episode is None:
-        for pat in _RE_EP_ONLY_PATTERNS:
+    comb = _v_parse_combined_episodes(clean)
+    if comb:
+        season, episode, episode_end = comb["season"], comb["start"], comb["end"]
+        cm = _V_COMBINED_EP_RE.search(clean)
+        if cm:
+            cut_pos = min(cut_pos, cm.start())
+        sm = _V_COMBINED_SEASON_RE.search(clean[:cut_pos])
+        if sm:
+            cut_pos = min(cut_pos, sm.start())
+    else:
+        for pat in _RE_SE_PATTERNS:
             m = pat.search(clean)
             if m:
-                ep_num = int(m.group(1))
-                if not (1930 <= ep_num <= 2035):
-                    episode = ep_num
-                    sm = _RE_SEASON_ONLY.search(clean[:m.start()])
-                    season = int(sm.group(1)) if sm else 1
-                    cut_pos = min(cut_pos, m.start())
-                    break
+                season, episode = int(m.group(1)), int(m.group(2))
+                cut_pos = min(cut_pos, m.start())
+                break
+        if episode is None:
+            for pat in _RE_EP_ONLY_PATTERNS:
+                m = pat.search(clean)
+                if m:
+                    ep_num = int(m.group(1))
+                    if not (1930 <= ep_num <= 2035):
+                        episode = ep_num
+                        sm = _RE_SEASON_ONLY.search(clean[:m.start()])
+                        season = int(sm.group(1)) if sm else 1
+                        cut_pos = min(cut_pos, m.start())
+                        break
 
-    # Year detection
     year = None
     for m in _RE_YEAR.finditer(clean):
-        y = int(m.group(1))
         if m.start() > 0:
-            year = y
+            year = int(m.group(1))
             cut_pos = min(cut_pos, m.start())
             break
 
-    # Cut at first technical tag
     nm = _RE_NOISE_CUT.search(clean)
     if nm and nm.start() > 1:
         cut_pos = min(cut_pos, nm.start())
@@ -331,29 +499,27 @@ def _video_parse_release_info(file_name: str, caption: str = "", source_category
     if not title_part:
         title_part = re.sub(r"[._]+", " ", stem).strip()[:80] or "Untitled"
 
-    # Determine media_type (movie / series / anime)
     cat = (source_category or "auto").lower()
-    if cat in ("movie", "series", "anime"):
+    if cat in ("movie", "series", "anime", "asian_drama"):
         media_type = cat
+    elif _RE_ANIME_HINT.search(combined) and (episode is not None or "[" in raw_name):
+        media_type = "anime"
+    elif _RE_ASIAN_DRAMA_HINT.search(combined) and (episode is not None or season is not None):
+        media_type = "asian_drama"
+    elif episode is not None or season is not None:
+        media_type = "series"
     else:
-        if _RE_ANIME_HINT.search(combined) and (episode is not None or "[" in raw_name):
-            media_type = "anime"
-        elif episode is not None or season is not None:
-            media_type = "series"
-        else:
-            media_type = "movie"
+        media_type = "movie"
 
-    # If an anime source has a standalone anime movie (no episode), track it cleanly
     is_anime_movie = (media_type == "anime" and episode is None and season is None)
-    if media_type in ("series", "anime") and not is_anime_movie:
+    if media_type in ("series", "anime", "asian_drama") and not is_anime_movie:
         season = season if season is not None else 1
         episode = episode if episode is not None else 1
 
-    # Resolution
     low_c = combined.lower()
     if re.search(r"\b(2160p|4k|uhd)\b", low_c) or height >= 1800 or width >= 3400:
         resolution = "2160p"
-    elif re.search(r"\b1440p\b", low_c) or height >= 1300:
+    elif re.search(r"\b(1440p|2k)\b", low_c) or height >= 1300:
         resolution = "1440p"
     elif re.search(r"\b1080p\b", low_c) or height >= 900 or width >= 1700:
         resolution = "1080p"
@@ -364,22 +530,13 @@ def _video_parse_release_info(file_name: str, caption: str = "", source_category
     else:
         resolution = "SD"
 
-    # HDR / Dolby Vision
-    has_dv = bool(re.search(r"\b(dv|dovi|dolby[\s._-]?vision)\b", low_c))
-    has_hdr10p = bool(re.search(r"\bhdr10\+|hdr10plus\b", low_c))
-    has_hdr = bool(re.search(r"\b(hdr10|hdr|hlg)\b", low_c))
-    if has_dv and (has_hdr10p or has_hdr):
-        hdr = "DV + HDR"
-    elif has_dv:
-        hdr = "Dolby Vision"
-    elif has_hdr10p:
-        hdr = "HDR10+"
-    elif has_hdr:
-        hdr = "HDR10"
-    else:
-        hdr = None
+    visual_tags = [tag for tag, rx in _V_VISUAL_TAGS if rx.search(combined)]
+    if "HDR10+" in visual_tags and "HDR10" in visual_tags:
+        visual_tags.remove("HDR10")
+    if ("HDR10+" in visual_tags or "HDR10" in visual_tags) and "HDR" in visual_tags:
+        visual_tags.remove("HDR")
+    hdr = " + ".join([t for t in visual_tags if t in ("DV", "HDR10+", "HDR10", "HDR", "HLG")]) or None
 
-    # Video codec
     if re.search(r"\bav1\b", low_c):
         vcodec = "AV1"
     elif re.search(r"\b(hevc|x265|h\.?265)\b", low_c):
@@ -391,31 +548,12 @@ def _video_parse_release_info(file_name: str, caption: str = "", source_category
     else:
         vcodec = None
 
-    # Audio tags
-    if re.search(r"\btruehd\b", low_c) and re.search(r"\batmos\b", low_c):
-        audio = "TrueHD Atmos"
-    elif re.search(r"\batmos\b", low_c):
-        audio = "Dolby Atmos"
-    elif re.search(r"\bdts[-\s]?hd\b", low_c):
-        audio = "DTS-HD MA"
-    elif re.search(r"\b(ddp|dd\+|eac3|e-ac-3)\b", low_c):
-        audio = "DD+ 5.1" if "5.1" in low_c else "DD+"
-    elif re.search(r"\b(dd5\.1|ac3|ac-3)\b", low_c):
-        audio = "DD 5.1"
-    elif re.search(r"\bdts\b", low_c):
-        audio = "DTS"
-    elif re.search(r"\bflac\b", low_c):
-        audio = "FLAC"
-    elif re.search(r"\bopus\b", low_c):
-        audio = "Opus"
-    elif re.search(r"\baac\b", low_c):
-        audio = "AAC"
-    else:
-        audio = None
+    audio_tags = [tag for tag, rx in _V_AUDIO_TAGS if rx.search(combined)]
+    channels = [tag for tag, rx in _V_CHANNELS_TAGS if rx.search(combined)]
+    audio = " ".join(audio_tags[:2] + channels[:1]) if audio_tags else (channels[0] if channels else None)
 
-    # Source rip
     if re.search(r"\bremux\b", low_c):
-        rip = "REMUX"
+        rip = "BluRay REMUX"
     elif re.search(r"\b(bluray|blu[-\s]?ray|bdrip|brrip)\b", low_c):
         rip = "BluRay"
     elif re.search(r"\bweb[-\s]?dl\b", low_c):
@@ -424,14 +562,15 @@ def _video_parse_release_info(file_name: str, caption: str = "", source_category
         rip = "WEBRip"
     elif re.search(r"\bhdrip\b", low_c):
         rip = "HDRip"
+    elif re.search(r"\bhdtv\b", low_c):
+        rip = "HDTV"
     else:
         rip = None
 
-    # Languages
-    langs = []
-    for pat, label in _LANG_MAP:
-        if pat.search(combined) and label not in langs:
-            langs.append(label)
+    editions = [tag for tag, rx in _V_EDITIONS_TAGS if rx.search(combined)]
+    network = next((tag for tag, rx in _V_NETWORK_TAGS if rx.search(combined)), None)
+    langs = [name for name, _, rx in _V_LANG_RX if rx.search(combined)]
+    subbed = bool(re.search(r"\b(esubs?|msubs?|hcsubs?|subbed)\b", low_c))
 
     return {
         "clean_title": title_part,
@@ -440,21 +579,64 @@ def _video_parse_release_info(file_name: str, caption: str = "", source_category
         "is_anime_movie": is_anime_movie,
         "season": season,
         "episode": episode,
+        "episode_end": episode_end,
+        "segment_part": segment_part,
         "resolution": resolution,
         "hdr": hdr,
+        "visual_tags": visual_tags,
         "vcodec": vcodec,
         "audio": audio,
+        "audio_tags": audio_tags,
+        "audio_channels": channels,
         "rip": rip,
+        "editions": editions,
+        "network": network,
+        "subbed": subbed,
         "languages": langs,
     }
 
-
 def _video_quality_rank(item: dict) -> int:
     res_score = {"2160p": 5000, "1440p": 4000, "1080p": 3000, "720p": 2000, "480p": 1000, "SD": 500}.get(item.get("resolution") or "SD", 500)
-    rip_score = {"REMUX": 400, "BluRay": 300, "WEB-DL": 250, "WEBRip": 200, "HDRip": 150}.get(item.get("rip") or "", 0)
+    rip_score = {"BluRay REMUX": 400, "REMUX": 400, "BluRay": 300, "WEB-DL": 250, "WEBRip": 200, "HDRip": 150}.get(item.get("rip") or "", 0)
     hdr_score = 120 if item.get("hdr") else 0
     return res_score + rip_score + hdr_score
 
+
+def _v_refine_media_type(item: dict, source_category: str = "auto") -> dict:
+    """Auto-separates Anime (series + movies) and Asian Dramas on Auto-Detect sources."""
+    cat = (source_category or "auto").lower()
+    if cat in ("movie", "series", "anime", "asian_drama"):
+        return item
+
+    mtype = (item.get("media_type") or "movie").lower()
+    olang = (item.get("original_language") or "").lower()
+    langs = {str(l).lower() for l in (item.get("languages") or [])}
+    genres = {str(g).lower() for g in (item.get("genres") or [])}
+    fname = str(item.get("fileName") or "")
+    has_ep = bool(item.get("episode") or item.get("season"))
+    is_animation = ("animation" in genres) or ("anime" in genres)
+
+    # 1. Promote East Asian Animation (or AniList/Kitsu hits) to Anime / Anime Movies
+    if mtype != "anime" and (
+        item.get("anilist_id")
+        or item.get("kitsu_id")
+        or (is_animation and (olang in ("ja", "zh", "cn", "ko") or bool(langs & {"japanese", "chinese", "korean"})))
+    ):
+        item["media_type"] = "anime"
+        if not has_ep:
+            item["is_anime_movie"] = True
+        else:
+            item.pop("is_anime_movie", None)
+        return item
+
+    # 2. Promote live-action Asian series (K/C/J/Thai/etc.) to Asian Dramas
+    if mtype == "series" and not is_animation and (
+        olang in ("ko", "zh", "cn", "ja", "th", "vi", "tl")
+        or bool(langs & {"korean", "chinese", "japanese", "thai"})
+        or bool(_RE_ASIAN_DRAMA_HINT.search(fname))
+    ):
+        item["media_type"] = "asian_drama"
+    return item
 
 # ------------------------------------------------------------------------------
 # TMDB + AniList Metadata Resolver (MongoDB + RAM Cached)
@@ -803,6 +985,7 @@ async def _resolve_video_metadata(clean_title: str, year=None, media_type: str =
                     "tmdb_id": tmdb_id,
                     "imdb_id": str(ext_ids["imdb_id"]) if str(ext_ids.get("imdb_id", "")).startswith("tt") else None,
                     "year": int(rel_date[:4]) if len(rel_date) >= 4 and rel_date[:4].isdigit() else year,
+                    "original_language": top.get("original_language") or detail.get("original_language"),
                     "poster": f"https://image.tmdb.org/t/p/w500{top['poster_path']}" if top.get("poster_path") else None,
                     "background": f"https://image.tmdb.org/t/p/w1280{top['backdrop_path']}" if top.get("backdrop_path") else None,
                     "description": str(top.get("overview") or "")[:600] or None,
@@ -915,7 +1098,12 @@ def _v_rebuild_webdav_tree():
             sub_dir = _v_quality_bucket(item)
             path_parts = (src_dir, cat_dir, sub_dir, title_dir)
         else:
-            cat_dir = "03 - Anime" if mtype == "anime" else "02 - Series"
+            if mtype == "anime":
+                cat_dir = "03 - Anime"
+            elif mtype == "asian_drama":
+                cat_dir = "04 - Asian Dramas"
+            else:
+                cat_dir = "02 - Series"
             s_num = int(item.get("season") or 1)
             sub_dir = f"Season {s_num:02d}"
             path_parts = (src_dir, cat_dir, title_dir, sub_dir)
@@ -957,9 +1145,11 @@ def _v_sync_memory_structures():
     VIDEO_BY_CANONICAL.clear()
     VIDEO_INDEXED_ZIP_MSGS.clear()
     VIDEO_INDEXED_SPLIT_MSGS.clear()
+    src_cats = {str(s.get("key") or ""): (s.get("category") or "auto") for s in (VIDEO_STATE.get("config") or {}).get("sources", [])}
     for item in VIDEO_INDEX:
         iid = str(item["id"])
         item["id"] = iid
+        _v_refine_media_type(item, src_cats.get(str(item.get("source_key") or ""), "auto"))
         chat_i = int(item.get("chat_id") or 0)
         if item.get("is_zip_entry") and chat_i and item.get("msg_id"):
             VIDEO_INDEXED_ZIP_MSGS.add((chat_i, int(item["msg_id"])))
@@ -978,6 +1168,20 @@ def _v_sync_memory_structures():
         ]):
             if key_id:
                 VIDEO_BY_CANONICAL.setdefault(key_id, []).append(item)
+    VIDEO_SUB_BY_ID.clear()
+    VIDEO_SUBS_BY_CANONICAL.clear()
+    for sub in VIDEO_SUBTITLES:
+        sid = str(sub["id"])
+        sub["id"] = sid
+        VIDEO_SUB_BY_ID[sid] = sub
+        for k in dict.fromkeys([
+            sub.get("canonical_id"),
+            sub.get("imdb_id"),
+            f"kitsu:{sub['kitsu_id']}" if sub.get("kitsu_id") else None,
+            f"anilist:{sub['anilist_id']}" if sub.get("anilist_id") else None,
+        ]):
+            if k:
+                VIDEO_SUBS_BY_CANONICAL.setdefault(str(k), []).append(sub)
     _v_rebuild_webdav_tree()
 
 # ------------------------------------------------------------------------------
@@ -993,6 +1197,16 @@ def _v_is_zip_message(msg) -> bool:
     fname = getattr(doc, "file_name", None) or ""
     return _v_is_zip_filename(fname) and int(getattr(doc, "file_size", 0) or 0) >= 64
 
+def _v_is_subtitle_message(msg) -> bool:
+    if not msg or getattr(msg, "empty", False):
+        return False
+    doc = getattr(msg, "document", None)
+    if not doc:
+        return False
+    fname = getattr(doc, "file_name", None) or ""
+    sz = int(getattr(doc, "file_size", 0) or 0)
+    return _v_is_subtitle_filename(fname) and 0 < sz <= 10_000_000
+
 
 def _v_is_video_message(msg) -> bool:
     if not msg or getattr(msg, "empty", False):
@@ -1005,9 +1219,7 @@ def _v_is_video_message(msg) -> bool:
         return False
     mime = (getattr(doc, "mime_type", None) or "").lower()
     fname = getattr(doc, "file_name", None) or ""
-    if _v_is_split_continuation(fname):
-        return False
-    if _v_is_split_video_first(fname):
+    if _v_is_split_video_any(fname):
         return int(getattr(doc, "file_size", 0) or 0) > 0
     ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
     if ext in VIDEO_AUDIO_ONLY_EXTS:
@@ -1032,8 +1244,8 @@ def _v_raw_msg_is_candidate(rm) -> bool:
         elif isinstance(a, raw.types.DocumentAttributeVideo):
             if not getattr(a, "round_message", False):
                 has_video_attr = True
-    if _v_is_split_continuation(fname):
-        return False
+    if _v_is_subtitle_filename(fname):
+        return True
     ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
     if ext in VIDEO_AUDIO_ONLY_EXTS:
         return False
@@ -1041,9 +1253,10 @@ def _v_raw_msg_is_candidate(rm) -> bool:
         has_video_attr
         or mime.startswith("video/")
         or ext in VIDEO_FILE_EXTS
-        or _v_is_split_video_first(fname)
+        or _v_is_split_video_any(fname)
         or _v_is_zip_filename(fname)
     )
+
 
 async def _v_get_history_client():
     owner_id = int(VIDEO_STATE.get("owner_user_id") or 0)
@@ -1059,39 +1272,199 @@ async def _v_get_history_client():
     return None
 
 
-async def _v_stitch_split_parts(client, chat_id: int, first_msg, first_name: str, first_size: int):
-    """Links consecutive .mkv.001/.002/.003 (or .zip.001/.002) messages into a single virtual parts_map."""
+async def _v_gather_split_parts_window(client, chat_id: int, seed_msg, seed_fname: str):
+    """
+    Batched ±20 message split gatherer supporting 2/3-digit suffixes (.mkv.01/.001, .zip.001)
+    and extending forward up to 100 parts for large 4K splits.
+    """
+    sp = _v_parse_split_info(seed_fname)
+    if not sp or client is None:
+        return None, 0, seed_fname, False
+    norm_key, _, stripped_name, is_zip = sp
     owner_id = int(VIDEO_STATE.get("owner_user_id") or 0)
-    parts_map = [{"msg_id": int(first_msg.id), "start": 0, "end": first_size, "size": first_size}]
-    total_size = first_size
-    base_prefix = first_name.lower().strip()[:-4]  # strips ".001"
-    part_num, next_id, misses = 2, int(first_msg.id) + 1, 0
+    parts_by_num = {}
 
-    while part_num <= 100 and misses < 5:
-        if VIDEO_STATE["stop_requested"]:
+    async def _scan_ids(id_list):
+        for attempt in range(3):
+            if VIDEO_STATE["stop_requested"]:
+                return
+            try:
+                msgs = await client.get_messages(chat_id, id_list)
+                if not isinstance(msgs, list):
+                    msgs = [msgs]
+                for m in msgs:
+                    if not m or getattr(m, "empty", False):
+                        continue
+                    med = getattr(m, "document", None) or getattr(m, "video", None)
+                    if not med:
+                        continue
+                    fn = getattr(med, "file_name", None) or ""
+                    inf = _v_parse_split_info(fn)
+                    if inf and inf[0] == norm_key:
+                        sz = int(getattr(med, "file_size", 0) or 0)
+                        if sz > 0:
+                            parts_by_num[inf[1]] = {"msg_id": int(m.id), "size": sz}
+                return
+            except FloodWait as fw:
+                await _video_sleep_floodwait(fw.value + 1, owner_id=owner_id)
+            except Exception:
+                return
+
+    seed_id = int(seed_msg.id)
+    win_start = max(1, seed_id - _V_SPLIT_SCAN_WINDOW)
+    win_end = seed_id + _V_SPLIT_SCAN_WINDOW
+    await _scan_ids(list(range(win_start, win_end + 1)))
+
+    for _ in range(4):
+        if not parts_by_num or VIDEO_STATE["stop_requested"]:
             break
-        try:
-            nxt = await client.get_messages(chat_id, next_id)
-        except FloodWait as fw:
-            await _video_sleep_floodwait(fw.value + 1, owner_id=owner_id)
-            continue
-        except Exception:
+        max_mid = max(p["msg_id"] for p in parts_by_num.values())
+        if max_mid < win_end - 2 or len(parts_by_num) >= 100:
             break
-        ndoc = (getattr(nxt, "document", None) or getattr(nxt, "video", None)) if (nxt and not getattr(nxt, "empty", False)) else None
-        nname = (getattr(ndoc, "file_name", None) or "").lower().strip() if ndoc else ""
-        if ndoc and nname == f"{base_prefix}.{part_num:03d}":
-            psz = int(getattr(ndoc, "file_size", 0) or 0)
-            if psz <= 0:
-                break
-            parts_map.append({"msg_id": int(nxt.id), "start": total_size, "end": total_size + psz, "size": psz})
-            VIDEO_INDEXED_SPLIT_MSGS.add((int(chat_id), int(nxt.id)))
-            total_size += psz
-            part_num += 1
-            misses = 0
-        else:
-            misses += 1
-        next_id += 1
-    return parts_map, total_size
+        nxt_start = win_end + 1
+        win_end = nxt_start + _V_SPLIT_SCAN_WINDOW - 1
+        await _scan_ids(list(range(nxt_start, win_end + 1)))
+
+    if len(parts_by_num) < 2:
+        return None, 0, stripped_name, is_zip
+    nums = sorted(parts_by_num.keys())
+    if nums != list(range(1, len(nums) + 1)):
+        return None, 0, stripped_name, is_zip
+
+    parts_map = []
+    cum = 0
+    for n in nums:
+        p = parts_by_num[n]
+        sz = p["size"]
+        parts_map.append({"msg_id": p["msg_id"], "start": cum, "end": cum + sz, "size": sz})
+        VIDEO_INDEXED_SPLIT_MSGS.add((int(chat_id), p["msg_id"]))
+        cum += sz
+    return parts_map, cum, stripped_name, is_zip
+
+
+# --- Zip64-Aware STORED Entry Resolver ---
+def _v_u16(b, o): return int.from_bytes(b[o:o + 2], "little")
+def _v_u32(b, o): return int.from_bytes(b[o:o + 4], "little")
+def _v_u64(b, o): return int.from_bytes(b[o:o + 8], "little")
+
+
+def _v_zip64_extra(extra, uncomp, comp, need_offset=False, offset=0):
+    i = 0
+    while i + 4 <= len(extra):
+        hid, hsz = _v_u16(extra, i), _v_u16(extra, i + 2)
+        body = extra[i + 4:i + 4 + hsz]
+        if hid == 0x0001:
+            vals = [_v_u64(body, j) for j in range(0, (len(body) // 8) * 8, 8)]
+            k = 0
+            if uncomp == 0xFFFFFFFF and k < len(vals):
+                uncomp = vals[k]; k += 1
+            if comp == 0xFFFFFFFF and k < len(vals):
+                comp = vals[k]; k += 1
+            if need_offset and offset == 0xFFFFFFFF and k < len(vals):
+                offset = vals[k]; k += 1
+            break
+        i += 4 + hsz
+    return uncomp, comp, offset
+
+
+def _v_parse_local_zip_hdr(buf):
+    if len(buf) < 30 or buf[:4] != b"PK\x03\x04":
+        return None
+    flag, method = _v_u16(buf, 6), _v_u16(buf, 8)
+    comp, uncomp = _v_u32(buf, 18), _v_u32(buf, 22)
+    nlen, elen = _v_u16(buf, 26), _v_u16(buf, 28)
+    name = buf[30:30 + nlen].decode("utf-8", "ignore")
+    extra = buf[30 + nlen:30 + nlen + elen]
+    if uncomp == 0xFFFFFFFF or comp == 0xFFFFFFFF:
+        uncomp, comp, _ = _v_zip64_extra(extra, uncomp, comp)
+    return {"method": method, "name": name, "data_offset": 30 + nlen + elen, "size": uncomp, "has_descriptor": bool(flag & 0x08)}
+
+
+async def _v_resolve_zip64_entries(zip_read, zip_size: int):
+    entries = []
+    tail_len = min(262144, zip_size)
+    tail_base = zip_size - tail_len
+    tail = await zip_read(tail_base, tail_len)
+    if tail:
+        eocd = tail.rfind(b"PK\x05\x06")
+        if eocd >= 0 and eocd + 22 <= len(tail):
+            cd_size = _v_u32(tail, eocd + 12)
+            cd_offset = _v_u32(tail, eocd + 16)
+            z64loc = tail.rfind(b"PK\x06\x07")
+            if (cd_offset == 0xFFFFFFFF or cd_size == 0xFFFFFFFF) and z64loc >= 0 and z64loc + 20 <= len(tail):
+                z64_off = _v_u64(tail, z64loc + 8)
+                rel = z64_off - tail_base
+                if 0 <= rel and rel + 56 <= len(tail) and tail[rel:rel + 4] == b"PK\x06\x06":
+                    cd_size = _v_u64(tail, rel + 40)
+                    cd_offset = _v_u64(tail, rel + 48)
+            rel_cd = cd_offset - tail_base
+            cd_buf = tail[rel_cd:rel_cd + cd_size] if (0 <= rel_cd < len(tail)) else (
+                await zip_read(cd_offset, min(cd_size, 1024 * 1024)) if cd_size > 0 else b""
+            )
+            pos = 0
+            while pos + 46 <= len(cd_buf) and cd_buf[pos:pos + 4] == b"PK\x01\x02":
+                method = _v_u16(cd_buf, pos + 10)
+                comp, uncomp = _v_u32(cd_buf, pos + 20), _v_u32(cd_buf, pos + 24)
+                nlen, elen, clen = _v_u16(cd_buf, pos + 28), _v_u16(cd_buf, pos + 30), _v_u16(cd_buf, pos + 32)
+                loc_off = _v_u32(cd_buf, pos + 42)
+                name = cd_buf[pos + 46:pos + 46 + nlen].decode("utf-8", "ignore")
+                extra = cd_buf[pos + 46 + nlen:pos + 46 + nlen + elen]
+                if uncomp == 0xFFFFFFFF or comp == 0xFFFFFFFF or loc_off == 0xFFFFFFFF:
+                    uncomp, comp, loc_off = _v_zip64_extra(extra, uncomp, comp, need_offset=True, offset=loc_off)
+                pos += 46 + nlen + elen + clen
+                if method == 0 and uncomp > 0 and not name.endswith("/") and "__MACOSX/" not in name:
+                    base_f = name.split("/")[-1].split("\\")[-1]
+                    ext = base_f.rsplit(".", 1)[-1].lower() if "." in base_f else ""
+                    if ext in VIDEO_FILE_EXTS and not base_f.startswith("._"):
+                        lh_buf = await zip_read(loc_off, min(4096, zip_size - loc_off))
+                        lh = _v_parse_local_zip_hdr(lh_buf)
+                        if lh:
+                            d_off = loc_off + lh["data_offset"]
+                            if d_off + uncomp <= zip_size:
+                                entries.append({"name": name, "base": base_f, "ext": ext, "data_offset": d_off, "size": uncomp})
+
+    if not entries:
+        head = await zip_read(0, min(65536, zip_size))
+        lh = _v_parse_local_zip_hdr(head)
+        if lh and lh["method"] == 0 and lh["size"] > 0 and not lh["has_descriptor"] and lh["data_offset"] + lh["size"] <= zip_size:
+            base_f = lh["name"].split("/")[-1].split("\\")[-1]
+            ext = base_f.rsplit(".", 1)[-1].lower() if "." in base_f else ""
+            if ext in VIDEO_FILE_EXTS:
+                entries.append({"name": lh["name"], "base": base_f, "ext": ext, "data_offset": lh["data_offset"], "size": lh["size"]})
+    return entries
+
+
+async def _v_parse_subtitle_message(msg, chat_id: int, topic_id=None, source_key: str = "", source_category: str = "auto"):
+    if not _v_is_subtitle_message(msg):
+        return None
+    doc = msg.document
+    fname = getattr(doc, "file_name", None) or f"sub_{msg.id}.srt"
+    code, label = _v_detect_subtitle_lang(fname)
+    parsed = _video_parse_release_info(fname, caption=(msg.caption or ""), source_category=source_category)
+    meta = await _resolve_video_metadata(
+        parsed["clean_title"], year=parsed["year"],
+        media_type=parsed["media_type"], is_anime_movie=parsed["is_anime_movie"],
+    )
+    if not meta.get("canonical_id"):
+        return None
+    return {
+        "id": f"sub_{str(int(chat_id)).replace('-', 'n')}_{int(msg.id)}",
+        "chat_id": int(chat_id),
+        "msg_id": int(msg.id),
+        "source_key": source_key or _v_make_source_key(chat_id, topic_id),
+        "canonical_id": meta["canonical_id"],
+        "imdb_id": meta.get("imdb_id"),
+        "kitsu_id": meta.get("kitsu_id"),
+        "anilist_id": meta.get("anilist_id"),
+        "media_type": parsed["media_type"],
+        "season": parsed["season"],
+        "episode": parsed["episode"],
+        "lang_code": code,
+        "lang_label": label,
+        "fileName": fname,
+        "ext": _v_subtitle_ext(fname),
+        "added_at": int(time.time()),
+    }
 
 
 async def _v_parse_video_message(msg, chat_id: int, topic_id=None, source_key: str = "", source_category: str = "auto", client=None):
@@ -1105,14 +1478,20 @@ async def _v_parse_video_message(msg, chat_id: int, topic_id=None, source_key: s
     size_bytes = int(getattr(media, "file_size", 0) or 0)
     parts_map = None
     is_split_video = False
+    anchor_msg_id = int(msg.id)
 
-    if _v_is_split_video_first(raw_fname) and client is not None:
-        stitched, stitched_sz = await _v_stitch_split_parts(client, chat_id, msg, raw_fname, size_bytes)
-        if len(stitched) > 1:
-            parts_map = stitched
-            size_bytes = stitched_sz
-            is_split_video = True
-        file_name = raw_fname[:-4]  # "Movie.mkv.001" -> "Movie.mkv"
+    sp = _v_parse_split_info(raw_fname)
+    if sp and not sp[3]:
+        if client is None:
+            return None
+        stitched, stitched_sz, stripped_fn, _ = await _v_gather_split_parts_window(client, chat_id, msg, raw_fname)
+        if not stitched:
+            return None
+        parts_map = stitched
+        size_bytes = stitched_sz
+        is_split_video = True
+        anchor_msg_id = int(stitched[0]["msg_id"])
+        file_name = stripped_fn
     else:
         file_name = raw_fname
 
@@ -1124,17 +1503,15 @@ async def _v_parse_video_message(msg, chat_id: int, topic_id=None, source_key: s
 
     parsed = _video_parse_release_info(file_name, caption=caption, source_category=source_category, width=width, height=height)
     meta = await _resolve_video_metadata(
-        parsed["clean_title"],
-        year=parsed["year"],
-        media_type=parsed["media_type"],
-        is_anime_movie=parsed["is_anime_movie"],
+        parsed["clean_title"], year=parsed["year"],
+        media_type=parsed["media_type"], is_anime_movie=parsed["is_anime_movie"],
     )
 
     skey = source_key or _v_make_source_key(chat_id, topic_id)
     item = {
-        "id": _v_make_item_id(chat_id, msg.id),
+        "id": _v_make_item_id(chat_id, anchor_msg_id),
         "chat_id": int(chat_id),
-        "msg_id": int(msg.id),
+        "msg_id": anchor_msg_id,
         "topic_id": int(topic_id) if topic_id is not None else None,
         "source_key": skey,
         "sourceFolder": _v_get_source_folder(skey, chat_id),
@@ -1146,8 +1523,11 @@ async def _v_parse_video_message(msg, chat_id: int, topic_id=None, source_key: s
         "clean_title": parsed["clean_title"],
         "title": meta.get("title") or parsed["clean_title"],
         "year": meta.get("year") or parsed["year"],
+        "original_language": meta.get("original_language"),
         "season": parsed["season"],
         "episode": parsed["episode"],
+        "episode_end": parsed["episode_end"],
+        "segment_part": parsed["segment_part"],
         "canonical_id": meta.get("canonical_id"),
         "imdb_id": meta.get("imdb_id"),
         "tmdb_id": meta.get("tmdb_id"),
@@ -1163,9 +1543,15 @@ async def _v_parse_video_message(msg, chat_id: int, topic_id=None, source_key: s
         "matched": bool(meta.get("imdb_id") or meta.get("tmdb_id") or meta.get("kitsu_id") or meta.get("anilist_id")),
         "resolution": parsed["resolution"],
         "hdr": parsed["hdr"],
+        "visual_tags": parsed["visual_tags"] or None,
         "vcodec": parsed["vcodec"],
         "audio": parsed["audio"],
+        "audio_tags": parsed["audio_tags"] or None,
+        "audio_channels": parsed["audio_channels"] or None,
         "rip": parsed["rip"],
+        "editions": parsed["editions"] or None,
+        "network": parsed["network"],
+        "subbed": True if parsed["subbed"] else None,
         "languages": parsed["languages"] or None,
         "duration": duration,
         "sizeBytes": size_bytes,
@@ -1173,6 +1559,7 @@ async def _v_parse_video_message(msg, chat_id: int, topic_id=None, source_key: s
         "mimeType": VIDEO_EXT_TO_MIME.get(ext, getattr(media, "mime_type", None) or "video/x-matroska"),
         "added_at": int(time.time()),
     }
+    _v_refine_media_type(item, source_category)
     return {k: v for k, v in item.items() if v is not None}
 
 async def _v_read_parts_range(owner_id, chat_id, parts_map, off, length, fallback_client):
@@ -1197,39 +1584,19 @@ async def _v_parse_zip_message(msg, fallback_client, chat_id: int, topic_id=None
         return []
     doc = msg.document
     zip_name = getattr(doc, "file_name", None) or f"archive_{msg.id}.zip"
-    zip_low = zip_name.lower().strip()
     owner_id = int(VIDEO_STATE.get("owner_user_id") or 0)
-
     first_size = int(getattr(doc, "file_size", 0) or 0)
-    parts_map = [{"msg_id": int(msg.id), "start": 0, "end": first_size, "size": first_size}]
-    total_zip_size = first_size
 
-    if zip_low.endswith(".zip.001"):
-        base_prefix = zip_low[:-4]
-        part_num, next_id, misses = 2, int(msg.id) + 1, 0
-        while part_num <= 50 and misses < 5:
-            if VIDEO_STATE["stop_requested"]:
-                break
-            try:
-                nxt = await fallback_client.get_messages(chat_id, next_id)
-            except FloodWait as fw:
-                await _video_sleep_floodwait(fw.value + 1, owner_id=owner_id)
-                continue
-            except Exception:
-                break
-            ndoc = getattr(nxt, "document", None) if (nxt and not getattr(nxt, "empty", False)) else None
-            nname = (getattr(ndoc, "file_name", None) or "").lower().strip() if ndoc else ""
-            if ndoc and nname == f"{base_prefix}.{part_num:03d}":
-                psz = int(getattr(ndoc, "file_size", 0) or 0)
-                if psz <= 0:
-                    break
-                parts_map.append({"msg_id": int(nxt.id), "start": total_zip_size, "end": total_zip_size + psz, "size": psz})
-                total_zip_size += psz
-                part_num += 1
-                misses = 0
-            else:
-                misses += 1
-            next_id += 1
+    sp = _v_parse_split_info(zip_name)
+    if sp and sp[3]:
+        parts_map, total_zip_size, zip_name, _ = await _v_gather_split_parts_window(fallback_client, chat_id, msg, zip_name)
+        if not parts_map:
+            return []
+        anchor_msg_id = int(parts_map[0]["msg_id"])
+    else:
+        anchor_msg_id = int(msg.id)
+        parts_map = [{"msg_id": anchor_msg_id, "start": 0, "end": first_size, "size": first_size}]
+        total_zip_size = first_size
 
     async def zip_read(off, length):
         return await _v_read_parts_range(owner_id, chat_id, parts_map, off, length, fallback_client)
@@ -1237,11 +1604,8 @@ async def _v_parse_zip_message(msg, fallback_client, chat_id: int, topic_id=None
     magic = await zip_read(0, 4)
     if not magic.startswith(b"PK"):
         return []
-    tail_len = min(262144, total_zip_size)
-    tail = await zip_read(total_zip_size - tail_len, tail_len)
-    if not tail:
-        return []
-    entries = _parse_central_directory_full(tail, total_zip_size - tail_len, total_zip_size)
+
+    entries = await _v_resolve_zip64_entries(zip_read, total_zip_size)
     if not entries:
         return []
 
@@ -1253,54 +1617,43 @@ async def _v_parse_zip_message(msg, fallback_client, chat_id: int, topic_id=None
     for idx, e in enumerate(entries):
         if VIDEO_STATE["stop_requested"]:
             break
-        raw_name = e.get("name") or ""
-        if raw_name.endswith("/") or "__MACOSX/" in raw_name:
-            continue
-        base_file = raw_name.split("/")[-1].split("\\")[-1]
-        if not base_file or base_file.startswith("._"):
-            continue
-        ext = base_file.rsplit(".", 1)[-1].lower() if "." in base_file else ""
-        if ext not in VIDEO_FILE_EXTS:
-            continue
-        if int(e.get("method") or 0) != 0 or int(e.get("size") or 0) <= 0:
-            continue
-
-        iid = _v_make_item_id(chat_id, msg.id, zip_idx=idx)
+        iid = _v_make_item_id(chat_id, anchor_msg_id, zip_idx=idx)
         if iid in VIDEO_BY_ID:
             continue
-        resolved = await resolve_specific_zip_entry(zip_read, e)
-        if not resolved or int(resolved.get("size") or 0) <= 0:
-            continue
-
-        VIDEO_STATE["current_item"] = f"#{msg.id} [ZIP] • {base_file[:50]}"
+        base_file, ext = e["base"], e["ext"]
+        VIDEO_STATE["current_item"] = f"#{anchor_msg_id} [ZIP] • {base_file[:50]}"
         parsed = _video_parse_release_info(base_file, caption=f"{zip_name} {caption}", source_category=source_category)
         meta = await _resolve_video_metadata(
-            parsed["clean_title"],
-            year=parsed["year"],
-            media_type=parsed["media_type"],
-            is_anime_movie=parsed["is_anime_movie"],
+            parsed["clean_title"], year=parsed["year"],
+            media_type=parsed["media_type"], is_anime_movie=parsed["is_anime_movie"],
         )
         item = {
             "id": iid,
             "chat_id": int(chat_id),
-            "msg_id": int(msg.id),
+            "msg_id": anchor_msg_id,
             "topic_id": int(topic_id) if topic_id is not None else None,
             "source_key": skey,
             "sourceFolder": _v_get_source_folder(skey, chat_id),
             "is_zip_entry": True,
+            "is_split_video": True if is_split else None,
+            "split_parts_count": len(parts_map) if is_split else None,
             "zip_idx": int(idx),
-            "zip_data_offset": int(resolved["data_offset"]),
+            "zip_data_offset": int(e["data_offset"]),
             "zip_parts": parts_map if is_split else None,
             "media_type": parsed["media_type"],
             "is_anime_movie": True if parsed["is_anime_movie"] else None,
             "clean_title": parsed["clean_title"],
             "title": meta.get("title") or parsed["clean_title"],
             "year": meta.get("year") or parsed["year"],
+            "original_language": meta.get("original_language"),
             "season": parsed["season"],
             "episode": parsed["episode"],
+            "episode_end": parsed["episode_end"],
+            "segment_part": parsed["segment_part"],
             "canonical_id": meta.get("canonical_id"),
             "imdb_id": meta.get("imdb_id"),
             "tmdb_id": meta.get("tmdb_id"),
+            "kitsu_id": meta.get("kitsu_id"),
             "anilist_id": meta.get("anilist_id"),
             "mal_id": meta.get("mal_id"),
             "poster": meta.get("poster"),
@@ -1309,21 +1662,27 @@ async def _v_parse_zip_message(msg, fallback_client, chat_id: int, topic_id=None
             "genres": meta.get("genres"),
             "rating": meta.get("rating"),
             "meta_source": meta.get("meta_source"),
-            "matched": bool(meta.get("imdb_id") or meta.get("tmdb_id") or meta.get("anilist_id")),
+            "matched": bool(meta.get("imdb_id") or meta.get("tmdb_id") or meta.get("kitsu_id") or meta.get("anilist_id")),
             "resolution": parsed["resolution"],
             "hdr": parsed["hdr"],
+            "visual_tags": parsed["visual_tags"] or None,
             "vcodec": parsed["vcodec"],
             "audio": parsed["audio"],
+            "audio_tags": parsed["audio_tags"] or None,
+            "audio_channels": parsed["audio_channels"] or None,
             "rip": parsed["rip"],
+            "editions": parsed["editions"] or None,
+            "network": parsed["network"],
+            "subbed": True if parsed["subbed"] else None,
             "languages": parsed["languages"] or None,
-            "sizeBytes": int(resolved["size"]),
+            "sizeBytes": int(e["size"]),
             "fileName": base_file,
             "mimeType": VIDEO_EXT_TO_MIME.get(ext, "video/x-matroska"),
             "added_at": int(time.time()),
         }
+        _v_refine_media_type(item, source_category)
         results.append({k: v for k, v in item.items() if v is not None})
     return results
-
 
 async def _v_iter_source_messages(client, chat_id, topic_id=None, start_after_id=0, owner_id=0, rescan_unmatched=False):
     peer = await client.resolve_peer(chat_id)
@@ -1406,9 +1765,11 @@ async def _v_iter_source_messages(client, chat_id, topic_id=None, start_after_id
                 plan.append(("non_video", rm_id))
                 continue
             iid = _v_make_item_id(chat_id, rm_id)
+            sub_id = f"sub_{str(int(chat_id)).replace('-', 'n')}_{rm_id}"
             existing = VIDEO_BY_ID.get(iid)
             if (
                 (existing and (not rescan_unmatched or existing.get("matched")))
+                or sub_id in VIDEO_SUB_BY_ID
                 or (int(chat_id), rm_id) in VIDEO_INDEXED_ZIP_MSGS
                 or (int(chat_id), rm_id) in VIDEO_INDEXED_SPLIT_MSGS
             ):
@@ -1501,6 +1862,9 @@ async def _v_scan_single_source(client, src: dict, mode: str = "resume"):
                 src["skipped_existing"] = int(src.get("skipped_existing") or 0) + 1
             else:
                 msg = item
+                if (int(chat_id), int(msg.id)) in VIDEO_INDEXED_SPLIT_MSGS or (int(chat_id), int(msg.id)) in VIDEO_INDEXED_ZIP_MSGS:
+                    src["skipped_existing"] = int(src.get("skipped_existing") or 0) + 1
+                    continue
                 iid = _v_make_item_id(chat_id, msg.id)
                 if _v_is_zip_message(msg):
                     zname = getattr(msg.document, "file_name", None) or f"zip_{msg.id}.zip"
@@ -1518,6 +1882,15 @@ async def _v_scan_single_source(client, src: dict, mode: str = "resume"):
                     except Exception as e:
                         src["error_count"] = int(src.get("error_count") or 0) + 1
                         src["last_error"] = str(e)[:180]
+                elif _v_is_subtitle_message(msg):
+                    try:
+                        sub_doc = await _v_parse_subtitle_message(msg, chat_id, topic_id=topic_id, source_key=source_key, source_category=source_cat)
+                        if sub_doc:
+                            VIDEO_SUBTITLES[:] = [s for s in VIDEO_SUBTITLES if s["id"] != sub_doc["id"]]
+                            VIDEO_SUBTITLES.append(sub_doc)
+                            await db.upsert_video_subtitle(sub_doc)
+                    except Exception:
+                        pass
                 elif _v_is_video_message(msg):
                     media = getattr(msg, "video", None) or getattr(msg, "document", None)
                     fname = getattr(media, "file_name", None) or f"video_{msg.id}"
@@ -1525,10 +1898,11 @@ async def _v_scan_single_source(client, src: dict, mode: str = "resume"):
                     try:
                         parsed = await _v_parse_video_message(msg, chat_id, topic_id=topic_id, source_key=source_key, source_category=source_cat, client=client)
                         if parsed:
-                            if iid in VIDEO_BY_ID:
-                                VIDEO_INDEX[:] = [v for v in VIDEO_INDEX if v["id"] != iid]
+                            pid = parsed["id"]
+                            if pid in VIDEO_BY_ID:
+                                VIDEO_INDEX[:] = [v for v in VIDEO_INDEX if v["id"] != pid]
                             VIDEO_INDEX.append(parsed)
-                            VIDEO_BY_ID[iid] = parsed
+                            VIDEO_BY_ID[pid] = parsed
                             batch_upsert.append(_v_strip_internal(parsed))
                     except Exception as e:
                         src["error_count"] = int(src.get("error_count") or 0) + 1
@@ -1672,10 +2046,12 @@ async def _video_re_enrich_unmatched():
                     is_anime_movie=bool(item.get("is_anime_movie")),
                 )
                 if meta:
-                    for k in ("title", "year", "canonical_id", "imdb_id", "tmdb_id", "anilist_id", "mal_id", "poster", "background", "description", "genres", "rating", "meta_source"):
+                    for k in ("title", "year", "original_language", "canonical_id", "imdb_id", "tmdb_id", "kitsu_id", "anilist_id", "mal_id", "poster", "background", "description", "genres", "rating", "meta_source"):
                         if meta.get(k) is not None:
                             item[k] = meta[k]
-                    item["matched"] = bool(meta.get("imdb_id") or meta.get("tmdb_id") or meta.get("anilist_id"))
+                    item["matched"] = bool(meta.get("imdb_id") or meta.get("tmdb_id") or meta.get("kitsu_id") or meta.get("anilist_id"))
+                    src_cat = next((s.get("category") or "auto" for s in (VIDEO_STATE.get("config") or {}).get("sources", []) if s.get("key") == item.get("source_key")), "auto")
+                    _v_refine_media_type(item, src_cat)
                     batch.append(_v_strip_internal(item))
                 if len(batch) >= 25:
                     await db.bulk_upsert_video_items(batch)
@@ -1713,7 +2089,8 @@ async def _video_realtime_handler(client, message):
         if not cfg.get("enabled") or not cfg.get("auto_scan_new", True):
             return
         is_zip = _v_is_zip_message(message)
-        if not message.chat or (not is_zip and not _v_is_video_message(message)):
+        is_sub = _v_is_subtitle_message(message)
+        if not message.chat or (not is_zip and not is_sub and not _v_is_video_message(message)):
             return
         chat_id = int(message.chat.id)
         matched_src = None
@@ -1733,6 +2110,18 @@ async def _video_realtime_handler(client, message):
         _VIDEO_LIVE_INFLIGHT.add(iid)
 
         async with _VIDEO_LIVE_SEM:
+            if is_sub:
+                sub_doc = await _v_parse_subtitle_message(
+                    message, chat_id, topic_id=matched_src.get("topic_id"),
+                    source_key=matched_src["key"], source_category=matched_src.get("category") or "auto",
+                )
+                if sub_doc:
+                    VIDEO_SUBTITLES[:] = [s for s in VIDEO_SUBTITLES if s["id"] != sub_doc["id"]]
+                    VIDEO_SUBTITLES.append(sub_doc)
+                    _v_sync_memory_structures()
+                    await db.upsert_video_subtitle(sub_doc)
+                return
+
             if is_zip:
                 if (chat_id, int(message.id)) in VIDEO_INDEXED_ZIP_MSGS:
                     return
@@ -1759,6 +2148,7 @@ async def _video_realtime_handler(client, message):
             )
             if not item:
                 return
+            VIDEO_INDEX[:] = [v for v in VIDEO_INDEX if v["id"] != item["id"]]
             VIDEO_INDEX.insert(0, item)
             if message.id > int(matched_src.get("highest_msg_id") or 0):
                 matched_src["highest_msg_id"] = int(message.id)
@@ -1817,12 +2207,15 @@ async def init_video_addon_service():
         return
 
     stored = await db.get_all_video_items()
-    if stored:
+    stored_subs = await db.get_all_video_subtitles()
+    if stored_subs:
+        VIDEO_SUBTITLES[:] = stored_subs
+    if stored or stored_subs:
         VIDEO_INDEX[:] = stored
         _v_sync_memory_structures()
         for s in cfg.get("sources", []):
             _v_recalc_source_counts(s)
-        logger.info(f"🎬 [VideoAddon] Loaded {len(VIDEO_INDEX)} video(s) from MongoDB.")
+        logger.info(f"🎬 [VideoAddon] Loaded {len(VIDEO_INDEX)} video(s) & {len(VIDEO_SUBTITLES)} subtitle(s) from MongoDB.")
 
     _v_refresh_source_chat_set()
     VIDEO_STATE["ready"] = True
@@ -1902,35 +2295,122 @@ async def _v_logo_handler(request):
     )
 
 
+_V_AUTO_CAT_DEFS = [
+    ("auto_latest", "Latest Releases"),
+    ("auto_top_rated", "Top Rated"),
+    ("auto_telugu", "Telugu"),
+    ("auto_tamil", "Tamil"),
+    ("auto_malayalam", "Malayalam"),
+    ("auto_kannada", "Kannada"),
+    ("auto_south_indian", "South Indian"),
+    ("auto_bollywood", "Bollywood"),
+    ("auto_hollywood", "Hollywood"),
+    ("auto_kdrama", "K-Drama"),
+    ("auto_cdrama", "C-Drama"),
+    ("auto_jdrama", "J-Drama"),
+    ("auto_thai_drama", "Thai Drama"),
+    ("auto_netflix", "Netflix"),
+    ("auto_prime", "Prime Video"),
+    ("auto_hotstar", "Hotstar"),
+    ("auto_crunchyroll", "Crunchyroll"),
+]
+
+
+def _v_item_auto_tags(item: dict) -> set:
+    tags = set()
+    olang = (item.get("original_language") or "").lower()
+    langs = {l.lower() for l in (item.get("languages") or [])}
+    net = (item.get("network") or "").lower()
+    mtype = (item.get("media_type") or "movie").lower()
+
+    if olang == "te" or "telugu" in langs:
+        tags.update({"auto_telugu", "auto_south_indian"})
+    if olang == "ta" or "tamil" in langs:
+        tags.update({"auto_tamil", "auto_south_indian"})
+    if olang == "ml" or "malayalam" in langs:
+        tags.update({"auto_malayalam", "auto_south_indian"})
+    if olang == "kn" or "kannada" in langs:
+        tags.update({"auto_kannada", "auto_south_indian"})
+    if olang == "hi" or ("hindi" in langs and olang not in ("en", "ja", "ko", "zh", "cn", "th")):
+        tags.add("auto_bollywood")
+    if olang == "en":
+        tags.add("auto_hollywood")
+    if mtype in ("series", "asian_drama"):
+        if olang == "ko" or "korean" in langs:
+            tags.add("auto_kdrama")
+        if olang in ("zh", "cn") or "chinese" in langs:
+            tags.add("auto_cdrama")
+        if olang == "ja" or "japanese" in langs:
+            tags.add("auto_jdrama")
+        if olang == "th" or "thai" in langs:
+            tags.add("auto_thai_drama")
+
+    try:
+        if float(item.get("rating") or 0) >= 7.5:
+            tags.add("auto_top_rated")
+    except Exception:
+        pass
+    try:
+        if int(item.get("year") or 0) >= datetime.utcnow().year - 1:
+            tags.add("auto_latest")
+    except Exception:
+        pass
+
+    if "netflix" in net:
+        tags.add("auto_netflix")
+    if "prime" in net or "amazon" in net:
+        tags.add("auto_prime")
+    if "hotstar" in net or "disney" in net:
+        tags.add("auto_hotstar")
+    if "crunchyroll" in net:
+        tags.add("auto_crunchyroll")
+    return tags
+
+
+def _v_build_catalogs_list():
+    cfg = VIDEO_STATE.get("config") or {}
+    addon_name = (cfg.get("addon_name") or "Destiny TG").strip()
+    genres = sorted({g for v in VIDEO_INDEX for g in (v.get("genres") or []) if g})[:30]
+    base_extra = [{"name": "search", "isRequired": False}, {"name": "skip", "isRequired": False}]
+    extra_g = base_extra + ([{"name": "genre", "isRequired": False, "options": genres}] if genres else [])
+
+    has_movies = any(v.get("media_type") == "movie" for v in VIDEO_INDEX)
+    has_series = any(v.get("media_type") == "series" for v in VIDEO_INDEX)
+    has_anime = any(v.get("media_type") == "anime" and not v.get("is_anime_movie") for v in VIDEO_INDEX)
+    has_anime_mov = any(v.get("media_type") == "anime" and v.get("is_anime_movie") for v in VIDEO_INDEX)
+    has_asian = any(v.get("media_type") == "asian_drama" for v in VIDEO_INDEX)
+
+    catalogs = []
+    if has_movies or not VIDEO_INDEX:
+        catalogs.append({"type": "movie", "id": "destiny_movies", "name": f"{addon_name} Movies", "extra": extra_g})
+    if has_series or not VIDEO_INDEX:
+        catalogs.append({"type": "series", "id": "destiny_series", "name": f"{addon_name} Series", "extra": extra_g})
+    if has_anime:
+        catalogs.append({"type": "series", "id": "destiny_anime", "name": f"{addon_name} Anime", "extra": extra_g})
+    if has_anime_mov:
+        catalogs.append({"type": "movie", "id": "destiny_anime_movies", "name": f"{addon_name} Anime Movies", "extra": base_extra})
+    if has_asian:
+        catalogs.append({"type": "series", "id": "destiny_asian_dramas", "name": f"{addon_name} Asian Dramas", "extra": extra_g})
+
+    if cfg.get("auto_catalogs_enabled", True) and VIDEO_INDEX:
+        populated_m, populated_s = set(), set()
+        for it in VIDEO_INDEX:
+            is_mov = (it.get("media_type") == "movie") or bool(it.get("is_anime_movie"))
+            for t in _v_item_auto_tags(it):
+                (populated_m if is_mov else populated_s).add(t)
+        for cid, label in _V_AUTO_CAT_DEFS:
+            if cid in populated_m:
+                catalogs.append({"type": "movie", "id": f"{cid}_m", "name": f"{label} Movies", "extra": base_extra})
+            if cid in populated_s:
+                catalogs.append({"type": "series", "id": f"{cid}_s", "name": f"{label} Series", "extra": base_extra})
+    return catalogs
+
 async def _v_manifest_handler(request):
     if not _video_check_secret(request):
         return web.json_response({"error": "Unauthorized"}, status=401, headers=_v_cors_headers())
     base = _video_base_url(request)
-
-    genres = sorted({g for v in VIDEO_INDEX for g in (v.get("genres") or []) if g})[:30]
-    catalogs = [
-        {
-            "type": "movie", "id": "destiny_movies", "name": "Destiny TG Movies",
-            "extra": [{"name": "search", "isRequired": False}, {"name": "skip", "isRequired": False}]
-                     + ([{"name": "genre", "isRequired": False, "options": genres}] if genres else []),
-        },
-        {
-            "type": "series", "id": "destiny_series", "name": "Destiny TG Series",
-            "extra": [{"name": "search", "isRequired": False}, {"name": "skip", "isRequired": False}]
-                     + ([{"name": "genre", "isRequired": False, "options": genres}] if genres else []),
-        },
-        {
-            "type": "series", "id": "destiny_anime", "name": "Destiny TG Anime",
-            "extra": [{"name": "search", "isRequired": False}, {"name": "skip", "isRequired": False}]
-                     + ([{"name": "genre", "isRequired": False, "options": genres}] if genres else []),
-        },
-        {
-            "type": "movie", "id": "destiny_anime_movies", "name": "Destiny TG Anime Movies",
-            "extra": [{"name": "search", "isRequired": False}, {"name": "skip", "isRequired": False}],
-        },
-    ]
-
     addon_name = ((VIDEO_STATE.get("config") or {}).get("addon_name") or "Destiny TG").strip()
+
     manifest = {
         "id": "com.destiny.tgcinema",
         "version": VIDEO_ADDON_VERSION,
@@ -1941,28 +2421,52 @@ async def _v_manifest_handler(request):
             "catalog",
             {"name": "meta", "types": ["movie", "series"], "idPrefixes": ["destiny_", "anilist:", "kitsu:", "tt"]},
             {"name": "stream", "types": ["movie", "series"], "idPrefixes": ["tt", "kitsu:", "destiny_", "anilist:"]},
+            {"name": "subtitles", "types": ["movie", "series"], "idPrefixes": ["tt", "kitsu:", "destiny_", "anilist:"]},
         ],
         "types": ["movie", "series"],
         "idPrefixes": ["tt", "kitsu:", "destiny_", "anilist:"],
-        "catalogs": catalogs,
+        "catalogs": _v_build_catalogs_list(),
         "behaviorHints": {"configurable": False, "configurationRequired": False},
     }
     return web.json_response(manifest, headers=_v_cors_headers({"Cache-Control": "public, max-age=300"}))
 
+
+async def _v_nuvio_collection_handler(request):
+    if not _video_check_secret(request):
+        return web.json_response({"error": "Unauthorized"}, status=401, headers=_v_cors_headers())
+    base = _video_base_url(request)
+    addon_name = ((VIDEO_STATE.get("config") or {}).get("addon_name") or "Destiny TG").strip()
+    manifest_url = f"{base}/manifest.json"
+    rows = [
+        {"title": c["name"], "type": c["type"], "catalogId": c["id"], "addonManifestUrl": manifest_url}
+        for c in _v_build_catalogs_list()
+    ]
+    return web.json_response(
+        {"name": f"{addon_name} Collection", "description": "Auto-generated Destiny TG catalogs for Nuvio", "rows": rows},
+        headers=_v_cors_headers({"Cache-Control": "public, max-age=300"}),
+    )
 
 def _v_group_catalog_entries(cat_id: str):
     groups = OrderedDict()
     for item in VIDEO_INDEX:
         mtype = (item.get("media_type") or "movie").lower()
         is_ani_mov = bool(item.get("is_anime_movie"))
+        is_mov = (mtype == "movie") or is_ani_mov
         if cat_id == "destiny_movies" and mtype != "movie":
             continue
-        if cat_id == "destiny_series" and mtype != "series":
+        elif cat_id == "destiny_series" and mtype != "series":
             continue
-        if cat_id == "destiny_anime" and not (mtype == "anime" and not is_ani_mov):
+        elif cat_id == "destiny_anime" and not (mtype == "anime" and not is_ani_mov):
             continue
-        if cat_id == "destiny_anime_movies" and not (mtype == "anime" and is_ani_mov):
+        elif cat_id == "destiny_anime_movies" and not (mtype == "anime" and is_ani_mov):
             continue
+        elif cat_id == "destiny_asian_dramas" and mtype != "asian_drama":
+            continue
+        elif cat_id.startswith("auto_"):
+            want_mov = cat_id.endswith("_m")
+            tag_key = cat_id[:-2] if cat_id.endswith(("_m", "_s")) else cat_id
+            if is_mov != want_mov or tag_key not in _v_item_auto_tags(item):
+                continue
 
         cid = item.get("canonical_id") or item["id"]
         if cid not in groups:
@@ -2087,16 +2591,24 @@ async def _v_stream_handler(request):
 
     candidates = list(VIDEO_BY_CANONICAL.get(base_id, []))
     if req_type == "series" and ep_filter is not None:
-        exact = [c for c in candidates if int(c.get("season") or 1) == season_filter and int(c.get("episode") or 1) == ep_filter]
-        # Fallback for anime indexed with absolute episode numbers (Season 1)
+        def _ep_match(c, strict_season=True):
+            if strict_season and int(c.get("season") or 1) != season_filter:
+                return False
+            e1 = int(c.get("episode") or 0)
+            e2 = int(c.get("episode_end") or e1)
+            return e1 <= ep_filter <= e2
+
+        exact = [c for c in candidates if _ep_match(c, strict_season=True)]
         if not exact and season_filter == 1:
-            exact = [c for c in candidates if int(c.get("episode") or 0) == ep_filter]
+            exact = [c for c in candidates if _ep_match(c, strict_season=False)]
         candidates = exact
 
-    candidates.sort(key=lambda c: (-_video_quality_rank(c), -int(c.get("sizeBytes") or 0)))
+    candidates.sort(key=lambda c: (int(c.get("segment_part") or 0), -_video_quality_rank(c), -int(c.get("sizeBytes") or 0)))
     base = _video_base_url(request)
+    cfg = VIDEO_STATE.get("config") or {}
+    addon_name = (cfg.get("addon_name") or "Destiny TG").strip()
+    preset = (cfg.get("stream_formatter") or "gdrive").lower()
 
-    addon_name = ((VIDEO_STATE.get("config") or {}).get("addon_name") or "Destiny TG").strip()
     streams = []
     for c in candidates:
         res = c.get("resolution") or "HD"
@@ -2106,37 +2618,82 @@ async def _v_stream_handler(request):
         fname = c.get("fileName") or f"{c['id']}.mkv"
         safe_fn = quote(fname, safe="")
         stream_url = f"{base}/video/{c['id']}/{safe_fn}"
-
-        line1 = []
-        if c.get("rip"):
-            line1.append(f"🎬 {c['rip']}")
-        if c.get("vcodec"):
-            line1.append(f"🎞️ {c['vcodec']}")
-        line1.append(f"💾 {sz_str}")
-        if c.get("is_split_video") and c.get("split_parts_count"):
-            line1.append(f"🧩 {c['split_parts_count']} Parts")
-        elif c.get("is_zip_entry"):
-            line1.append("📦 ZIP")
-
-        line2 = []
-        if c.get("audio"):
-            line2.append(f"🎧 {c['audio']}")
-        if c.get("languages"):
-            line2.append(f"🌐 {', '.join(c['languages'])}")
+        langs = c.get("languages") or []
+        lang_emojis = " / ".join(dict.fromkeys(_V_LANG_EMOJI_MAP.get(l, "") for l in langs if _V_LANG_EMOJI_MAP.get(l)))
+        vis_str = " | ".join(c.get("visual_tags") or ([] if not c.get("hdr") else [c["hdr"]]))
         dur_txt = _v_format_duration(c.get("duration"))
-        if dur_txt:
-            line2.append(f"⏱️ {dur_txt}")
-        if c.get("sourceFolder"):
-            line2.append(f"📢 {c['sourceFolder']}")
+        src_name = c.get("sourceFolder") or "Telegram"
 
-        rows = [" | ".join(line1)]
-        if line2:
-            rows.append(" | ".join(line2))
-        rows.append(f"📁 {fname}")
-        desc = "\n".join(rows)
+        badges = []
+        if c.get("is_split_video") and c.get("split_parts_count"):
+            badges.append(f"🧩 {c['split_parts_count']} Parts" + (" (ZIP)" if c.get("is_zip_entry") else ""))
+        elif c.get("is_zip_entry"):
+            badges.append("📦 ZIP")
+        if c.get("segment_part"):
+            badges.append(f"🧩 Part {c['segment_part']}")
+        if c.get("episode_end"):
+            badges.append(f"📚 E{int(c.get('episode') or 1):02d}-E{int(c['episode_end']):02d}")
+        if c.get("subbed"):
+            badges.append("📝 ESub")
+
+        if preset == "prism":
+            res_map = {"2160p": "🔥 4K UHD", "1440p": "✨ QHD", "1080p": "🚀 FHD", "720p": "💿 HD", "480p": "📺 SD", "SD": "📺 SD"}
+            s_name = f"{res_map.get(res, res)}{hdr_tag}"
+            r1 = " | ".join(x for x in [f"🎥 {c['rip']}" if c.get("rip") else "", f"📺 {vis_str}" if vis_str else "", f"🎞️ {c['vcodec']}" if c.get("vcodec") else "", f"⏱️ {dur_txt}" if dur_txt else ""] if x)
+            r2 = " | ".join(x for x in [f"🎧 {c['audio']}" if c.get("audio") else "", f"🗣️ {lang_emojis or ', '.join(langs)}" if langs else ""] if x)
+            r3 = " | ".join(x for x in [f"📦 {sz_str}", f"📡 {src_name}", *badges] if x)
+            desc = "\n".join(x for x in [f"🎬 {c.get('title') or fname}", r1, r2, r3, f"📁 {fname}"] if x)
+        elif preset == "torrentio":
+            s_name = f"{addon_name} {res}\n{vis_str}" if vis_str else f"{addon_name} {res}"
+            meta_line = " ".join(x for x in [f"💾 {sz_str}", f"⏱️ {dur_txt}" if dur_txt else "", f"⚙️ {src_name}", *badges] if x)
+            desc = "\n".join(x for x in [fname, meta_line, lang_emojis or (", ".join(langs) if langs else "")] if x)
+        elif preset == "minimalistic":
+            res_map = {"2160p": "✨ 4K", "1440p": "📀 2K", "1080p": "🧿 1080p", "720p": "💿 720p"}
+            s_name = f"{res_map.get(res, res)} ⚡\n{(c.get('rip') or '').upper()}".strip()
+            r1 = " • ".join(x for x in [f"🔆 {vis_str}" if vis_str else "", f"🔊 {c['audio']}" if c.get("audio") else ""] if x)
+            r2 = " • ".join(x for x in [f"📦 {sz_str}", *badges] if x)
+            r3 = f"🌎 {' • '.join(langs)}" if langs else ""
+            desc = "\n".join(x for x in [r1, r2, r3] if x)
+        elif preset == "torbox":
+            s_name = f"{addon_name} ({res})"
+            desc = "\n".join(x for x in [
+                f"Quality: {' • '.join(x for x in [c.get('rip'), c.get('vcodec'), vis_str] if x) or res}",
+                f"Name: {fname}",
+                f"Size: {sz_str} | Source: {src_name}" + (f" | Duration: {dur_txt}" if dur_txt else ""),
+                f"Languages: {', '.join(langs)}" if langs else "",
+                " | ".join(badges) if badges else "",
+            ] if x)
+        elif preset == "lightgdrive":
+            s_name = f"[{addon_name}⚡] {res}{hdr_tag}"
+            r1 = " • ".join(x for x in [f"🎥 {c['rip']}" if c.get("rip") else "", f"🎞️ {c['vcodec']}" if c.get("vcodec") else "", f"📡 {c['network']}" if c.get("network") else ""] if x)
+            r2 = " • ".join(x for x in [f"📺 {vis_str}" if vis_str else "", f"🎧 {c['audio']}" if c.get("audio") else ""] if x)
+            r3 = " • ".join(x for x in [f"📦 {sz_str}", f"⏱️ {dur_txt}" if dur_txt else "", f"🔍 {src_name}", *badges] if x)
+            r4 = f"🌐 {lang_emojis or ', '.join(langs)}" if langs else ""
+            desc = "\n".join(x for x in [r1, r2, r3, r4] if x)
+        else:  # "gdrive" (default — matches Nuvio GDrive 5.2 card)
+            s_name = f"[{addon_name}] {res}{hdr_tag}"
+            line1 = [x for x in [
+                f"🎬 {c['rip']}" if c.get("rip") else "",
+                f"🎞️ {c['vcodec']}" if c.get("vcodec") else "",
+                f"💾 {sz_str}",
+                f"📡 {c['network']}" if c.get("network") else "",
+                *badges,
+            ] if x]
+            line2 = [x for x in [
+                f"📺 {vis_str}" if vis_str else "",
+                f"🎧 {c['audio']}" if c.get("audio") else "",
+                f"🌐 {', '.join(langs)}" if langs else "",
+                f"⏱️ {dur_txt}" if dur_txt else "",
+                f"📢 {src_name}",
+            ] if x]
+            rows = [" | ".join(line1)]
+            if line2:
+                rows.append(" | ".join(line2))
+            rows.append(f"📁 {fname}")
+            desc = "\n".join(rows)
 
         streams.append({
-            "name": f"[{addon_name}] {res}{hdr_tag}",
+            "name": s_name,
             "title": desc,
             "description": desc,
             "url": stream_url,
@@ -2150,6 +2707,65 @@ async def _v_stream_handler(request):
 
     return web.json_response({"streams": streams}, headers=_v_cors_headers({"Cache-Control": "no-cache"}))
 
+
+async def _v_subtitles_handler(request):
+    if not _video_check_secret(request):
+        return web.json_response({"subtitles": []}, status=401, headers=_v_cors_headers())
+    req_type = request.match_info.get("type", "movie")
+    raw_id = unquote(request.match_info.get("id", "")).replace(".json", "")
+    season_f, ep_f, base_id = None, None, raw_id
+    if ":" in raw_id:
+        parts = raw_id.split(":")
+        if (raw_id.startswith("anilist:") or raw_id.startswith("kitsu:")) and len(parts) >= 3 and parts[-1].isdigit():
+            base_id = f"{parts[0]}:{parts[1]}"
+            season_f, ep_f = (int(parts[-2]), int(parts[-1])) if (len(parts) >= 4 and parts[-2].isdigit()) else (1, int(parts[-1]))
+        elif len(parts) >= 3 and parts[-1].isdigit() and parts[-2].isdigit():
+            base_id = ":".join(parts[:-2])
+            season_f, ep_f = int(parts[-2]), int(parts[-1])
+
+    subs = list(VIDEO_SUBS_BY_CANONICAL.get(base_id, []))
+    if req_type == "series" and ep_f is not None:
+        subs = [s for s in subs if int(s.get("season") or 1) == season_f and int(s.get("episode") or 0) == ep_f]
+
+    base = _video_base_url(request)
+    counts, seen, out = {}, {}, []
+    for s in subs:
+        lbl = s.get("lang_label") or "Unknown"
+        counts[lbl] = counts.get(lbl, 0) + 1
+    for s in subs:
+        lbl = s.get("lang_label") or "Unknown"
+        if counts[lbl] > 1:
+            seen[lbl] = seen.get(lbl, 0) + 1
+            lang_disp = f"{lbl} ({seen[lbl]})"
+        else:
+            lang_disp = lbl
+        out.append({"id": s["id"], "url": f"{base}/sub/{s['id']}/subtitle{s.get('ext') or '.srt'}", "lang": lang_disp})
+    return web.json_response({"subtitles": out}, headers=_v_cors_headers({"Cache-Control": "public, max-age=120"}))
+
+
+async def _v_sub_file_handler(request):
+    if not _video_check_secret(request):
+        return web.Response(status=401, text="Unauthorized", headers=_v_cors_headers())
+    sid = str(request.match_info.get("sub_id", ""))
+    sub = VIDEO_SUB_BY_ID.get(sid)
+    if not sub:
+        return web.Response(status=404, text="Subtitle not found", headers=_v_cors_headers())
+    raw_bytes = VIDEO_SUB_BYTES_CACHE.get(sid)
+    if raw_bytes is None:
+        owner_id = int(VIDEO_STATE.get("owner_user_id") or 0)
+        pool, _ = await _get_working_tg_pool(owner_id, int(sub["chat_id"]), int(sub["msg_id"]))
+        client = pool[0] if pool else (await _v_get_history_client() or app)
+        try:
+            msg = await get_client_msg(client, int(sub["chat_id"]), int(sub["msg_id"]))
+            bio = await client.download_media(msg, in_memory=True)
+            raw_bytes = bio.getvalue() if hasattr(bio, "getvalue") else bytes(bio)
+            if raw_bytes:
+                VIDEO_SUB_BYTES_CACHE.set(sid, raw_bytes)
+        except Exception:
+            return web.Response(status=502, text="Failed to fetch subtitle", headers=_v_cors_headers())
+    ext = (sub.get("ext") or ".srt").lower()
+    ctype = "text/vtt; charset=utf-8" if ext == ".vtt" else "text/plain; charset=utf-8"
+    return web.Response(body=raw_bytes or b"", headers=_v_cors_headers({"Content-Type": ctype, "Cache-Control": "public, max-age=86400"}))
 
 # ------------------------------------------------------------------------------
 # High-Speed HTTP 206 Video Streamer (Parallel Worker Pool + Head/Tail RAM Cache)
@@ -2266,6 +2882,8 @@ async def _v_stream_video(item_id: str, request):
 
     try:
         async for chunk in gen:
+            if request.transport is None or request.transport.is_closing():
+                break
             if should_cache_front and len(cache_acc) < VIDEO_FAST_START_BYTES:
                 need = VIDEO_FAST_START_BYTES - len(cache_acc)
                 cache_acc.extend(chunk[:need])
@@ -2369,6 +2987,27 @@ def _v_dav_file_xml(href, fname, item):
     )
 
 
+def _v_build_nfo_bytes(item: dict) -> bytes:
+    is_mov = (item.get("media_type") == "movie") or bool(item.get("is_anime_movie"))
+    tag = "movie" if is_mov else "tvshow"
+    lines = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>', f"<{tag}>"]
+    lines.append(f"  <title>{_html.escape(str(item.get('title') or item.get('clean_title') or 'Untitled'))}</title>")
+    if item.get("year"):
+        lines.append(f"  <year>{int(item['year'])}</year>")
+    if item.get("description"):
+        lines.append(f"  <plot>{_html.escape(str(item['description']))}</plot>")
+    if item.get("rating"):
+        lines.append(f"  <rating>{_html.escape(str(item['rating']))}</rating>")
+    if item.get("imdb_id"):
+        lines.append(f"  <uniqueid type=\"imdb\" default=\"true\">{_html.escape(str(item['imdb_id']))}</uniqueid>")
+    if item.get("tmdb_id"):
+        lines.append(f"  <uniqueid type=\"tmdb\">{int(item['tmdb_id'])}</uniqueid>")
+    for g in (item.get("genres") or []):
+        lines.append(f"  <genre>{_html.escape(str(g))}</genre>")
+    lines.append(f"</{tag}>")
+    return "\n".join(lines).encode("utf-8")
+
+
 async def _v_webdav_handler(request):
     method = request.method.upper()
     if method == "OPTIONS":
@@ -2387,6 +3026,16 @@ async def _v_webdav_handler(request):
 
         def _walk(node, cur_segs, recursive):
             if isinstance(node, list):
+                if node and node[0].get("matched"):
+                    nfo_name = "movie.nfo" if ((node[0].get("media_type") == "movie") or node[0].get("is_anime_movie")) else "tvshow.nfo"
+                    nfo_sz = len(_v_build_nfo_bytes(node[0]))
+                    parts.append(
+                        f"  <D:response><D:href>{_v_dav_href(base_prefix, *cur_segs, nfo_name)}</D:href><D:propstat><D:prop>"
+                        f"<D:resourcetype/><D:displayname>{nfo_name}</D:displayname>"
+                        f"<D:getcontentlength>{nfo_sz}</D:getcontentlength>"
+                        f"<D:getcontenttype>text/xml; charset=utf-8</D:getcontenttype>"
+                        f"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>\n"
+                    )
                 for it in sorted(node, key=lambda x: str(x.get("_dav_filename") or "").lower()):
                     fn = it.get("_dav_filename") or it.get("fileName") or f"{it['id']}.mkv"
                     parts.append(_v_dav_file_xml(_v_dav_href(base_prefix, *cur_segs, fn), fn, it))
@@ -2429,6 +3078,19 @@ async def _v_webdav_handler(request):
         if not subpath:
             return web.Response(status=200, text="" if method == "HEAD" else f"DestinyCinema WebDAV active ({len(VIDEO_INDEX)} videos).", headers=_v_cors_headers())
         norm_sub = "/".join(s.strip().lower() for s in subpath.split("/") if s)
+        if norm_sub.endswith(("/movie.nfo", "/tvshow.nfo")):
+            parent_key = norm_sub.rsplit("/", 1)[0]
+            dt = VIDEO_WEBDAV_DIR_LOOKUP.get(parent_key)
+            if dt:
+                node = VIDEO_WEBDAV_TREE
+                for seg in dt:
+                    node = node.get(seg, {})
+                if isinstance(node, list) and node:
+                    nfo_b = _v_build_nfo_bytes(node[0])
+                    return web.Response(
+                        body=b"" if method == "HEAD" else nfo_b,
+                        headers=_v_cors_headers({"Content-Type": "text/xml; charset=utf-8", "Content-Length": str(len(nfo_b))}),
+                    )
         iid = VIDEO_WEBDAV_MAP.get(norm_sub) or VIDEO_WEBDAV_MAP.get(norm_sub.split("/")[-1])
         if not iid or iid not in VIDEO_BY_ID:
             return web.Response(status=404, text="File not found", headers=_v_cors_headers())
@@ -2488,6 +3150,10 @@ async def _api_video_get_config(request):
         "kitsu_enabled": bool(cfg.get("kitsu_enabled", True)),
         "jikan_enabled": bool(cfg.get("jikan_enabled", True)),
         "auto_scan_new": bool(cfg.get("auto_scan_new", True)),
+        "stream_formatter": cfg.get("stream_formatter") or "gdrive",
+        "auto_catalogs_enabled": bool(cfg.get("auto_catalogs_enabled", True)),
+        "subtitles_count": len(VIDEO_SUBTITLES),
+        "nuvio_collection_url": f"{base}/nuvio-collection.json",
         "sources": cfg.get("sources", []),
         "ready": VIDEO_STATE["ready"],
         "scanning": VIDEO_STATE["scanning"],
@@ -2499,6 +3165,7 @@ async def _api_video_get_config(request):
         "movies_count": sum(1 for v in VIDEO_INDEX if v.get("media_type") == "movie"),
         "series_count": sum(1 for v in VIDEO_INDEX if v.get("media_type") == "series"),
         "anime_count": sum(1 for v in VIDEO_INDEX if v.get("media_type") == "anime"),
+        "asian_dramas_count": sum(1 for v in VIDEO_INDEX if v.get("media_type") == "asian_drama"),
         "matched_count": sum(1 for v in VIDEO_INDEX if v.get("matched")),
         "unmatched_count": sum(1 for v in VIDEO_INDEX if not v.get("matched")),
         "stream_bots_count": len(USER_STREAM_BOTS.get(owner_id, [])),
@@ -2531,6 +3198,11 @@ async def _api_video_save_settings(request):
     cfg["anilist_enabled"] = bool(data.get("anilist_enabled", True))
     cfg["kitsu_enabled"] = bool(data.get("kitsu_enabled", True))
     cfg["jikan_enabled"] = bool(data.get("jikan_enabled", True))
+    preset = str(data.get("stream_formatter") or cfg.get("stream_formatter") or "gdrive").strip().lower()
+    if preset not in ("gdrive", "lightgdrive", "minimalistic", "prism", "torrentio", "torbox"):
+        preset = "gdrive"
+    cfg["stream_formatter"] = preset
+    cfg["auto_catalogs_enabled"] = bool(data.get("auto_catalogs_enabled", True))
 
     for field, clear_flag in (
         ("tmdb_api_key", "clear_tmdb_key"),
@@ -2548,11 +3220,19 @@ async def _api_video_save_settings(request):
     VIDEO_STATE["ready"] = bool(cfg["enabled"])
 
     if cfg["enabled"]:
+        need_sync = False
         if not VIDEO_INDEX:
             stored = await db.get_all_video_items()
             if stored:
                 VIDEO_INDEX[:] = stored
-                _v_sync_memory_structures()
+                need_sync = True
+        if not VIDEO_SUBTITLES:
+            stored_subs = await db.get_all_video_subtitles()
+            if stored_subs:
+                VIDEO_SUBTITLES[:] = stored_subs
+                need_sync = True
+        if need_sync:
+            _v_sync_memory_structures()
         _v_refresh_source_chat_set()
         await _v_bind_listeners()
     else:
@@ -2562,9 +3242,13 @@ async def _api_video_save_settings(request):
         VIDEO_FAST_START_CACHE.clear()
         VIDEO_HEAD_CACHE.clear()
         VIDEO_TAIL_CACHE.clear()
+        VIDEO_SUB_BYTES_CACHE.clear()
         VIDEO_INDEX.clear()
         VIDEO_BY_ID.clear()
         VIDEO_BY_CANONICAL.clear()
+        VIDEO_SUBTITLES.clear()
+        VIDEO_SUB_BY_ID.clear()
+        VIDEO_SUBS_BY_CANONICAL.clear()
 
     return web.json_response({"status": "success", "message": "Cinema / Stremio settings saved!"})
 
@@ -2576,7 +3260,7 @@ async def _api_video_add_source(request):
     data = await _v_read_json(request)
     raw_input = str(data.get("source", "")).strip()
     category = str(data.get("category", "auto")).strip().lower()
-    if category not in ("auto", "movie", "series", "anime"):
+    if category not in ("auto", "movie", "series", "anime", "asian_drama"):
         category = "auto"
     if not raw_input:
         return web.json_response({"status": "error", "message": "Enter a channel, group, topic (-100.../42), or link."}, status=400)
@@ -2644,8 +3328,10 @@ async def _api_video_remove_source(request):
             VIDEO_HEAD_CACHE.delete(v["id"])
             VIDEO_TAIL_CACHE.delete(v["id"])
         VIDEO_INDEX[:] = [x for x in VIDEO_INDEX if x.get("source_key") != key]
+        VIDEO_SUBTITLES[:] = [s for s in VIDEO_SUBTITLES if s.get("source_key") != key]
         _v_sync_memory_structures()
         await db.delete_video_items_by_source(key)
+        await db.delete_video_subtitles_by_source(key)
 
     return web.json_response({"status": "success", "message": f"Source removed ({key})."})
 
@@ -2679,11 +3365,13 @@ async def _api_video_backup_download(request):
     cfg = VIDEO_STATE.get("config") or await db.get_video_addon_config()
     raw_items = VIDEO_INDEX if VIDEO_INDEX else await db.get_all_video_items()
     meta_cache_docs = await db.get_all_video_meta_cache()
+    raw_subs = VIDEO_SUBTITLES if VIDEO_SUBTITLES else await db.get_all_video_subtitles()
     payload = {
-        "schema_version": 2,
+        "schema_version": 3,
         "exported_at": int(time.time()),
         "config": cfg,
         "items": [_v_strip_internal(i) for i in raw_items],
+        "subtitles": [_v_strip_internal(s) for s in raw_subs],
         "meta_cache": meta_cache_docs,
     }
     gz_bytes = await asyncio.to_thread(lambda: gzip.compress(json.dumps(payload, ensure_ascii=False).encode("utf-8")))
@@ -2746,8 +3434,17 @@ async def _api_video_backup_restore(request):
             if isinstance(d, dict) and d.get("key") and isinstance(d.get("meta"), dict):
                 VIDEO_META_CACHE[str(d["key"])] = d["meta"]
     
-    return web.json_response({"status": "success", "message": f"Restored {len(clean)} video item(s) into MongoDB!"})
+    restored_subs = parsed.get("subtitles")
+    if isinstance(restored_subs, list) and restored_subs:
+        clean_subs = [_v_strip_internal(s) for s in restored_subs if isinstance(s, dict) and s.get("id") and s.get("chat_id") and s.get("msg_id")]
+        if clean_subs:
+            await db.clear_video_subtitles()
+            for i in range(0, len(clean_subs), 500):
+                await db.bulk_upsert_video_subtitles(clean_subs[i:i + 500])
+            VIDEO_SUBTITLES[:] = clean_subs
+            _v_sync_memory_structures()
 
+    return web.json_response({"status": "success", "message": f"Restored {len(clean)} video item(s) & {len(VIDEO_SUBTITLES)} subtitle(s) into MongoDB!"})
 
 @web.middleware
 async def _video_enabled_middleware(request, handler):
@@ -2768,6 +3465,9 @@ def register_video_addon_routes(app_web):
     app_web.router.add_get("/stremio/{secret}/catalog/{type}/{id}/{extra:.+}.json", _v_catalog_handler)
     app_web.router.add_get("/stremio/{secret}/meta/{type}/{id:.+}.json", _v_meta_handler)
     app_web.router.add_get("/stremio/{secret}/stream/{type}/{id:.+}.json", _v_stream_handler)
+    app_web.router.add_get("/stremio/{secret}/subtitles/{type}/{id:.+}.json", _v_subtitles_handler)
+    app_web.router.add_get("/stremio/{secret}/sub/{sub_id}/{fname:.*}", _v_sub_file_handler)
+    app_web.router.add_get("/stremio/{secret}/nuvio-collection.json", _v_nuvio_collection_handler)
 
     # Direct Video Streaming & M3U
     app_web.router.add_route("*", "/stremio/{secret}/video/{id}", _v_video_route_handler)
