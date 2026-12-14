@@ -466,12 +466,12 @@ class Database:
 
     async def upsert_video_item(self, item: dict):
         clean = {k: v for k, v in item.items() if k != "_id"}
-        await self.db.video_items.update_one({"id": str(clean["id"])}, {"$set": clean}, upsert=True)
+        await self.db.video_items.replace_one({"id": str(clean["id"])}, clean, upsert=True)
 
     async def bulk_upsert_video_items(self, items: list):
-        from pymongo import UpdateOne
+        from pymongo import ReplaceOne
         ops = [
-            UpdateOne({"id": str(it["id"])}, {"$set": {k: v for k, v in it.items() if k != "_id"}}, upsert=True)
+            ReplaceOne({"id": str(it["id"])}, {k: v for k, v in it.items() if k != "_id"}, upsert=True)
             for it in items
         ]
         if ops:
