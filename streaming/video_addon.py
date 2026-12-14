@@ -2383,15 +2383,16 @@ def _v_item_auto_tags(item: dict) -> set:
     net = (item.get("network") or "").lower()
     mtype = (item.get("media_type") or "movie").lower()
 
-    if olang == "te" or "telugu" in langs:
+    is_foreign_show = mtype in ("anime", "asian_drama")
+    if olang == "te" or ("telugu" in langs and not is_foreign_show):
         tags.update({"auto_telugu", "auto_south_indian"})
-    if olang == "ta" or "tamil" in langs:
+    if olang == "ta" or ("tamil" in langs and not is_foreign_show):
         tags.update({"auto_tamil", "auto_south_indian"})
-    if olang == "ml" or "malayalam" in langs:
+    if olang == "ml" or ("malayalam" in langs and not is_foreign_show):
         tags.update({"auto_malayalam", "auto_south_indian"})
-    if olang == "kn" or "kannada" in langs:
+    if olang == "kn" or ("kannada" in langs and not is_foreign_show):
         tags.update({"auto_kannada", "auto_south_indian"})
-    if olang == "hi" or ("hindi" in langs and olang not in ("en", "ja", "ko", "zh", "cn", "th")):
+    if olang == "hi" or ("hindi" in langs and not is_foreign_show and olang not in ("en", "ja", "ko", "zh", "cn", "th")):
         tags.add("auto_bollywood")
     if olang == "en":
         tags.add("auto_hollywood")
