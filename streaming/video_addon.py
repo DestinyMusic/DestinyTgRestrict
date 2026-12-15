@@ -2736,10 +2736,13 @@ def _video_check_webdav_auth(request) -> bool:
 
 
 def _video_root_url(request):
+    import builtins
+    tm = getattr(builtins, "TUNNEL_MANAGER", None)
+    if tm is not None and tm._cfg.get("enabled") and tm._cfg.get("auto_sync_media", True):
+        tunnel_url = (tm.get_effective_url(request=request) or "").strip().rstrip("/")
+        if tunnel_url:
+            return f"{tunnel_url}/stremio"
     cfg = VIDEO_STATE.get("config") or {}
-    tunnel_url = (VIDEO_STATE.get("tunnel_effective_url") or "").strip().rstrip("/")
-    if tunnel_url:
-        return f"{tunnel_url}/stremio"
     pub = (cfg.get("public_url") or os.environ.get("VIDEO_PUBLIC_URL") or "").strip().rstrip("/")
     if not pub:
         m_pub = ((MUSIC_STATE.get("config") or {}).get("public_url") or "").strip().rstrip("/") if "MUSIC_STATE" in globals() else ""
@@ -2750,7 +2753,6 @@ def _video_root_url(request):
             host = request.headers.get("X-Forwarded-Host") or request.host
             pub = f"{proto}://{host}"
     return f"{pub}/stremio"
-
 
 def _video_base_url(request):
     cfg = VIDEO_STATE.get("config") or {}
