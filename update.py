@@ -1,12 +1,16 @@
+import hashlib
+import json
 import os
 import sys
 import shutil
 import logging
+import urllib.request
 from pathlib import Path
 from subprocess import run as srun, TimeoutExpired
 from dotenv import load_dotenv
 
 logger = logging.getLogger("Updater")
+BUILD_HASH_FILE = Path(".last_build_hashes.json")
 
 if os.path.exists("config.env"):
     load_dotenv("config.env")
@@ -36,14 +40,61 @@ def _fetch_upstream_from_db():
             repo = (doc.get("upstream_repo") or "").strip() or None
             branch = (doc.get("upstream_branch") or "").strip() or None
             token = (doc.get("upstream_token") or "").strip() or None
-            return repo, branch, token
+            webhook = (doc.get("deploy_webhook") or "").strip() or None
+            return repo, branch, token, webhook
     except Exception as exc:
         logger.warning(f"update.py: DB lookup skipped ({exc})")
-    return None, None, None
+    return None, None, None, None
+
+def _file_sha256(path_str: str):
+    p = Path(path_str)
+    if not p.is_file():
+        return None
+    try:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+    except Exception:
+        return None
+
+
+def _load_saved_build_hashes() -> dict:
+    if BUILD_HASH_FILE.is_file():
+        try:
+            data = json.loads(BUILD_HASH_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+def _save_build_hashes(req_hash, docker_hash):
+    try:
+        BUILD_HASH_FILE.write_text(
+            json.dumps({"requirements": req_hash, "dockerfile": docker_hash}),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
+def _trigger_deploy_webhook(url: str):
+    req = urllib.request.Request(
+        url,
+        data=b"{}",
+        headers={"Content-Type": "application/json", "User-Agent": "DestinyTG-Updater/1.0"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return resp.status
+
+
+def get_deploy_webhook():
+    _, _, _, db_webhook = _fetch_upstream_from_db()
+    return db_webhook or os.environ.get("DEPLOY_WEBHOOK_URL", "").strip() or None
 
 
 def get_upstream_config():
-    db_repo, db_branch, db_token = _fetch_upstream_from_db()
+    db_repo, db_branch, db_token, _ = _fetch_upstream_from_db()
     repo = db_repo or os.environ.get("UPSTREAM_REPO", "").strip() or None
     branch = db_branch or os.environ.get("UPSTREAM_BRANCH", "").strip() or "main"
     token = db_token or os.environ.get("UPSTREAM_TOKEN", "").strip() or None
@@ -53,7 +104,6 @@ def get_upstream_config():
         auth_repo = repo.replace("https://github.com/", f"https://{token}@github.com/", 1)
 
     return repo, auth_repo, branch
-
 
 def get_current_commit(short=True):
     if not Path(".git").exists():
@@ -66,10 +116,15 @@ def get_current_commit(short=True):
     return "unknown", ""
 
 
-def run_git_update(repo_override=None, branch_override=None):
+def run_git_update(repo_override=None, branch_override=None, with_build=None):
     """
     Returns (ok: bool, up_to_date: bool, summary: str, old_sha: str, new_sha: str, changelog: str)
+    with_build=False -> Always fast restart (never runs pip or deploy webhook).
+    with_build=True  -> Smart build: only runs pip / deploy webhook if requirements.txt or Dockerfile changed.
+    with_build=None  -> Falls back to AUTO_PIP_UPDATE env var.
     """
+    if with_build is None:
+        with_build = os.environ.get("AUTO_PIP_UPDATE", "").lower() in {"1", "true", "yes"}
     repo, auth_repo, branch = get_upstream_config()
     if repo_override:
         repo = repo_override.strip()
@@ -133,10 +188,14 @@ def run_git_update(repo_override=None, branch_override=None):
     exclude_path = Path(".git/info/exclude")
     exclude_path.parent.mkdir(parents=True, exist_ok=True)
     exclude_path.write_text(
-        "config.env\n.env\n.last_commit_sha\n.restart_msg.json\n"
+        "config.env\n.env\n.last_commit_sha\n.last_build_hashes.json\n.restart_msg.json\n"
         "*.session\n*.session*\n*.log\n*.txt\nvenv/\n__pycache__/\ndownloads_*/\n",
         encoding="utf-8",
     )
+
+    saved_hashes = _load_saved_build_hashes()
+    old_req_hash = _file_sha256("requirements.txt") or saved_hashes.get("requirements")
+    old_docker_hash = _file_sha256("Dockerfile") or saved_hashes.get("dockerfile")
 
     srun(["git", "config", "core.fsync", "none"], capture_output=True, text=True, env=git_env)
     if srun(["git", "remote", "set-url", "origin", auth_repo], capture_output=True, text=True, env=git_env).returncode != 0:
@@ -187,10 +246,53 @@ def run_git_update(repo_override=None, branch_override=None):
     if new_full != "unknown":
         Path(".last_commit_sha").write_text(new_full, encoding="utf-8")
 
-    if os.path.exists("requirements.txt") and os.environ.get("AUTO_PIP_UPDATE", "").lower() in {"1", "true", "yes"}:
-        srun([sys.executable, "-m", "pip", "install", "-qq", "-r", "requirements.txt"])
+    new_req_hash = _file_sha256("requirements.txt")
+    new_docker_hash = _file_sha256("Dockerfile")
+    reqs_changed = bool(new_req_hash and old_req_hash != new_req_hash)
+    docker_changed = bool(old_docker_hash and new_docker_hash and old_docker_hash != new_docker_hash)
+    _save_build_hashes(new_req_hash, new_docker_hash)
+
+    build_notes = []
+    if with_build:
+        in_docker = os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
+        pip_timeout = int(os.environ.get("PIP_INSTALL_TIMEOUT", "600"))
+
+        if reqs_changed:
+            try:
+                pip_proc = srun(
+                    [sys.executable, "-m", "pip", "install", "--no-cache-dir", "-q", "-r", "requirements.txt"],
+                    capture_output=True, text=True, timeout=pip_timeout,
+                )
+                if pip_proc.returncode != 0:
+                    err_tail = (pip_proc.stderr or pip_proc.stdout or "").strip()[-400:]
+                    return False, False, f"Code updated ({new_short}), but pip install failed:\n{err_tail}", old_short, new_short, changelog
+                build_notes.append("📦 Installed updated requirements.txt")
+            except TimeoutExpired:
+                return False, False, f"Code updated ({new_short}), but pip install timed out ({pip_timeout}s).", old_short, new_short, changelog
+
+        if docker_changed:
+            webhook_url = get_deploy_webhook()
+            if webhook_url:
+                try:
+                    code = _trigger_deploy_webhook(webhook_url)
+                    build_notes.append(f"🐳 Dockerfile changed — triggered rebuild webhook (HTTP {code})")
+                except Exception as exc:
+                    build_notes.append(f"⚠️ Dockerfile changed — webhook failed ({exc}); manual Docker rebuild needed")
+            elif in_docker:
+                build_notes.append("⚠️ Dockerfile changed — manual Docker rebuild needed for OS/ENV changes")
+            else:
+                build_notes.append("ℹ️ Dockerfile changed (local install — check if any new apt package is needed)")
+
+        if not reqs_changed and not docker_changed:
+            build_notes.append("⚡ No build changes — fast code restart")
+    else:
+        if reqs_changed or docker_changed:
+            changed_list = ", ".join(x for x, flag in (("requirements.txt", reqs_changed), ("Dockerfile", docker_changed)) if flag)
+            build_notes.append(f"⏭️ Skipped build ({changed_list} changed — run With Build when ready)")
 
     summary = f"Updated {old_short} ➔ {new_short} ({new_msg})"
+    if build_notes:
+        summary += " | " + " • ".join(build_notes)
     return True, False, summary, old_short, new_short, changelog
 
 if __name__ == "__main__" or os.environ.get("AUTO_UPDATE", "").lower() in {"1", "true", "yes"}:
