@@ -3332,14 +3332,8 @@ async def _v_stream_video(item_id: str, request):
     if request.method == "HEAD":
         return web.Response(status=206 if is_range else 200, headers=resp_headers)
 
-    # Offload single Telegram video files to Cloudflare MTProto Worker when enabled (splits/ZIPs stay on server)
-    if (
-        request.query.get("no_worker") != "1"
-        and not item.get("is_zip_entry")
-        and not item.get("is_split_video")
-        and not item.get("zip_parts")
-        and zip_offset == 0
-    ):
+    # Offload Telegram video (single, .001 splits, single/split STORED .zip/.zip.001) to Cloudflare MTProto
+    if request.query.get("no_worker") != "1":
         wp = globals().get("WORKER_POOL") or getattr(__import__("builtins"), "WORKER_POOL", None)
         if wp is not None:
             try:
@@ -3351,6 +3345,9 @@ async def _v_stream_video(item_id: str, request):
                     mime=item.get("mimeType") or "video/x-matroska",
                     feature="stremio",
                     count_dispatch=(not is_range or start == 0),
+                    parts=item.get("zip_parts"),
+                    inner_offset=zip_offset,
+                    compression_method=0,
                 )
                 if worker_url:
                     return web.Response(
