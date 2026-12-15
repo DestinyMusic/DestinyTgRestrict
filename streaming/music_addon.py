@@ -3054,8 +3054,7 @@ async def _music_prewarm_preamble(track_id):
         wp is not None
         and wp.is_feature_enabled("music")
         and tr_check
-        and not tr_check.get("is_zip_entry")
-        and not tr_check.get("zip_parts")
+        and int(tr_check.get("zip_method") or 0) in (0, 8)
     ):
         return
     existing = MUSIC_FAST_START_CACHE.get(tid)
@@ -3661,13 +3660,8 @@ async def _music_stream_audio(track_id, request):
     if request.method == "HEAD":
         return web.Response(status=206 if is_range else 200, headers=resp_headers)
 
-    # Offload single Telegram audio tracks to Cloudflare MTProto Worker when enabled (0 KB server egress)
-    if (
-        request.query.get("no_worker") != "1"
-        and not track.get("is_zip_entry")
-        and not track.get("zip_parts")
-        and zip_offset == 0
-    ):
+    # Offload Telegram audio (single, .001 splits, STORED & DEFLATE .zip/.zip.001) to Cloudflare MTProto
+    if request.query.get("no_worker") != "1":
         wp = globals().get("WORKER_POOL") or getattr(__import__("builtins"), "WORKER_POOL", None)
         if wp is not None:
             try:
@@ -3679,6 +3673,10 @@ async def _music_stream_audio(track_id, request):
                     mime=content_type,
                     feature="music",
                     count_dispatch=(not is_range or start == 0),
+                    parts=track.get("zip_parts"),
+                    inner_offset=zip_offset,
+                    compression_method=int(track.get("zip_method") or 0),
+                    comp_size=int(track.get("zip_comp_size") or 0),
                 )
                 if worker_url:
                     return web.Response(
