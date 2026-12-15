@@ -334,6 +334,8 @@ async def _api_direct_stream_handler(request):
     is_zip = bool(re.search(r'\.(zip|7z|rar|tar|gz)(\.\d{3})?$', filename))
     
     session = await _get_direct_http_session()
+    raw_size = 0
+    zip_comp_method = 0
     virtual_size = -1
     virtual_data_offset = 0
     mime_type = None
@@ -387,6 +389,7 @@ async def _api_direct_stream_handler(request):
                                 if track["original_index"] == int(zip_idx):
                                     target_entry = track
                                     break
+                        zip_comp_method = int(target_entry.get("method", 0) or 0)
                         entry = await resolve_specific_zip_entry(zip_read_http, target_entry)
                         if entry:
                             virtual_size = entry["comp_size"]
@@ -451,6 +454,54 @@ async def _api_direct_stream_handler(request):
     for header in ("If-Range", "If-Modified-Since", "If-None-Match"):
         val = request.headers.get(header)
         if val: req_headers[header] = val
+
+    # Offload direct HTTP & stored HTTP-ZIP streams to Cloudflare Worker (skip loopback & IP-locked Google hosts)
+    is_loopback = (
+        request.remote in {"127.0.0.1", "::1"}
+        or request.headers.get("X-Internal-Loopback") == "true"
+    )
+    is_ip_locked_host = any(d in resolved for d in ("googlevideo.com", "drive.google.com", "googleusercontent.com"))
+    if (
+        request.method == "GET"
+        and not is_loopback
+        and not is_ip_locked_host
+        and request.query.get("no_worker") != "1"
+    ):
+        wp = globals().get("WORKER_POOL") or getattr(__import__("builtins"), "WORKER_POOL", None)
+        if wp is not None:
+            try:
+                worker_url = None
+                if is_zip and virtual_size > 0 and raw_size > 0 and zip_comp_method == 0:
+                    worker_url = wp.build_virtual_stream_url(
+                        parts=[{"u": resolved, "l": raw_size, "h": req_headers}],
+                        total_size=virtual_size,
+                        inner_offset=virtual_data_offset,
+                        filename=filename,
+                        mime=mime_type or "",
+                        compression_method=0,
+                        feature="direct_stream",
+                        count_dispatch=(not client_range or start_byte == 0),
+                    )
+                elif not is_zip:
+                    worker_url = wp.build_http_stream_url(
+                        target_url=resolved,
+                        headers=req_headers,
+                        filename=filename,
+                        mime=mime_type or "",
+                        feature="direct_stream",
+                        count_dispatch=(not client_range or start_byte == 0),
+                    )
+                if worker_url:
+                    return web.Response(
+                        status=302,
+                        headers={
+                            "Location": worker_url,
+                            "Access-Control-Allow-Origin": "*",
+                            "Cache-Control": "no-store",
+                        },
+                    )
+            except Exception as exc:
+                logger.debug(f"[DIRECT STREAM] Worker offload fallback: {exc}")
 
     try:
         # 🟢 MANUAL REDIRECT FOLLOWER WITH _safe_yarl
