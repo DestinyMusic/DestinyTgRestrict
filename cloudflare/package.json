@@ -7,7 +7,7 @@
     "deploy": "wrangler deploy"
   },
   "dependencies": {
-    "@mtkruto/mtkruto": "^0.224.0"
+    "@mtkruto/node": "^0.224.0"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261208.1",
