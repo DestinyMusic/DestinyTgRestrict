@@ -3576,7 +3576,7 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
         uid = request["authenticated_user_id"]
         if not await db.is_user_admin(uid):
             return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
-        from update import get_current_commit, get_upstream_config
+        from update import get_current_commit, get_upstream_config, get_deploy_webhook
         sha, msg = get_current_commit()
         repo, _, branch = get_upstream_config()
         return web.json_response({
@@ -3585,6 +3585,7 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
             "commit_msg": msg,
             "upstream_repo": repo or "",
             "upstream_branch": branch or "main",
+            "deploy_webhook_set": bool(get_deploy_webhook()),
         })
 
     async def _api_admin_update_branches(request):
@@ -3627,27 +3628,34 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
         uid = request["authenticated_user_id"]
         if not await db.is_user_admin(uid):
             return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
-        data = await request.json()
+        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
         repo = str(data.get("upstream_repo", "")).strip()
         branch = str(data.get("upstream_branch", "main")).strip() or "main"
         token = str(data.get("upstream_token", "")).strip()
+        webhook = str(data.get("deploy_webhook", "")).strip()
         update_fields = {"upstream_repo": repo, "upstream_branch": branch}
+        unset_fields = {}
         if token:
             update_fields["upstream_token"] = token
-        await db.db.config.update_one(
-            {"_id": "app_settings"},
-            {"$set": update_fields},
-            upsert=True,
-        )
+        if data.get("clear_webhook"):
+            unset_fields["deploy_webhook"] = ""
+        elif webhook:
+            if not webhook.startswith(("http://", "https://")):
+                return web.json_response({"status": "error", "message": "Deploy webhook must start with http:// or https://."}, status=400)
+            update_fields["deploy_webhook"] = webhook
+        ops = {"$set": update_fields}
+        if unset_fields:
+            ops["$unset"] = unset_fields
+        await db.db.config.update_one({"_id": "app_settings"}, ops, upsert=True)
         return web.json_response({"status": "success", "message": "Upstream repository settings saved to MongoDB."})
 
     async def _schedule_web_restart():
         await asyncio.sleep(1.2)
         try:
             if "stop_music_scan" in globals() and MUSIC_STATE.get("scanning"):
-                await stop_music_scan()
+                await stop_music_scan(preserve_resume=True)
             if "stop_video_scan" in globals() and VIDEO_STATE.get("scanning"):
-                await stop_video_scan()
+                await stop_video_scan(preserve_resume=True)
         except Exception:
             pass
         try:
@@ -3688,8 +3696,11 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
             return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
         data = request.get("json_payload") or (await request.json() if request.body_exists else {})
         auto_restart = bool(data.get("restart", True))
+        with_build = bool(data.get("with_build", False))
         from update import run_git_update
-        ok, up_to_date, summary, old_sha, new_sha, changelog = await asyncio.to_thread(run_git_update)
+        ok, up_to_date, summary, old_sha, new_sha, changelog = await asyncio.to_thread(
+            run_git_update, None, None, with_build
+        )
         if not ok:
             return web.json_response({"status": "error", "message": summary}, status=400)
         if up_to_date:
