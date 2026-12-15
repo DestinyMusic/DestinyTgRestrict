@@ -3,6 +3,8 @@
 # ==============================================================================
 import asyncio
 import base64
+import ctypes
+import gc
 import gzip
 import hashlib
 import hmac
@@ -10,8 +12,10 @@ import html as _html
 import io
 import json
 import os
+import random
 import re
 import secrets
+import sys
 import time
 import zlib
 from collections import OrderedDict
@@ -26,8 +30,8 @@ from pyrogram.errors import FloodWait
 from pyrogram.handlers import MessageHandler
 
 MUSIC_ADDON_VERSION = "3.1.0"
-MUSIC_FAST_START_BYTES = 6 * 1024 * 1024  # 6 MB Fast-Start RAM cache
-MUSIC_TAG_SLICE_BYTES = 256 * 1024        # 256 KB tag/header slice cache
+MUSIC_FAST_START_BYTES = 2 * 1024 * 1024 if ("_total_ram_gb" in globals() and _total_ram_gb <= 1.5) else 3 * 1024 * 1024
+MUSIC_TAG_SLICE_BYTES = 128 * 1024        # 128 KB tag/header slice cache
 
 MUSIC_AUDIO_EXTS = {
     "flac", "alac", "wav", "aiff", "aif", "aifc", "dsf", "dff", "wv", "ape",
@@ -191,10 +195,10 @@ MUSIC_WEBDAV_MAP = {}             # dict[str, str] -> track_id
 MUSIC_WEBDAV_TREE = {}            # dict[source_dir, dict[quality_dir, dict[album_dir, list[track]]]]
 MUSIC_WEBDAV_DIR_LOOKUP = {}      # dict[lower_path, tuple[str, ...]]
 MUSIC_SUBSONIC_DIRS = {}          # dict[dir_id, dict] for Subsonic folder browsing
-MUSIC_FAST_START_CACHE = _MusicLRU(2 if _MUSIC_LOW_RAM else 6)
-MUSIC_TAG_SLICE_CACHE = _MusicLRU(40 if _MUSIC_LOW_RAM else 150)
-MUSIC_TAIL_SLICE_CACHE = _MusicLRU(20 if _MUSIC_LOW_RAM else 80)
-MUSIC_ARTWORK_CACHE = _MusicLRU(30 if _MUSIC_LOW_RAM else 100)
+MUSIC_FAST_START_CACHE = _MusicLRU(1 if _MUSIC_LOW_RAM else 3)
+MUSIC_TAG_SLICE_CACHE = _MusicLRU(12 if _MUSIC_LOW_RAM else 32)
+MUSIC_TAIL_SLICE_CACHE = _MusicLRU(6 if _MUSIC_LOW_RAM else 16)
+MUSIC_ARTWORK_CACHE = _MusicLRU(12 if _MUSIC_LOW_RAM else 32)
 MUSIC_PREWARM_TASKS = {}
 MUSIC_RECENT_REQUESTS = []
 _MUSIC_DEFAULT_ICON_BYTES = None
@@ -221,17 +225,118 @@ async def _music_interruptible_sleep(seconds: float):
         await asyncio.sleep(min(0.5, end_at - time.monotonic()))
 
 
-async def _music_sleep_floodwait(wait_sec: int, owner_id: int = 0):
+_TG_FLOOD_RX = re.compile(r"(?:FLOOD(?:_PREMIUM)?|SLOWMODE)_WAIT[_ ](\d+)", re.I)
+try:
+    _LIBC_TRIM = ctypes.CDLL("libc.so.6")
+except Exception:
+    _LIBC_TRIM = None
+
+
+def _tg_get_rate_guard():
+    import builtins
+    g = getattr(builtins, "_TG_RATE_GUARD", None)
+    if g is None:
+        g = {"cooldowns": {}, "pace": {}, "clean_streak": {}, "last_rpc": {}, "locks": {}}
+        builtins._TG_RATE_GUARD = g
+    return g
+
+
+def _tg_extract_flood_seconds(exc) -> int:
+    """Detects FloodWait, FloodPremiumWait, SlowmodeWait, and string-wrapped 420 errors."""
+    if exc is None:
+        return 0
+    cls_name = type(exc).__name__.lower()
+    if any(k in cls_name for k in ("flood", "slowmode")):
+        for attr in ("value", "x", "seconds"):
+            v = getattr(exc, attr, None)
+            if isinstance(v, (int, float)) and v > 0:
+                return int(v)
+    m = _TG_FLOOD_RX.search(str(exc))
+    if m:
+        return int(m.group(1))
+    return 0
+
+
+def _tg_mark_client_flood(client, wait_sec: int) -> float:
+    """Locks this exact client for wait_sec + jitter and increases its pacing gap automatically."""
+    g = _tg_get_rate_guard()
+    cid = id(client)
+    jitter = random.uniform(2.5, 6.0)
+    unlock_ts = time.time() + max(1, int(wait_sec)) + jitter
+    g["cooldowns"][cid] = max(g["cooldowns"].get(cid, 0.0), unlock_ts)
+    cur_pace = g["pace"].get(cid, 0.65)
+    g["pace"][cid] = min(4.0, max(1.0, cur_pace * 1.5))
+    g["clean_streak"][cid] = 0
+    return unlock_ts
+
+
+def _tg_mark_client_ok(client, base_gap: float = 0.45):
+    g = _tg_get_rate_guard()
+    cid = id(client)
+    streak = g["clean_streak"].get(cid, 0) + 1
+    if streak >= 40:
+        g["clean_streak"][cid] = 0
+        cur_pace = g["pace"].get(cid, base_gap)
+        if cur_pace > base_gap:
+            g["pace"][cid] = max(base_gap, cur_pace * 0.85)
+    else:
+        g["clean_streak"][cid] = streak
+
+
+async def _tg_pace_client(client, base_gap: float = 0.65, stop_check=None):
+    """Serializes bursts per client, respects active cooldowns, and adds ±18% jitter."""
+    g = _tg_get_rate_guard()
+    cid = id(client)
+    lock = g["locks"].setdefault(cid, asyncio.Lock())
+    async with lock:
+        rem_cd = g["cooldowns"].get(cid, 0.0) - time.time()
+        if rem_cd > 0:
+            end_at = time.monotonic() + rem_cd
+            while time.monotonic() < end_at:
+                if stop_check and stop_check():
+                    return
+                await asyncio.sleep(min(0.5, end_at - time.monotonic()))
+        gap = max(base_gap, g["pace"].get(cid, base_gap)) * random.uniform(0.85, 1.18)
+        elapsed = time.monotonic() - g["last_rpc"].get(cid, 0.0)
+        if elapsed < gap:
+            await asyncio.sleep(gap - elapsed)
+        g["last_rpc"][cid] = time.monotonic()
+
+
+def _music_trim_ram(aggressive: bool = False):
+    """Releases freed Python + glibc heap pages back to Linux and evicts idle caches under pressure."""
+    try:
+        high_mem = aggressive
+        if not high_mem and "psutil" in globals():
+            high_mem = psutil.virtual_memory().percent >= 76.0
+        if high_mem:
+            MUSIC_FAST_START_CACHE.clear()
+            MUSIC_TAG_SLICE_CACHE.clear()
+            MUSIC_TAIL_SLICE_CACHE.clear()
+            MUSIC_ARTWORK_CACHE.clear()
+        gc.collect()
+        if _LIBC_TRIM is not None:
+            _LIBC_TRIM.malloc_trim(0)
+    except Exception:
+        pass
+
+
+async def _music_sleep_floodwait(wait_sec: int, owner_id: int = 0, client=None):
     wait_sec = max(1, int(wait_sec))
-    unlock_ts = time.time() + wait_sec
+    pad = random.randint(2, 5)
+    total_wait = wait_sec + pad
+    unlock_ts = time.time() + total_wait
+    if client is not None:
+        _tg_mark_client_flood(client, wait_sec)
     MUSIC_STATE["flood_wait_until"] = max(MUSIC_STATE.get("flood_wait_until", 0.0), unlock_ts)
     if owner_id and "USER_FLOOD_LOCKS" in globals():
-        USER_FLOOD_LOCKS[owner_id].set_lock(wait_sec)
-    logger.warning(f"⏳ [MusicAddon] FloodWait cooldown for {wait_sec}s...")
-    await _music_interruptible_sleep(wait_sec)
+        USER_FLOOD_LOCKS[owner_id].set_lock(total_wait)
+    if total_wait >= 60:
+        _music_trim_ram(aggressive=True)
+    logger.warning(f"⏳ [MusicAddon] FloodWait cooldown for {total_wait}s (base {wait_sec}s + {pad}s jitter)...")
+    await _music_interruptible_sleep(total_wait)
     if time.time() >= MUSIC_STATE.get("flood_wait_until", 0.0):
         MUSIC_STATE["flood_wait_until"] = 0.0
-
 
 async def _music_wait_user_flood_lock(owner_id: int):
     if owner_id and "USER_FLOOD_LOCKS" in globals():
@@ -340,33 +445,21 @@ def _music_extract_version_tag(title):
 
 
 def _music_index_keywords(track):
-    words = set()
-    raw_list = []
-
-    def _add(val):
-        if not val:
-            return
-        for tok in re.split(r"[^\w]+", str(val).lower(), flags=re.UNICODE):
-            if tok:
-                words.add(tok)
-                raw_list.append(tok)
-
-    _add(track.get("title"))
-    _add(_music_extract_core_title(track.get("title")))
-    _add(track.get("artist"))
-    _add(track.get("album"))
+    for k in ("format", "mimeType", "source_key", "sourceFolder", "qualityFolder", "quality", "artist", "album", "tag_source"):
+        v = track.get(k)
+        if isinstance(v, str) and v:
+            track[k] = sys.intern(v)
+    track.pop("_search_words", None)
+    track.pop("_search_words_list", None)
+    parts = [
+        str(track.get("title") or "").lower(),
+        str(track.get("artist") or "").lower(),
+        str(track.get("album") or "").lower(),
+    ]
     if track.get("isrc"):
-        words.add(str(track["isrc"]).lower().strip())
-
-    track["_search_words"] = words
-    track["_search_words_list"] = raw_list
-    track["_search_full_text"] = (
-        f"{str(track.get('title') or '').lower()} "
-        f"{str(track.get('artist') or '').lower()} "
-        f"{str(track.get('album') or '').lower()}"
-    )
+        parts.append(str(track["isrc"]).lower().strip())
+    track["_search_full_text"] = " ".join(p for p in parts if p)
     return track
-
 
 def _music_strip_internal_fields(track):
     return {k: v for k, v in track.items() if not k.startswith("_") and v is not None}
@@ -971,38 +1064,36 @@ async def _music_sniff_once(client, chat_id, msg_id, offset, limit):
     return bytes(data[:limit])
 
 async def _music_sniff_chunk_with_pool(owner_id, chat_id, msg_id, offset, limit, fallback_client):
-    """Rotates header reads across all healthy stream bots + fallback without triggering FloodWaits."""
-    global _MUSIC_SNIFF_RR_IDX, _MUSIC_LAST_SNIFF_AT
+    """Bot-first header sniffer with per-client FloodWait/FloodPremiumWait isolation & adaptive pacing."""
+    global _MUSIC_SNIFF_RR_IDX
+    g = _tg_get_rate_guard()
 
-    pool = []
+    bots = []
     try:
         working, _ = await _get_working_tg_pool(owner_id, chat_id, msg_id)
         if working:
-            pool = list(working)
+            bots = [c for c in working if c is not fallback_client]
     except Exception:
         pass
-    if fallback_client and fallback_client not in pool:
-        pool.append(fallback_client)
-    if not pool:
+
+    # Round-robin bots first so User Session quota stays clean for GetHistory/GetReplies
+    if bots:
+        start_idx = _MUSIC_SNIFF_RR_IDX % len(bots)
+        _MUSIC_SNIFF_RR_IDX += 1
+        ordered = bots[start_idx:] + bots[:start_idx]
+        if fallback_client and fallback_client not in ordered:
+            ordered.append(fallback_client)
+    elif fallback_client:
+        ordered = [fallback_client]
+    else:
         return b""
 
-    # Adaptive pacing: fast when spread across >=2 bots, conservative on a single session
-    min_gap = 0.18 if len(pool) >= 2 else 0.60
-    elapsed = time.monotonic() - _MUSIC_LAST_SNIFF_AT
-    if elapsed < min_gap:
-        await asyncio.sleep(min_gap - elapsed)
-    _MUSIC_LAST_SNIFF_AT = time.monotonic()
-
-    start_idx = _MUSIC_SNIFF_RR_IDX % len(pool)
-    _MUSIC_SNIFF_RR_IDX += 1
-    ordered = pool[start_idx:] + pool[:start_idx]
-
-    for _round in range(2):
+    for _round in range(3):
         now = time.time()
-        healthy = [c for c in ordered if _MUSIC_CLIENT_COOLDOWNS.get(id(c), 0.0) <= now]
+        healthy = [c for c in ordered if g["cooldowns"].get(id(c), 0.0) <= now]
         if not healthy:
-            soonest = min(_MUSIC_CLIENT_COOLDOWNS.get(id(c), now) for c in ordered)
-            wait_s = max(1, int(soonest - now) + 1)
+            soonest = min(g["cooldowns"].get(id(c), now) for c in ordered)
+            wait_s = max(2, int(soonest - now) + 1)
             await _music_sleep_floodwait(wait_s, owner_id=0)
             if MUSIC_STATE["stop_requested"]:
                 return b""
@@ -1011,13 +1102,20 @@ async def _music_sniff_chunk_with_pool(owner_id, chat_id, msg_id, offset, limit,
         for client in healthy:
             if MUSIC_STATE["stop_requested"]:
                 return b""
+            base_gap = 0.25 if (len(bots) >= 2 and client is not fallback_client) else 0.70
+            await _tg_pace_client(client, base_gap=base_gap, stop_check=lambda: MUSIC_STATE["stop_requested"])
+            if MUSIC_STATE["stop_requested"]:
+                return b""
             try:
-                return await _music_sniff_once(client, chat_id, msg_id, offset, limit)
-            except FloodWait as fw:
-                _MUSIC_CLIENT_COOLDOWNS[id(client)] = time.time() + fw.value + 2
-                logger.warning(f"⏳ [MusicAddon] Client {getattr(client, 'name', 'bot')} FloodWait {fw.value}s — rotating...")
-                continue
+                data = await _music_sniff_once(client, chat_id, msg_id, offset, limit)
+                _tg_mark_client_ok(client, base_gap=base_gap)
+                return data
             except Exception as exc:
+                fw_s = _tg_extract_flood_seconds(exc)
+                if fw_s > 0:
+                    _tg_mark_client_flood(client, fw_s)
+                    logger.warning(f"⏳ [MusicAddon] {getattr(client, 'name', 'client')} rate-limited ({fw_s}s) — rotating...")
+                    continue
                 err_u = str(exc).upper()
                 if any(k in err_u for k in ("CHANNEL_PRIVATE", "CHANNEL_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT")):
                     if "_invalidate_tg_access" in globals():
@@ -1026,15 +1124,9 @@ async def _music_sniff_chunk_with_pool(owner_id, chat_id, msg_id, offset, limit,
                         except Exception:
                             pass
                 else:
-                    logger.warning(f"[MusicAddon] Sniff failed on {getattr(client, 'name', 'client')} for {chat_id}/{msg_id} (off={offset}): {type(exc).__name__}: {exc}")
+                    logger.warning(f"[MusicAddon] Sniff failed on {getattr(client, 'name', 'client')} for {chat_id}/{msg_id}: {type(exc).__name__}: {exc}")
                 continue
 
-    # Last-resort fallback to tg_stream.py's proven chunk fetcher
-    if fallback_client and "fetch_single_chunk" in globals():
-        try:
-            return await fetch_single_chunk(fallback_client, chat_id, msg_id, offset, limit)
-        except Exception as exc:
-            logger.warning(f"[MusicAddon] Fallback fetch_single_chunk failed for {chat_id}/{msg_id}: {exc}")
     return b""
 
 async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None, source_key=""):
@@ -1092,7 +1184,6 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
             header_buf = await _music_sniff_chunk_with_pool(owner_id, chat_id, msg.id, 0, sniff_len, fallback_client)
             tail_buf = b""
             if header_buf:
-                MUSIC_TAG_SLICE_CACHE.set(tid, header_buf[:MUSIC_TAG_SLICE_BYTES])
                 if is_mp4:
                     if any(atom in header_buf for atom in (b"mha1", b"mhm1", b"mhaC")):
                         has_360_atom = True
@@ -1531,7 +1622,6 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
 
             t_buf_mp4 = b""
             if header_buf:
-                MUSIC_TAG_SLICE_CACHE.set(tid, header_buf[:MUSIC_TAG_SLICE_BYTES])
                 if is_mp4:
                     if any(atom in header_buf for atom in (b"mha1", b"mhm1", b"mhaC")):
                         has_360_atom = True
@@ -1923,20 +2013,11 @@ def _music_search_tracks(q, prefers_atmos=False, target_dur=None):
 
     candidates = []
     for t in MUSIC_TRACK_INDEX:
-        s_words = t.get("_search_words")
-        if s_words is None:
+        full_txt = t.get("_search_full_text")
+        if full_txt is None:
             _music_index_keywords(t)
-            s_words = t["_search_words"]
-        hit = False
-        for tok in q_tokens:
-            if tok in s_words or (
-                len(tok) >= 4 and any(tw.startswith(tok) or tok.startswith(tw) for tw in t.get("_search_words_list", []))
-            ):
-                hit = True
-                break
-        if not hit and len(q) >= 4 and q in t.get("_search_full_text", ""):
-            hit = True
-        if hit:
+            full_txt = t.get("_search_full_text", "")
+        if any(tok in full_txt for tok in q_tokens) or (len(q) >= 4 and q in full_txt):
             candidates.append(t)
 
     pool = candidates if candidates else MUSIC_TRACK_INDEX
@@ -2286,18 +2367,24 @@ async def _iter_source_messages(client, chat_id, topic_id=None, start_after_id=0
             await _music_wait_user_flood_lock(owner_id)
             try:
                 await _ensure_connected()
+                await _tg_pace_client(client, base_gap=0.75, stop_check=lambda: MUSIC_STATE["stop_requested"])
+                if MUSIC_STATE["stop_requested"]:
+                    return []
                 fetched = await client.get_messages(chat_id, msg_ids)
+                _tg_mark_client_ok(client, base_gap=0.75)
                 if not isinstance(fetched, list):
                     fetched = [fetched]
                 return sorted(
                     [m for m in fetched if m and not getattr(m, "empty", False)],
                     key=lambda x: x.id,
                 )
-            except FloodWait as fw:
-                await _music_sleep_floodwait(fw.value + 2, owner_id=owner_id)
             except (AuthKeyUnregistered, UserDeactivated):
                 raise
-            except Exception:
+            except Exception as exc:
+                fw_s = _tg_extract_flood_seconds(exc)
+                if fw_s > 0:
+                    await _music_sleep_floodwait(fw_s, owner_id=owner_id, client=client)
+                    continue
                 if attempt == 4:
                     raise
                 await _music_interruptible_sleep(min(30, 2 ** (attempt + 1)))
@@ -2312,6 +2399,9 @@ async def _iter_source_messages(client, chat_id, topic_id=None, start_after_id=0
         cur_offset = 1 if last_id <= 0 else last_id
         try:
             await _ensure_connected()
+            await _tg_pace_client(client, base_gap=0.75, stop_check=lambda: MUSIC_STATE["stop_requested"])
+            if MUSIC_STATE["stop_requested"]:
+                return
             if use_topic_replies:
                 res = await client.invoke(
                     raw.functions.messages.GetReplies(
@@ -2339,13 +2429,15 @@ async def _iter_source_messages(client, chat_id, topic_id=None, start_after_id=0
                         hash=0,
                     )
                 )
+            _tg_mark_client_ok(client, base_gap=0.75)
             transient_errors = 0
-        except FloodWait as fw:
-            await _music_sleep_floodwait(fw.value + 2, owner_id=owner_id)
-            continue
         except (AuthKeyUnregistered, UserDeactivated):
             raise
         except Exception as exc:
+            fw_s = _tg_extract_flood_seconds(exc)
+            if fw_s > 0:
+                await _music_sleep_floodwait(fw_s, owner_id=owner_id, client=client)
+                continue
             err_u = str(exc).upper()
             if use_topic_replies and any(k in err_u for k in ("MSG_ID_INVALID", "TOPIC", "PEER_ID_INVALID")):
                 logger.warning(f"[MusicAddon] GetReplies fallback to GetHistory for {chat_id}/{topic_id}: {exc}")
@@ -2484,6 +2576,7 @@ async def _scan_single_source(client, src, mode="resume"):
     last_seen = start_after_id
     batch_upsert = []
     processed_since_save = 0
+    new_since_dav_rebuild = 0
 
     try:
         async for kind, item in _iter_source_messages(
@@ -2551,12 +2644,16 @@ async def _scan_single_source(client, src, mode="resume"):
             processed_since_save += 1
             if processed_since_save >= 25 or len(batch_upsert) >= 20:
                 if batch_upsert:
+                    new_since_dav_rebuild += len(batch_upsert)
                     await db.bulk_upsert_music_tracks(batch_upsert)
                     batch_upsert.clear()
                 src["resume_offset_id"] = last_seen
                 _music_recalc_source_counts(src)
                 await _music_save_config_safe()
-                _music_rebuild_webdav_map()
+                if new_since_dav_rebuild >= 250:
+                    _music_rebuild_webdav_map()
+                    new_since_dav_rebuild = 0
+                    _music_trim_ram()
                 processed_since_save = 0
                 await asyncio.sleep(0.05)
 
@@ -2605,7 +2702,8 @@ async def run_music_scan_queue(mode="resume", target_source_key=None):
     if not uclient:
         return {"status": "error", "message": "User Telegram session must be connected in Settings to scan channel/group history."}
 
-    sources = (MUSIC_STATE.get("config") or {}).get("sources", [])
+    cfg = MUSIC_STATE.get("config") or {}
+    sources = cfg.get("sources", [])
     queue = [
         s for s in sources
         if s.get("enabled", True) and (not target_source_key or s.get("key") == target_source_key)
@@ -2619,19 +2717,49 @@ async def run_music_scan_queue(mode="resume", target_source_key=None):
             MUSIC_TRACK_INDEX[:] = stored
             _music_sync_memory_structures()
 
+    cfg["scan_wanted"] = True
+    if target_source_key:
+        cfg["scan_target_key"] = target_source_key
+    else:
+        cfg.pop("scan_target_key", None)
+    await _music_save_config_safe(cfg)
+
     MUSIC_STATE["scanning"] = True
     MUSIC_STATE["stop_requested"] = False
 
     async def _runner():
+        import gc
+        nonlocal uclient
         my_task = asyncio.current_task()
         try:
             for src in queue:
                 if MUSIC_STATE["stop_requested"]:
                     break
-                await _scan_single_source(uclient, src, mode=mode)
+                cur_mode = mode
+                for attempt in range(3):
+                    if MUSIC_STATE["stop_requested"]:
+                        break
+                    if not uclient or not getattr(uclient, "is_connected", False):
+                        uclient = await _music_get_history_client()
+                        if not uclient:
+                            await _music_interruptible_sleep(15)
+                            continue
+                    await _scan_single_source(uclient, src, mode=cur_mode)
+                    if src.get("status") != "error" or MUSIC_STATE["stop_requested"]:
+                        break
+                    cur_mode = "resume"
+                    backoff = 15 * (attempt + 1)
+                    logger.warning(f"🔁 [MusicAddon] Retrying {src['key']} in {backoff}s (attempt {attempt + 2}/3)...")
+                    await _music_interruptible_sleep(backoff)
+                gc.collect()
 
-            if not MUSIC_STATE["stop_requested"] and MUSIC_STATE["config"].get("auto_dedupe"):
-                await deduplicate_music_library(delete_from_telegram=True)
+            if not MUSIC_STATE["stop_requested"]:
+                if MUSIC_STATE["config"].get("auto_dedupe"):
+                    await deduplicate_music_library(delete_from_telegram=True)
+                cfg_now = MUSIC_STATE.get("config") or {}
+                cfg_now["scan_wanted"] = False
+                cfg_now.pop("scan_target_key", None)
+                await _music_save_config_safe(cfg_now)
         except asyncio.CancelledError:
             pass
         finally:
@@ -2646,7 +2774,7 @@ async def run_music_scan_queue(mode="resume", target_source_key=None):
     return {"status": "success", "message": f"Scan started ({mode}) for {len(queue)} source(s)."}
 
 
-async def stop_music_scan():
+async def stop_music_scan(preserve_resume=False):
     MUSIC_STATE["stop_requested"] = True
     task = MUSIC_STATE.get("scan_task")
     if task and not task.done():
@@ -2658,6 +2786,11 @@ async def stop_music_scan():
 
     cfg = MUSIC_STATE.get("config") or {}
     changed = False
+    if not preserve_resume:
+        if cfg.get("scan_wanted") or "scan_target_key" in cfg:
+            cfg["scan_wanted"] = False
+            cfg.pop("scan_target_key", None)
+            changed = True
     for src in cfg.get("sources", []):
         if src.get("status") == "scanning":
             src["status"] = "paused"
@@ -2817,10 +2950,19 @@ async def deduplicate_music_library(delete_from_telegram=True):
             by_chat.setdefault(int(r["deleted"]["chat_id"]), []).append(int(r["deleted"]["msg_id"]))
         for cid, mids in by_chat.items():
             for i in range(0, len(mids), 100):
-                try:
-                    await uclient.delete_messages(cid, mids[i:i + 100])
-                except Exception as e:
-                    logger.warning(f"[MusicAddon] Dedupe delete failed in {cid}: {e}")
+                for _try in range(3):
+                    try:
+                        await _tg_pace_client(uclient, base_gap=1.0)
+                        await uclient.delete_messages(cid, mids[i:i + 100])
+                        _tg_mark_client_ok(uclient, base_gap=1.0)
+                        break
+                    except Exception as e:
+                        fw_s = _tg_extract_flood_seconds(e)
+                        if fw_s > 0:
+                            await _music_sleep_floodwait(fw_s, client=uclient)
+                            continue
+                        logger.warning(f"[MusicAddon] Dedupe delete failed in {cid}: {e}")
+                        break
 
     if removed and delete_from_telegram:
         MUSIC_TRACK_INDEX[:] = kept
@@ -2960,10 +3102,25 @@ async def _music_prewarm_preamble(track_id):
     MUSIC_PREWARM_TASKS[tid] = asyncio.create_task(_worker())
 
 
+async def _auto_resume_music_scan(target_source_key=None):
+    for attempt in range(6):
+        await asyncio.sleep(6 if attempt == 0 else 10)
+        cfg = MUSIC_STATE.get("config") or {}
+        if not cfg.get("enabled") or not cfg.get("scan_wanted") or MUSIC_STATE.get("scanning"):
+            return
+        uclient = await _music_get_history_client()
+        if uclient:
+            logger.info("🔄 [MusicAddon] Auto-resuming interrupted background scan...")
+            await run_music_scan_queue(mode="resume", target_source_key=target_source_key)
+            return
+    logger.warning("⚠️ [MusicAddon] Auto-resume skipped: Telegram User Session not ready.")
+
+
 async def init_music_addon_service():
-    """Loads config & cached catalog from MongoDB on boot. Does NOT auto-run full scans unless user triggers it."""
+    """Loads config & cached catalog from MongoDB on boot and auto-resumes interrupted scans."""
     cfg = await db.get_music_addon_config()
     changed = False
+    was_interrupted = False
     if not cfg.get("url_secret"):
         cfg["url_secret"] = os.environ.get("MUSIC_URL_SECRET", "").strip() or secrets.token_hex(6)
         changed = True
@@ -2973,11 +3130,14 @@ async def init_music_addon_service():
     if "auto_scan_new" not in cfg:
         cfg["auto_scan_new"] = True
         changed = True
-    # Reset any source interrupted mid-scan by a previous crash/restart to paused (keeps checkpoint)
     for src in cfg.get("sources", []):
         if src.get("status") == "scanning":
             src["status"] = "paused"
+            was_interrupted = True
             changed = True
+    if was_interrupted and not cfg.get("scan_wanted"):
+        cfg["scan_wanted"] = True
+        changed = True
     if changed:
         await _music_save_config_safe(cfg)
 
@@ -3001,7 +3161,6 @@ async def init_music_addon_service():
     if cfg.get("enabled"):
         MUSIC_STATE["ready"] = True
         await _music_bind_listeners()
-        # Warm peer cache for configured sources silently so streams work immediately after reboot
         uclient = await _music_get_history_client()
         if uclient:
             for src in cfg.get("sources", []):
@@ -3010,9 +3169,10 @@ async def init_music_addon_service():
                 except Exception:
                     pass
         logger.info(f"🎵 [MusicAddon] Ready ({len(cfg['sources'])} source(s)) | /music/{cfg['url_secret']}/manifest.json")
+        if cfg.get("scan_wanted"):
+            asyncio.create_task(_auto_resume_music_scan(cfg.get("scan_target_key")))
     else:
         MUSIC_STATE["ready"] = False
-
 
 # ------------------------------------------------------------------------------
 # Secret Verification, Username/Password Auth & Base URL Helpers
