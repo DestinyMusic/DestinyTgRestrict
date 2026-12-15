@@ -305,6 +305,9 @@ async def _api_tg_stream_handler(request):
 
         virtual_size = global_offset
         virtual_data_offset = 0
+        zip_method = 0
+        zip_comp_size = 0
+        zip_uncomp_size = 0
         zip_idx = request.query.get("zip_idx", "")
         
         # 🟢 FIX: Trigger your virtual concatenator perfectly for .zip AND .zip.001
@@ -333,11 +336,14 @@ async def _api_tg_stream_handler(request):
                                 if track["original_index"] == int(zip_idx):
                                     target_entry = track
                                     break
+                        zip_method = int(target_entry.get("method", 0) or 0)
                         entry = await resolve_specific_zip_entry(zip_read, target_entry)
                         if entry:
                             # 🟢 CRITICAL SPEED FIX: Narrow scope to specific track bytes
-                            virtual_size = entry["comp_size"]  
-                            virtual_data_offset = entry["data_offset"] 
+                            zip_comp_size = int(entry.get("comp_size") or 0)
+                            zip_uncomp_size = int(entry.get("size") or zip_comp_size)
+                            virtual_size = zip_uncomp_size if zip_method == 8 else zip_comp_size
+                            virtual_data_offset = entry["data_offset"]
                             mime_type = mimetypes.guess_type(entry["name"])[0] or "application/octet-stream"
                             
                             # FORCE WEB-COMPATIBLE MIME TYPES
@@ -411,18 +417,12 @@ async def _api_tg_stream_handler(request):
         if request.method == "HEAD":
             return web.Response(status=206 if range_header else 200, headers=headers)
 
-        # Offload external player / browser TG streams to Cloudflare MTProto Worker (keep FFmpeg loopback & splits local)
+        # Offload external player / browser TG streams (single, .001 splits, fake-ZIP splits, STORED & DEFLATE ZIPs)
         is_loopback = (
             request.remote in {"127.0.0.1", "::1"}
             or request.headers.get("X-Internal-Loopback") == "true"
         )
-        if (
-            not is_loopback
-            and request.query.get("no_worker") != "1"
-            and len(parts_map) == 1
-            and not is_zip
-            and virtual_data_offset == 0
-        ):
+        if not is_loopback and request.query.get("no_worker") != "1":
             wp = globals().get("WORKER_POOL") or getattr(__import__("builtins"), "WORKER_POOL", None)
             if wp is not None:
                 try:
@@ -434,6 +434,10 @@ async def _api_tg_stream_handler(request):
                         mime=mime_type,
                         feature="stremio",
                         count_dispatch=(not range_header or start_byte == 0),
+                        parts=parts_map if len(parts_map) > 1 else None,
+                        inner_offset=virtual_data_offset,
+                        compression_method=zip_method,
+                        comp_size=zip_comp_size,
                     )
                     if worker_url:
                         return web.Response(
