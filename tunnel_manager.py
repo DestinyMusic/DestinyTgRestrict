@@ -570,20 +570,23 @@ class TunnelManager:
                     raise RuntimeError(f"cloudflared exited early (code {proc.returncode}). Check tunnel logs.")
                 raise RuntimeError("Timed out waiting for trycloudflare.com URL (35s).")
 
-            # Wait up to 20s for trycloudflare.com DNS + edge routing to go live before exposing URL
-            self._push_log(f"Waiting for DNS propagation: {self._live_url} ...")
-            probe_deadline = time.monotonic() + 20.0
-            probe_timeout = aiohttp.ClientTimeout(total=3)
-            async with aiohttp.ClientSession(timeout=probe_timeout) as session:
-                while time.monotonic() < probe_deadline and proc.returncode is None:
-                    try:
-                        async with session.get(f"{self._live_url}/health") as r:
-                            if r.status < 500:
-                                break
-                    except Exception:
-                        pass
+            # Verify trycloudflare.com DNS actually resolves before declaring the tunnel ready
+            import socket
+            host_only = urlparse(self._live_url).hostname or ""
+            self._push_log(f"Waiting for DNS propagation: {host_only} ...")
+            probe_deadline = time.monotonic() + 25.0
+            dns_ready = False
+            loop = asyncio.get_running_loop()
+            while time.monotonic() < probe_deadline and proc.returncode is None:
+                try:
+                    await loop.getaddrinfo(host_only, 443, type=socket.SOCK_STREAM)
+                    dns_ready = True
+                    break
+                except OSError:
                     await asyncio.sleep(1.5)
 
+            if not dns_ready:
+                self._push_log(f"Warning: {host_only} did not resolve in DNS within 25s; try New URL or ngrok.")
             self._push_log(f"Cloudflare Quick Tunnel ready: {self._live_url}")
         finally:
             if not wait_proc.done():
