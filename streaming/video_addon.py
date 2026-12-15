@@ -3,6 +3,8 @@
 # ==============================================================================
 import asyncio
 import base64
+import ctypes
+import gc
 import gzip
 import hashlib
 import hmac
@@ -10,8 +12,10 @@ import html as _html
 import io
 import json
 import os
+import random
 import re
 import secrets
+import sys
 import time
 from collections import OrderedDict
 from datetime import datetime
@@ -25,9 +29,9 @@ from pyrogram.errors import FloodWait, AuthKeyUnregistered, UserDeactivated
 from pyrogram.handlers import MessageHandler
 
 VIDEO_ADDON_VERSION = "1.0.0"
-VIDEO_FAST_START_BYTES = 8 * 1024 * 1024   # 8 MB Fast-Start RAM cache
-VIDEO_HEAD_SLICE_BYTES = 512 * 1024        # 512 KB header probe cache
-VIDEO_TAIL_SLICE_BYTES = 1024 * 1024       # 1 MB tail cache (MP4 moov / MKV Cues)
+VIDEO_FAST_START_BYTES = 2 * 1024 * 1024 if ("_total_ram_gb" in globals() and _total_ram_gb <= 1.5) else 4 * 1024 * 1024
+VIDEO_HEAD_SLICE_BYTES = 256 * 1024        # 256 KB header probe cache
+VIDEO_TAIL_SLICE_BYTES = 512 * 1024        # 512 KB tail cache (MP4 moov / MKV Cues)
 
 VIDEO_FILE_EXTS = {
     "mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "mts",
@@ -104,8 +108,8 @@ VIDEO_INDEXED_SPLIT_MSGS = set()  # set[(chat_id, msg_id)] for all parts of stit
 VIDEO_SUBTITLES = []              # list[dict]
 VIDEO_SUB_BY_ID = {}              # dict[sub_id, dict]
 VIDEO_SUBS_BY_CANONICAL = {}      # dict[canonical_id, list[dict]]
-VIDEO_SUB_BYTES_CACHE = _VideoLRU(20 if _V_LOW_RAM else 60)
-VIDEO_META_CACHE = {}             # dict[cache_key, dict]
+VIDEO_SUB_BYTES_CACHE = _VideoLRU(12 if _V_LOW_RAM else 30)
+VIDEO_META_CACHE = _VideoLRU(200 if _V_LOW_RAM else 500)
 
 VIDEO_SUBTITLE_EXTS = (".srt", ".vtt", ".ass", ".ssa", ".sub")
 _V_SPLIT_EXTS_RX = r"mkv|mp4|avi|ts|m4v|mov|wmv|webm|flv|m2ts|mts|mpg|mpeg|zip"
@@ -124,9 +128,9 @@ _V_SPLIT_SCAN_WINDOW = 20
 VIDEO_WEBDAV_MAP = {}           # dict[lower_path, item_id]
 VIDEO_WEBDAV_TREE = {}          # nested dict for 4/5-level WebDAV tree
 VIDEO_WEBDAV_DIR_LOOKUP = {}    # dict[lower_path, tuple[str, ...]]
-VIDEO_FAST_START_CACHE = _VideoLRU(2 if _V_LOW_RAM else 4)
-VIDEO_HEAD_CACHE = _VideoLRU(20 if _V_LOW_RAM else 80)
-VIDEO_TAIL_CACHE = _VideoLRU(15 if _V_LOW_RAM else 60)
+VIDEO_FAST_START_CACHE = _VideoLRU(1 if _V_LOW_RAM else 2)
+VIDEO_HEAD_CACHE = _VideoLRU(10 if _V_LOW_RAM else 24)
+VIDEO_TAIL_CACHE = _VideoLRU(8 if _V_LOW_RAM else 16)
 VIDEO_PREWARM_TASKS = {}
 
 _VIDEO_CFG_LOCK = asyncio.Lock()
@@ -161,14 +165,66 @@ async def _video_interruptible_sleep(seconds: float):
         await asyncio.sleep(min(0.5, end_at - time.monotonic()))
 
 
-async def _video_sleep_floodwait(wait_sec: int, owner_id: int = 0):
+_V_FLOOD_RX = re.compile(r"(?:FLOOD(?:_PREMIUM)?|SLOWMODE)_WAIT[_ ](\d+)", re.I)
+try:
+    _V_LIBC_TRIM = ctypes.CDLL("libc.so.6")
+except Exception:
+    _V_LIBC_TRIM = None
+
+
+def _v_extract_flood_seconds(exc) -> int:
+    if "_tg_extract_flood_seconds" in globals():
+        return _tg_extract_flood_seconds(exc)
+    if exc is None:
+        return 0
+    cls_name = type(exc).__name__.lower()
+    if any(k in cls_name for k in ("flood", "slowmode")):
+        for attr in ("value", "x", "seconds"):
+            v = getattr(exc, attr, None)
+            if isinstance(v, (int, float)) and v > 0:
+                return int(v)
+    m = _V_FLOOD_RX.search(str(exc))
+    return int(m.group(1)) if m else 0
+
+
+async def _v_pace_client(client, base_gap: float = 0.75):
+    if "_tg_pace_client" in globals():
+        await _tg_pace_client(client, base_gap=base_gap, stop_check=lambda: VIDEO_STATE["stop_requested"])
+    else:
+        await asyncio.sleep(base_gap * random.uniform(0.85, 1.18))
+
+
+def _v_trim_ram(aggressive: bool = False):
+    try:
+        high_mem = aggressive
+        if not high_mem and "psutil" in globals():
+            high_mem = psutil.virtual_memory().percent >= 76.0
+        if high_mem:
+            VIDEO_FAST_START_CACHE.clear()
+            VIDEO_HEAD_CACHE.clear()
+            VIDEO_TAIL_CACHE.clear()
+            VIDEO_SUB_BYTES_CACHE.clear()
+        gc.collect()
+        if _V_LIBC_TRIM is not None:
+            _V_LIBC_TRIM.malloc_trim(0)
+    except Exception:
+        pass
+
+
+async def _video_sleep_floodwait(wait_sec: int, owner_id: int = 0, client=None):
     wait_sec = max(1, int(wait_sec))
-    unlock_ts = time.time() + wait_sec
+    pad = random.randint(2, 5)
+    total_wait = wait_sec + pad
+    unlock_ts = time.time() + total_wait
+    if client is not None and "_tg_mark_client_flood" in globals():
+        _tg_mark_client_flood(client, wait_sec)
     VIDEO_STATE["flood_wait_until"] = max(VIDEO_STATE.get("flood_wait_until", 0.0), unlock_ts)
     if owner_id and "USER_FLOOD_LOCKS" in globals():
-        USER_FLOOD_LOCKS[owner_id].set_lock(wait_sec)
-    logger.warning(f"⏳ [VideoAddon] FloodWait cooldown for {wait_sec}s...")
-    await _video_interruptible_sleep(wait_sec)
+        USER_FLOOD_LOCKS[owner_id].set_lock(total_wait)
+    if total_wait >= 60:
+        _v_trim_ram(aggressive=True)
+    logger.warning(f"⏳ [VideoAddon] FloodWait cooldown for {total_wait}s (base {wait_sec}s + {pad}s jitter)...")
+    await _video_interruptible_sleep(total_wait)
     if time.time() >= VIDEO_STATE.get("flood_wait_until", 0.0):
         VIDEO_STATE["flood_wait_until"] = 0.0
 
@@ -995,7 +1051,7 @@ async def _resolve_video_metadata(clean_title: str, year=None, media_type: str =
         return cached
     db_cached = await db.get_video_meta_cache(cache_key)
     if db_cached is not None:
-        VIDEO_META_CACHE[cache_key] = db_cached
+        VIDEO_META_CACHE.set(cache_key, db_cached)
         return db_cached
     if cache_key in _VIDEO_META_INFLIGHT:
         return await _VIDEO_META_INFLIGHT[cache_key]
@@ -1123,7 +1179,7 @@ async def _resolve_video_metadata(clean_title: str, year=None, media_type: str =
             slug = hashlib.md5(f"{media_type}:{norm_t}:{year or ''}".encode()).hexdigest()[:12]
             meta["canonical_id"] = f"destiny_{'m' if tmdb_is_movie else 's'}_{slug}"
 
-        VIDEO_META_CACHE[cache_key] = meta
+        VIDEO_META_CACHE.set(cache_key, meta)
         try:
             await db.set_video_meta_cache(cache_key, meta)
         except Exception:
@@ -1397,7 +1453,12 @@ async def _v_gather_split_parts_window(client, chat_id: int, seed_msg, seed_fnam
             if VIDEO_STATE["stop_requested"]:
                 return
             try:
+                await _v_pace_client(client, base_gap=0.75)
+                if VIDEO_STATE["stop_requested"]:
+                    return
                 msgs = await client.get_messages(chat_id, id_list)
+                if "_tg_mark_client_ok" in globals():
+                    _tg_mark_client_ok(client, base_gap=0.75)
                 if not isinstance(msgs, list):
                     msgs = [msgs]
                 for m in msgs:
@@ -1414,9 +1475,11 @@ async def _v_gather_split_parts_window(client, chat_id: int, seed_msg, seed_fnam
                         if sz > 0:
                             parts_by_num[inf[1]] = {"msg_id": int(m.id), "size": sz}
                 return
-            except FloodWait as fw:
-                await _video_sleep_floodwait(fw.value + 1, owner_id=owner_id)
             except Exception as exc:
+                fw_s = _v_extract_flood_seconds(exc)
+                if fw_s > 0:
+                    await _video_sleep_floodwait(fw_s, owner_id=owner_id, client=client)
+                    continue
                 logger.warning(f"[VideoAddon] Split gather failed for {chat_id} near #{seed_msg.id}: {exc}")
                 return
 
@@ -1832,6 +1895,9 @@ async def _v_iter_source_messages(client, chat_id, topic_id=None, start_after_id
             await _video_wait_user_flood_lock(owner_id)
             try:
                 await _ensure_connected()
+                await _v_pace_client(client, base_gap=0.75)
+                if VIDEO_STATE["stop_requested"]:
+                    return []
                 if use_topic_replies:
                     res = await client.invoke(raw.functions.messages.GetReplies(
                         peer=peer, msg_id=int(topic_id), offset_id=int(offset_id),
@@ -1842,12 +1908,16 @@ async def _v_iter_source_messages(client, chat_id, topic_id=None, start_after_id
                         peer=peer, offset_id=int(offset_id), offset_date=0,
                         add_offset=0, limit=int(limit), max_id=0, min_id=0, hash=0,
                     ))
+                if "_tg_mark_client_ok" in globals():
+                    _tg_mark_client_ok(client, base_gap=0.75)
                 return list(getattr(res, "messages", None) or [])
-            except FloodWait as fw:
-                await _video_sleep_floodwait(fw.value + 2, owner_id=owner_id)
             except (AuthKeyUnregistered, UserDeactivated):
                 raise
             except Exception as exc:
+                fw_s = _v_extract_flood_seconds(exc)
+                if fw_s > 0:
+                    await _video_sleep_floodwait(fw_s, owner_id=owner_id, client=client)
+                    continue
                 err_u = str(exc).upper()
                 if use_topic_replies and any(k in err_u for k in ("MSG_ID_INVALID", "TOPIC", "PEER_ID_INVALID")):
                     use_topic_replies = False
@@ -1864,15 +1934,22 @@ async def _v_iter_source_messages(client, chat_id, topic_id=None, start_after_id
             await _video_wait_user_flood_lock(owner_id)
             try:
                 await _ensure_connected()
+                await _v_pace_client(client, base_gap=0.75)
+                if VIDEO_STATE["stop_requested"]:
+                    return []
                 fetched = await client.get_messages(chat_id, msg_ids)
+                if "_tg_mark_client_ok" in globals():
+                    _tg_mark_client_ok(client, base_gap=0.75)
                 if not isinstance(fetched, list):
                     fetched = [fetched]
                 return sorted([m for m in fetched if m and not getattr(m, "empty", False)], key=lambda x: x.id)
-            except FloodWait as fw:
-                await _video_sleep_floodwait(fw.value + 2, owner_id=owner_id)
             except (AuthKeyUnregistered, UserDeactivated):
                 raise
-            except Exception:
+            except Exception as exc:
+                fw_s = _v_extract_flood_seconds(exc)
+                if fw_s > 0:
+                    await _video_sleep_floodwait(fw_s, owner_id=owner_id, client=client)
+                    continue
                 if attempt == 4:
                     raise
                 await _video_interruptible_sleep(min(30, 2 ** (attempt + 1)))
@@ -2190,13 +2267,16 @@ async def _v_scan_single_source(client, src: dict, mode: str = "resume"):
 
             processed += 1
             if processed >= 25 or len(batch_upsert) >= 20:
+                had_new = bool(batch_upsert)
                 if batch_upsert:
                     await db.bulk_upsert_video_items(batch_upsert)
                     batch_upsert.clear()
                 src["resume_offset_id"] = last_seen
                 _v_recalc_source_counts(src)
                 await _video_save_config_safe()
-                _v_sync_memory_structures()
+                if had_new:
+                    _v_sync_memory_structures()
+                    _v_trim_ram()
                 processed = 0
                 await asyncio.sleep(0.05)
 
@@ -2241,7 +2321,8 @@ async def run_video_scan_queue(mode: str = "resume", target_source_key=None):
     if not uclient:
         return {"status": "error", "message": "Connect your Telegram User Session in Settings first."}
 
-    sources = (VIDEO_STATE.get("config") or {}).get("sources", [])
+    cfg = VIDEO_STATE.get("config") or {}
+    sources = cfg.get("sources", [])
     queue = [s for s in sources if s.get("enabled", True) and (not target_source_key or s.get("key") == target_source_key)]
     if not queue:
         return {"status": "error", "message": "No enabled cinema sources to scan."}
@@ -2252,16 +2333,47 @@ async def run_video_scan_queue(mode: str = "resume", target_source_key=None):
             VIDEO_INDEX[:] = stored
             _v_sync_memory_structures()
 
+    cfg["scan_wanted"] = True
+    if target_source_key:
+        cfg["scan_target_key"] = target_source_key
+    else:
+        cfg.pop("scan_target_key", None)
+    await _video_save_config_safe(cfg)
+
     VIDEO_STATE["scanning"] = True
     VIDEO_STATE["stop_requested"] = False
 
     async def _runner():
+        import gc
+        nonlocal uclient
         my_task = asyncio.current_task()
         try:
             for src in queue:
                 if VIDEO_STATE["stop_requested"]:
                     break
-                await _v_scan_single_source(uclient, src, mode=mode)
+                cur_mode = mode
+                for attempt in range(3):
+                    if VIDEO_STATE["stop_requested"]:
+                        break
+                    if not uclient or not getattr(uclient, "is_connected", False):
+                        uclient = await _v_get_history_client()
+                        if not uclient:
+                            await _video_interruptible_sleep(15)
+                            continue
+                    await _v_scan_single_source(uclient, src, mode=cur_mode)
+                    if src.get("status") != "error" or VIDEO_STATE["stop_requested"]:
+                        break
+                    cur_mode = "resume"
+                    backoff = 15 * (attempt + 1)
+                    logger.warning(f"🔁 [VideoAddon] Retrying {src['key']} in {backoff}s (attempt {attempt + 2}/3)...")
+                    await _video_interruptible_sleep(backoff)
+                gc.collect()
+
+            if not VIDEO_STATE["stop_requested"]:
+                cfg_now = VIDEO_STATE.get("config") or {}
+                cfg_now["scan_wanted"] = False
+                cfg_now.pop("scan_target_key", None)
+                await _video_save_config_safe(cfg_now)
         except asyncio.CancelledError:
             pass
         finally:
@@ -2276,7 +2388,7 @@ async def run_video_scan_queue(mode: str = "resume", target_source_key=None):
     return {"status": "success", "message": f"Cinema scan started ({mode}) for {len(queue)} source(s)."}
 
 
-async def stop_video_scan():
+async def stop_video_scan(preserve_resume=False):
     VIDEO_STATE["stop_requested"] = True
     task = VIDEO_STATE.get("scan_task")
     if task and not task.done():
@@ -2286,6 +2398,9 @@ async def stop_video_scan():
         except Exception:
             pass
     cfg = VIDEO_STATE.get("config") or {}
+    if not preserve_resume:
+        cfg["scan_wanted"] = False
+        cfg.pop("scan_target_key", None)
     for s in cfg.get("sources", []):
         if s.get("status") == "scanning":
             s["status"] = "paused"
@@ -2298,7 +2413,6 @@ async def stop_video_scan():
     VIDEO_STATE["flood_wait_until"] = 0.0
     VIDEO_STATE["scan_task"] = None
     return {"status": "success", "message": "Cinema scan paused and checkpoint saved."}
-
 
 async def _video_re_enrich_unmatched():
     """Re-runs TMDB/AniList lookups on all currently unmatched videos (after adding a TMDB key)."""
@@ -2457,9 +2571,24 @@ async def _v_bind_listeners():
             VIDEO_STATE["handlers_bound"].add(key)
 
 
+async def _auto_resume_video_scan(target_source_key=None):
+    for attempt in range(6):
+        await asyncio.sleep(8 if attempt == 0 else 10)
+        cfg = VIDEO_STATE.get("config") or {}
+        if not cfg.get("enabled") or not cfg.get("scan_wanted") or VIDEO_STATE.get("scanning"):
+            return
+        uclient = await _v_get_history_client()
+        if uclient:
+            logger.info("🔄 [VideoAddon] Auto-resuming interrupted background scan...")
+            await run_video_scan_queue(mode="resume", target_source_key=target_source_key)
+            return
+    logger.warning("⚠️ [VideoAddon] Auto-resume skipped: Telegram User Session not ready.")
+
+
 async def init_video_addon_service():
     cfg = await db.get_video_addon_config()
     changed = False
+    was_interrupted = False
     if not cfg.get("url_secret"):
         cfg["url_secret"] = os.environ.get("VIDEO_URL_SECRET", "").strip() or secrets.token_hex(6)
         changed = True
@@ -2475,7 +2604,11 @@ async def init_video_addon_service():
     for s in cfg.get("sources", []):
         if s.get("status") == "scanning":
             s["status"] = "paused"
+            was_interrupted = True
             changed = True
+    if was_interrupted and not cfg.get("scan_wanted"):
+        cfg["scan_wanted"] = True
+        changed = True
     if changed:
         await _video_save_config_safe(cfg)
 
@@ -2503,6 +2636,8 @@ async def init_video_addon_service():
     VIDEO_STATE["ready"] = True
     await _v_bind_listeners()
     logger.info(f"🎬 [VideoAddon] Ready ({len(cfg['sources'])} source(s)) | /stremio/{cfg['url_secret']}/manifest.json")
+    if cfg.get("scan_wanted"):
+        asyncio.create_task(_auto_resume_video_scan(cfg.get("scan_target_key")))
 
 
 # ------------------------------------------------------------------------------
@@ -3829,7 +3964,7 @@ async def _api_video_backup_restore(request):
         VIDEO_META_CACHE.clear()
         for d in meta_cache_docs:
             if isinstance(d, dict) and d.get("key") and isinstance(d.get("meta"), dict):
-                VIDEO_META_CACHE[str(d["key"])] = d["meta"]
+                VIDEO_META_CACHE.set(str(d["key"]), d["meta"])
     
     restored_subs = parsed.get("subtitles")
     if isinstance(restored_subs, list) and restored_subs:
