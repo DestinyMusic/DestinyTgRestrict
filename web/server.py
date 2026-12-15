@@ -11,7 +11,7 @@ import hmac
 import json
 import secrets
 import re
-from urllib.parse import urlencode
+from urllib.parse import urlencode, unquote
 
 WEB_AUTH_COOKIE = "web_auth"
 WEB_SESSION_TTL = 12 * 60 * 60
@@ -1616,7 +1616,7 @@ async def _api_sos_handler(request):
             "total_bytes": bytes_combined,
             "recv_bytes": bytes_recv_total,
             "sent_bytes": bytes_sent_total,
-            "active_streams": len(GLOBAL_NETWORK_STATS.get("active", {}))
+            "active_streams": _live_active_count()
         },
         "workers_online": worker_bots_count
     })
@@ -2174,24 +2174,477 @@ async def _api_save_worker_tokens(request):
     
     return web.json_response({"status": "success", "message": f"Saved {len(stream_tokens)} Stream Bots and {len(task_tokens)} Task Bots. Pools reloading."})
 
+# ==============================================================================
+# --- LIVE ACTIVITY & STREAM MONITOR (SESSION COALESCING + CLIENT AUDITING) ---
+# ==============================================================================
+LIVE_ACTIVITY_STORE = {
+    "active": {},   # dict[session_key, dict]
+    "recent": [],   # list[dict], newest first, max 80, 24h retention
+}
+_LIVE_GRACE_SECONDS = 45.0
+_LIVE_RECENT_MERGE_WINDOW = 600.0
+_LIVE_RECENT_TTL = 86400.0
+_LIVE_RECENT_MAX = 80
+_LIVE_AUDIO_EXTS = (".flac", ".dsf", ".dff", ".alac", ".m4a", ".mp3", ".wav", ".aac", ".opus", ".ogg", ".mka", ".ac3", ".eac3", ".dts", ".wv", ".ape")
+_LIVE_SKIP_EXTS = (".json", ".xml", ".nfo", ".jpg", ".jpeg", ".png", ".webp", ".svg", ".ico", ".srt", ".vtt", ".ass", ".lrc", ".m3u", ".m3u8", ".txt", ".js", ".css")
+
+
+def _live_detect_client(request) -> str:
+    # OpenSubsonic clients explicitly report their app name via ?c=
+    sub_client = (request.query.get("c") or "").strip()
+    ua = (request.headers.get("User-Agent") or "").strip()
+    ua_l = ua.lower()
+
+    os_tag = ""
+    if "android tv" in ua_l or "googletv" in ua_l or "smarttv" in ua_l or "aft" in ua_l:
+        os_tag = "Android TV"
+    elif "android" in ua_l:
+        os_tag = "Android"
+    elif "ipad" in ua_l:
+        os_tag = "iPadOS"
+    elif "iphone" in ua_l or "ios" in ua_l or "cfnetwork" in ua_l or "darwin" in ua_l:
+        os_tag = "iOS"
+    elif "windows" in ua_l:
+        os_tag = "Windows"
+    elif "mac os" in ua_l or "macintosh" in ua_l:
+        os_tag = "macOS"
+    elif "linux" in ua_l:
+        os_tag = "Linux"
+
+    if sub_client:
+        app_name = sub_client[:28]
+        return f"{app_name} ({os_tag})" if os_tag and os_tag.lower() not in app_name.lower() else app_name
+
+    app_rules = (
+        ("resonada", "Resonada"),
+        ("bitchord", "BitChord"),
+        ("laya", "Laya"),
+        ("stremio", "Stremio"),
+        ("nuvio", "Nuvio"),
+        ("infuse", "Infuse"),
+        ("vidhub", "VidHub"),
+        ("symfonium", "Symfonium"),
+        ("poweramp", "Poweramp"),
+        ("musicolet", "Musicolet"),
+        ("feishin", "Feishin"),
+        ("amperfy", "Amperfy"),
+        ("tempo", "Tempo"),
+        ("kodi", "Kodi"),
+        ("xbmc", "Kodi"),
+        ("libvlc", "VLC"),
+        ("vlc", "VLC"),
+        ("libmpv", "mpv"),
+        ("mpv", "mpv"),
+        ("mxplayer", "MX Player"),
+        ("outplayer", "Outplayer"),
+        ("nova", "Nova Player"),
+        ("exoplayer", "ExoPlayer"),
+        ("media3", "Android Media3"),
+        ("applecoremedia", "Apple Media"),
+        ("avfoundation", "Apple Media"),
+        ("lavf", "FFmpeg Player"),
+        ("ffmpeg", "FFmpeg"),
+        ("edg/", "Edge"),
+        ("firefox/", "Firefox"),
+        ("chrome/", "Chrome"),
+        ("safari/", "Safari"),
+        ("dart/", "Mobile App"),
+        ("okhttp", "Android App"),
+        ("dalvik", "Android App"),
+    )
+    app_name = "Media Client"
+    for needle, label in app_rules:
+        if needle in ua_l:
+            app_name = label
+            break
+    return f"{app_name} ({os_tag})" if os_tag and os_tag.lower() not in app_name.lower() else app_name
+
+
+def _live_extract_ip_country(request):
+    ip = (
+        request.headers.get("CF-Connecting-IP")
+        or request.headers.get("X-Forwarded-For", "").split(",")[0]
+        or request.remote
+        or "unknown"
+    ).strip()
+    country = (
+        request.headers.get("CF-IPCountry")
+        or request.headers.get("X-Country-Code")
+        or ""
+    ).strip().upper()
+    if not country:
+        if ip.startswith(("127.", "10.", "192.168.", "::1")) or re.match(r"^172\.(1[6-9]|2\d|3[01])\.", ip):
+            country = "LAN"
+        else:
+            country = "--"
+    return ip, country
+
+
+def _live_extract_auth_user(request, category: str):
+    auth_hdr = request.headers.get("Authorization", "")
+    if auth_hdr.lower().startswith("basic "):
+        try:
+            decoded = base64.b64decode(auth_hdr.split(" ", 1)[1].strip()).decode("utf-8", errors="ignore")
+            uname = decoded.split(":", 1)[0].strip()
+            if uname:
+                return uname
+        except Exception:
+            pass
+    sub_u = (request.query.get("u") or "").strip()
+    if sub_u:
+        return sub_u
+    auth_uid = request.get("authenticated_user_id")
+    if auth_uid:
+        return str(auth_uid)
+    if category == "music" and "MUSIC_STATE" in globals():
+        owner = MUSIC_STATE.get("owner_user_id")
+        if owner:
+            return str(owner)
+    if category == "stremio" and "VIDEO_STATE" in globals():
+        owner = VIDEO_STATE.get("owner_user_id")
+        if owner:
+            return str(owner)
+    return "Owner"
+
+
+def _live_classify_request(request):
+    """Returns metadata dict for real media stream requests, or None for non-stream/API traffic."""
+    if request.method != "GET":
+        return None
+    if request.remote in {"127.0.0.1", "::1"} and request.headers.get("X-Internal-Loopback") == "true":
+        return None
+
+    path = request.path or ""
+    path_l = path.lower()
+    if any(path_l.endswith(ext) for ext in _LIVE_SKIP_EXTS):
+        return None
+
+    protocol = None
+    category = None
+    media_type = "video"
+    filename = ""
+    quality = ""
+    media_key = ""
+
+    if "/rest/stream" in path_l or "/rest/download" in path_l:
+        protocol, category, media_type = "OpenSubsonic", "music", "audio"
+        tid = (request.query.get("id") or "").strip()
+        media_key = tid or path
+        if tid and "MUSIC_TRACK_BY_ID" in globals():
+            tr = MUSIC_TRACK_BY_ID.get(tid)
+            if isinstance(tr, dict):
+                artist = (tr.get("artist") or "").strip()
+                title = (tr.get("title") or tr.get("fileName") or tid).strip()
+                filename = f"{artist} - {title}" if artist and artist.lower() != "unknown artist" else title
+                quality = (tr.get("quality") or tr.get("format") or "").strip()
+        if not filename:
+            filename = f"Track {tid}" if tid else "OpenSubsonic Stream"
+
+    elif path_l.startswith("/music/") and "/dav/" in path_l and not path_l.endswith("/"):
+        protocol, category, media_type = "Music WebDAV", "music", "audio"
+        raw_name = unquote(path.rsplit("/", 1)[-1]).strip()
+        filename = raw_name or "Music WebDAV Stream"
+        media_key = raw_name.lower()
+        if "MUSIC_WEBDAV_MAP" in globals():
+            dav_rel = unquote(path.split("/dav/", 1)[-1]).strip("/")
+            tr = MUSIC_WEBDAV_MAP.get(dav_rel)
+            if isinstance(tr, dict):
+                artist = (tr.get("artist") or "").strip()
+                title = (tr.get("title") or raw_name).strip()
+                filename = f"{artist} - {title}" if artist and artist.lower() != "unknown artist" else title
+                quality = (tr.get("quality") or tr.get("format") or "").strip()
+                media_key = str(tr.get("id") or media_key)
+
+    elif path_l.startswith("/music/") and any(seg in path_l for seg in ("/stream/", "/play/", "/track/")):
+        protocol, category, media_type = "Music Addon", "music", "audio"
+        seg = unquote(path.rsplit("/", 1)[-1]).strip()
+        tid = seg.rsplit(".", 1)[0] if "." in seg else seg
+        media_key = tid or seg
+        if "MUSIC_TRACK_BY_ID" in globals():
+            tr = MUSIC_TRACK_BY_ID.get(tid) or MUSIC_TRACK_BY_ID.get(seg)
+            if isinstance(tr, dict):
+                artist = (tr.get("artist") or "").strip()
+                title = (tr.get("title") or tr.get("fileName") or seg).strip()
+                filename = f"{artist} - {title}" if artist and artist.lower() != "unknown artist" else title
+                quality = (tr.get("quality") or tr.get("format") or "").strip()
+        if not filename:
+            filename = seg or "Music Stream"
+
+    elif path_l.startswith("/stremio/") and "/dav/" in path_l and not path_l.endswith("/"):
+        protocol, category, media_type = "Stremio WebDAV", "stremio", "video"
+        raw_name = unquote(path.rsplit("/", 1)[-1]).strip()
+        filename = raw_name or "Cinema WebDAV Stream"
+        media_key = raw_name.lower()
+
+    elif path_l.startswith("/stremio/") and any(seg in path_l for seg in ("/play/", "/video/", "/file/", "/media/")):
+        protocol, category, media_type = "Stremio", "stremio", "video"
+        seg = unquote(path.rsplit("/", 1)[-1]).strip()
+        vid = seg.rsplit(".", 1)[0] if "." in seg else seg
+        media_key = vid or seg
+        if "VIDEO_BY_ID" in globals():
+            vi = VIDEO_BY_ID.get(vid) or VIDEO_BY_ID.get(seg)
+            if isinstance(vi, dict):
+                title = (vi.get("title") or vi.get("file_name") or seg).strip()
+                s_num, e_num = vi.get("season"), vi.get("episode")
+                if s_num is not None and e_num is not None:
+                    title = f"{title} S{int(s_num):02d}E{int(e_num):02d}"
+                filename = title
+                quality = (vi.get("resolution") or vi.get("quality") or "").strip()
+        if not filename:
+            filename = seg or "Stremio Stream"
+
+    elif path_l in {"/api/stream", "/api/tg_stream", "/api/direct_stream"}:
+        category = "theater"
+        protocol = "External Player" if request.query.get("sig") else "Media Theater"
+        link_ref = (request.query.get("link") or request.query.get("url") or "").strip()
+        zip_idx = (request.query.get("zip_idx") or "").strip()
+        media_key = f"{link_ref}|{zip_idx}" if link_ref else path_l
+        if link_ref and not link_ref.startswith(("https://t.me/", "http://t.me/", "https://telegram.me/")):
+            filename = unquote(link_ref.split("?", 1)[0].rsplit("/", 1)[-1]) or "Direct Stream"
+        else:
+            filename = "Telegram Media Stream"
+        if filename.lower().endswith(_LIVE_AUDIO_EXTS):
+            media_type = "audio"
+
+    if not protocol:
+        return None
+
+    owner_uid = request.get("authenticated_user_id")
+    if not owner_uid:
+        if category == "music" and "MUSIC_STATE" in globals():
+            owner_uid = MUSIC_STATE.get("owner_user_id") or 0
+        elif category == "stremio" and "VIDEO_STATE" in globals():
+            owner_uid = VIDEO_STATE.get("owner_user_id") or 0
+        else:
+            owner_uid = ADMINS[0] if ADMINS else 0
+
+    return {
+        "protocol": protocol,
+        "category": category,
+        "media_type": media_type,
+        "filename": filename,
+        "quality": quality,
+        "media_key": media_key or filename.lower(),
+        "owner_uid": str(owner_uid),
+        "user_label": _live_extract_auth_user(request, category),
+    }
+
+
+def _live_estimate_bytes(request, response) -> int:
+    if response is None:
+        return 0
+    try:
+        cr = response.headers.get("Content-Range", "")
+        if cr.lower().startswith("bytes ") and "-" in cr:
+            span = cr.split(" ", 1)[1].split("/", 1)[0]
+            s_str, e_str = span.split("-", 1)
+            val = int(e_str) - int(s_str) + 1
+            if val > 0:
+                return val
+        cl = response.headers.get("Content-Length")
+        if cl and str(cl).isdigit():
+            return int(cl)
+    except Exception:
+        pass
+    return 0
+
+
+def _live_retire_session(skey: str, session: dict, now: float):
+    LIVE_ACTIVITY_STORE["active"].pop(skey, None)
+    # Ignore empty/failed zero-request shells
+    if session.get("requests", 0) <= 0:
+        return
+    entry = {
+        "session_key": skey,
+        "user_id": session.get("user_id", ""),
+        "user_label": session.get("user_label", "Owner"),
+        "filename": session.get("filename", "Media"),
+        "quality": session.get("quality", ""),
+        "protocol": session.get("protocol", "Stream"),
+        "category": session.get("category", "theater"),
+        "media_type": session.get("media_type", "video"),
+        "device": session.get("device", "Media Client"),
+        "ip": session.get("ip", ""),
+        "country": session.get("country", "--"),
+        "start_time": session.get("start_time", now),
+        "end_time": session.get("last_seen", now),
+        "duration_sec": max(1, int(session.get("last_seen", now) - session.get("start_time", now))),
+        "bytes_sent": int(session.get("bytes_sent", 0)),
+        "requests": int(session.get("requests", 1)),
+    }
+    recent = LIVE_ACTIVITY_STORE["recent"]
+    # Merge with an existing recent entry for the same IP + protocol + media within 10 minutes
+    for idx, old in enumerate(recent):
+        if old.get("session_key") == skey and (entry["end_time"] - old.get("end_time", 0)) <= _LIVE_RECENT_MERGE_WINDOW:
+            entry["start_time"] = min(old.get("start_time", entry["start_time"]), entry["start_time"])
+            entry["bytes_sent"] += int(old.get("bytes_sent", 0))
+            entry["requests"] += int(old.get("requests", 0))
+            entry["duration_sec"] = max(1, int(entry["end_time"] - entry["start_time"]))
+            if not entry["quality"] and old.get("quality"):
+                entry["quality"] = old["quality"]
+            recent.pop(idx)
+            break
+    recent.insert(0, entry)
+    if len(recent) > _LIVE_RECENT_MAX:
+        del recent[_LIVE_RECENT_MAX:]
+
+
+def _live_sweep_sessions(now: float = None):
+    now = now or time.time()
+    for skey, sess in list(LIVE_ACTIVITY_STORE["active"].items()):
+        open_c = int(sess.get("open_conns", 0))
+        idle_s = now - float(sess.get("last_seen", now))
+        # Retire idle sessions after grace window, or stale stuck sockets after 2h
+        if (open_c <= 0 and idle_s >= _LIVE_GRACE_SECONDS) or idle_s >= 7200:
+            _live_retire_session(skey, sess, now)
+    cutoff = now - _LIVE_RECENT_TTL
+    LIVE_ACTIVITY_STORE["recent"][:] = [
+        r for r in LIVE_ACTIVITY_STORE["recent"] if float(r.get("end_time", 0)) >= cutoff
+    ][:_LIVE_RECENT_MAX]
+
+
+def _live_active_count() -> int:
+    _live_sweep_sessions()
+    return len(LIVE_ACTIVITY_STORE["active"])
+
+
+@web.middleware
+async def _stream_activity_middleware(request, handler):
+    meta = _live_classify_request(request)
+    if meta is None:
+        return await handler(request)
+
+    now = time.time()
+    ip, country = _live_extract_ip_country(request)
+    client_app = _live_detect_client(request)
+    skey = f"{ip}|{meta['protocol']}|{meta['media_key']}"
+
+    # If this exact client app switched to a new track/movie, retire its earlier idle session (>8s old)
+    for other_key, other in list(LIVE_ACTIVITY_STORE["active"].items()):
+        if (
+            other_key != skey
+            and other.get("ip") == ip
+            and other.get("protocol") == meta["protocol"]
+            and other.get("device") == client_app
+            and int(other.get("open_conns", 0)) <= 0
+            and (now - float(other.get("last_seen", now))) >= 8.0
+        ):
+            _live_retire_session(other_key, other, now)
+
+    sess = LIVE_ACTIVITY_STORE["active"].get(skey)
+    is_new = sess is None
+    if is_new:
+        sess = {
+            "session_key": skey,
+            "user_id": meta["owner_uid"],
+            "user_label": meta["user_label"],
+            "filename": meta["filename"],
+            "quality": meta["quality"],
+            "protocol": meta["protocol"],
+            "category": meta["category"],
+            "media_type": meta["media_type"],
+            "device": client_app,
+            "ip": ip,
+            "country": country,
+            "start_time": now,
+            "last_seen": now,
+            "open_conns": 0,
+            "bytes_sent": 0,
+            "requests": 0,
+        }
+        LIVE_ACTIVITY_STORE["active"][skey] = sess
+
+    sess["open_conns"] = int(sess.get("open_conns", 0)) + 1
+    sess["last_seen"] = now
+    if meta["user_label"] and sess.get("user_label") in ("Owner", ""):
+        sess["user_label"] = meta["user_label"]
+
+    response = None
+    succeeded = False
+    try:
+        response = await handler(request)
+        if response is not None and response.status in (200, 206):
+            succeeded = True
+            sess["requests"] = int(sess.get("requests", 0)) + 1
+            sess["bytes_sent"] = int(sess.get("bytes_sent", 0)) + _live_estimate_bytes(request, response)
+        return response
+    except (asyncio.CancelledError, ConnectionResetError):
+        succeeded = True
+        sess["requests"] = int(sess.get("requests", 0)) + 1
+        raise
+    finally:
+        end_now = time.time()
+        sess["open_conns"] = max(0, int(sess.get("open_conns", 1)) - 1)
+        sess["last_seen"] = end_now
+
+        # For Media Theater /tg_stream, adopt the real resolved filename from GLOBAL_NETWORK_STATS if available
+        if meta["category"] == "theater" and sess.get("filename") in ("Telegram Media Stream", "Direct Stream"):
+            try:
+                pool_entries = list(GLOBAL_NETWORK_STATS.get("active", {}).values()) + list(GLOBAL_NETWORK_STATS.get("recent", [])[:5])
+                for gs in pool_entries:
+                    if gs.get("ip") == ip and gs.get("filename") and abs(float(gs.get("start_time", 0)) - now) < 30:
+                        fn = str(gs["filename"]).strip()
+                        if fn:
+                            sess["filename"] = fn
+                            if fn.lower().endswith(_LIVE_AUDIO_EXTS):
+                                sess["media_type"] = "audio"
+                            break
+            except Exception:
+                pass
+
+        if not succeeded and is_new and int(sess.get("requests", 0)) <= 0 and int(sess.get("open_conns", 0)) <= 0:
+            LIVE_ACTIVITY_STORE["active"].pop(skey, None)
+
+
 async def _api_network_stats(request):
     uid = request["authenticated_user_id"]
-        
-    # 🟢 PRIVACY FIX: Filter streams so normal users only see their own!
     is_admin = await db.is_user_admin(uid)
-    active_list = list(GLOBAL_NETWORK_STATS["active"].values())
-    recent_list = GLOBAL_NETWORK_STATS["recent"]
+    now = time.time()
+    _live_sweep_sessions(now)
 
-    if not is_admin:
-        active_list = [s for s in active_list if str(s.get("user_id", "")) == str(uid)]
-        recent_list = [s for s in recent_list if str(s.get("user_id", "")) == str(uid)]
-        
+    active_list = []
+    for s in sorted(LIVE_ACTIVITY_STORE["active"].values(), key=lambda x: x.get("last_seen", 0), reverse=True):
+        if not is_admin and str(s.get("user_id", "")) != str(uid):
+            continue
+        item = dict(s)
+        item["state"] = "streaming" if int(s.get("open_conns", 0)) > 0 else "buffered"
+        item["duration_sec"] = max(1, int(now - float(s.get("start_time", now))))
+        active_list.append(item)
+
+    recent_list = []
+    for r in LIVE_ACTIVITY_STORE["recent"]:
+        if not is_admin and str(r.get("user_id", "")) != str(uid):
+            continue
+        recent_list.append(dict(r))
+
+    total_bytes_24h = sum(int(x.get("bytes_sent", 0)) for x in active_list) + sum(int(x.get("bytes_sent", 0)) for x in recent_list)
+    stream_bots = len(USER_STREAM_BOTS.get(uid, []))
+    task_bots = len(USER_TASK_BOTS.get(uid, []))
+
     return web.json_response({
         "status": "success",
         "active": active_list,
         "recent": recent_list,
-        "worker_bots_count": len(USER_STREAM_BOTS.get(uid, [])) + len(USER_TASK_BOTS.get(uid, []))
+        "total_bytes_24h": total_bytes_24h,
+        "stream_bots_count": stream_bots,
+        "task_bots_count": task_bots,
+        "worker_bots_count": stream_bots + task_bots,
+        "can_clear": is_admin,
     })
+
+
+async def _api_network_clear(request):
+    uid = request["authenticated_user_id"]
+    is_admin = await db.is_user_admin(uid)
+    if is_admin:
+        LIVE_ACTIVITY_STORE["recent"].clear()
+        if "GLOBAL_NETWORK_STATS" in globals() and isinstance(GLOBAL_NETWORK_STATS.get("recent"), list):
+            GLOBAL_NETWORK_STATS["recent"].clear()
+    else:
+        LIVE_ACTIVITY_STORE["recent"][:] = [
+            r for r in LIVE_ACTIVITY_STORE["recent"] if str(r.get("user_id", "")) != str(uid)
+        ]
+    return web.json_response({"status": "success", "message": "Stream history cleared."})
 
 # --- NEW: STEALTH IMAGE PROXY TO BYPASS HUGGINGFACE & TMDB ---
 async def _api_bg_proxy(request):
@@ -3450,7 +3903,7 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
     # 🟢 FIX: 500MB Payload Limit for High-Res Audio/Thumbnails
     app_web = web.Application(
         client_max_size=1024**2 * 500,
-        middlewares=[_api_diagnostics_middleware, _web_auth_middleware],
+        middlewares=[_api_diagnostics_middleware, _web_auth_middleware, _stream_activity_middleware],
     )
     
     # Core & Dashboard
@@ -3465,6 +3918,7 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
     app_web.router.add_get("/api/logs", _api_logs_handler)
     app_web.router.add_get("/api/logs/download", _api_download_log_handler)
     app_web.router.add_get("/api/network", _api_network_stats)
+    app_web.router.add_post("/api/network/clear", _api_network_clear)
     app_web.router.add_get("/api/sos", _api_sos_handler)
     app_web.router.add_get("/api/speedtest", _api_speedtest_handler)
     
