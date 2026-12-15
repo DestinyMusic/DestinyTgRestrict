@@ -23,7 +23,7 @@ def _fetch_upstream_from_db():
         raw_uris = os.environ.get("DB_URI") or os.environ.get("DATABASE") or ""
         uris = [u.strip() for u in raw_uris.replace(",", " ").split() if u.strip()]
         if not uris:
-            return None, None, None
+            return None, None, None, None
 
         db_name = os.environ.get("DB_NAME", "DestinyTgRestrict").strip() or "DestinyTgRestrict"
         client = MongoClient(
@@ -64,7 +64,13 @@ def _load_saved_build_hashes() -> dict:
                 return data
         except Exception:
             pass
-    return {}
+    # First run on a fresh install/image: snapshot what is currently built/installed
+    baseline = {
+        "requirements": _file_sha256("requirements.txt"),
+        "dockerfile": _file_sha256("Dockerfile"),
+    }
+    _save_build_hashes(baseline["requirements"], baseline["dockerfile"])
+    return baseline
 
 
 def _save_build_hashes(req_hash, docker_hash):
@@ -76,6 +82,81 @@ def _save_build_hashes(req_hash, docker_hash):
     except Exception:
         pass
 
+
+def get_pending_build_changes() -> dict:
+    """Compares current on-disk requirements.txt & Dockerfile against last actually built/installed hashes."""
+    installed = _load_saved_build_hashes()
+    cur_req = _file_sha256("requirements.txt")
+    cur_docker = _file_sha256("Dockerfile")
+    return {
+        "requirements": bool(cur_req and installed.get("requirements") != cur_req),
+        "dockerfile": bool(cur_docker and installed.get("dockerfile") and installed.get("dockerfile") != cur_docker),
+    }
+
+
+def _apply_build_actions(with_build: bool, installed: dict, new_short: str):
+    """
+    Checks current on-disk requirements.txt & Dockerfile against last *installed* hashes.
+    Returns (ok: bool, did_work: bool, notes: list[str], error_msg: str)
+    """
+    cur_req = _file_sha256("requirements.txt")
+    cur_docker = _file_sha256("Dockerfile")
+    reqs_changed = bool(cur_req and installed.get("requirements") != cur_req)
+    docker_changed = bool(cur_docker and installed.get("dockerfile") and installed.get("dockerfile") != cur_docker)
+    if cur_docker and not installed.get("dockerfile"):
+        installed["dockerfile"] = cur_docker
+        _save_build_hashes(installed.get("requirements"), installed.get("dockerfile"))
+
+    notes = []
+    did_work = False
+    in_docker = os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
+    pip_timeout = int(os.environ.get("PIP_INSTALL_TIMEOUT", "600"))
+
+    if not with_build:
+        # Never overwrite installed hashes on No-Build pulls so a later With-Build still catches them
+        if reqs_changed or docker_changed:
+            pending = ", ".join(x for x, f in (("requirements.txt", reqs_changed), ("Dockerfile", docker_changed)) if f)
+            notes.append(f"⏭️ Skipped build ({pending} pending — click Update With Build when ready)")
+        return True, False, notes, ""
+
+    if reqs_changed:
+        try:
+            pip_proc = srun(
+                [sys.executable, "-m", "pip", "install", "--no-cache-dir", "-q", "-r", "requirements.txt"],
+                capture_output=True, text=True, timeout=pip_timeout,
+            )
+            if pip_proc.returncode != 0:
+                err_tail = (pip_proc.stderr or pip_proc.stdout or "").strip()[-400:]
+                return False, False, notes, f"Code at {new_short}, but pip install failed:\n{err_tail}"
+            installed["requirements"] = cur_req
+            _save_build_hashes(installed.get("requirements"), installed.get("dockerfile"))
+            notes.append("📦 Installed updated requirements.txt")
+            did_work = True
+        except TimeoutExpired:
+            return False, False, notes, f"Code at {new_short}, but pip install timed out ({pip_timeout}s)."
+
+    if docker_changed:
+        webhook_url = get_deploy_webhook()
+        if webhook_url:
+            try:
+                code = _trigger_deploy_webhook(webhook_url)
+                installed["dockerfile"] = cur_docker
+                _save_build_hashes(installed.get("requirements"), installed.get("dockerfile"))
+                notes.append(f"🐳 Dockerfile changed — triggered rebuild webhook (HTTP {code})")
+                did_work = True
+            except Exception as exc:
+                notes.append(f"⚠️ Dockerfile changed — webhook failed ({exc}); manual Docker rebuild needed")
+        elif in_docker:
+            notes.append("⚠️ Dockerfile changed — rebuild Docker image manually for OS/ENV updates")
+        else:
+            installed["dockerfile"] = cur_docker
+            _save_build_hashes(installed.get("requirements"), installed.get("dockerfile"))
+            notes.append("ℹ️ Dockerfile changed (local install — verify any new apt packages manually)")
+
+    if not reqs_changed and not docker_changed:
+        notes.append("⚡ No requirements/Docker changes — fast code restart")
+
+    return True, did_work, notes, ""
 
 def _trigger_deploy_webhook(url: str):
     req = urllib.request.Request(
@@ -164,8 +245,18 @@ def run_git_update(repo_override=None, branch_override=None, with_build=None):
 
     remote_full = remote_lines[0].split()[0].strip()
 
-    # 2. If already on the exact same commit, return immediately without restarting!
+    installed_hashes = _load_saved_build_hashes()
+
+    # 2. Even if already on the latest commit, still execute pending builds when With Build is clicked
     if old_full != "unknown" and old_full == remote_full:
+        if with_build:
+            pending = get_pending_build_changes()
+            if pending["requirements"] or pending["dockerfile"]:
+                b_ok, did_work, b_notes, b_err = _apply_build_actions(True, installed_hashes, old_short)
+                if not b_ok:
+                    return False, False, b_err, old_short, old_short, ""
+                summary = f"Code up to date ({old_short}) | " + " • ".join(b_notes)
+                return True, (not did_work), summary, old_short, old_short, ""
         return True, True, f"Already up to date! ({old_short}: {old_msg})", old_short, old_short, ""
 
     # 3. New commits found — back up local config files and pull shallow snapshot
@@ -192,10 +283,6 @@ def run_git_update(repo_override=None, branch_override=None, with_build=None):
         "*.session\n*.session*\n*.log\n*.txt\nvenv/\n__pycache__/\ndownloads_*/\n",
         encoding="utf-8",
     )
-
-    saved_hashes = _load_saved_build_hashes()
-    old_req_hash = _file_sha256("requirements.txt") or saved_hashes.get("requirements")
-    old_docker_hash = _file_sha256("Dockerfile") or saved_hashes.get("dockerfile")
 
     srun(["git", "config", "core.fsync", "none"], capture_output=True, text=True, env=git_env)
     if srun(["git", "remote", "set-url", "origin", auth_repo], capture_output=True, text=True, env=git_env).returncode != 0:
@@ -246,49 +333,9 @@ def run_git_update(repo_override=None, branch_override=None, with_build=None):
     if new_full != "unknown":
         Path(".last_commit_sha").write_text(new_full, encoding="utf-8")
 
-    new_req_hash = _file_sha256("requirements.txt")
-    new_docker_hash = _file_sha256("Dockerfile")
-    reqs_changed = bool(new_req_hash and old_req_hash != new_req_hash)
-    docker_changed = bool(old_docker_hash and new_docker_hash and old_docker_hash != new_docker_hash)
-    _save_build_hashes(new_req_hash, new_docker_hash)
-
-    build_notes = []
-    if with_build:
-        in_docker = os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
-        pip_timeout = int(os.environ.get("PIP_INSTALL_TIMEOUT", "600"))
-
-        if reqs_changed:
-            try:
-                pip_proc = srun(
-                    [sys.executable, "-m", "pip", "install", "--no-cache-dir", "-q", "-r", "requirements.txt"],
-                    capture_output=True, text=True, timeout=pip_timeout,
-                )
-                if pip_proc.returncode != 0:
-                    err_tail = (pip_proc.stderr or pip_proc.stdout or "").strip()[-400:]
-                    return False, False, f"Code updated ({new_short}), but pip install failed:\n{err_tail}", old_short, new_short, changelog
-                build_notes.append("📦 Installed updated requirements.txt")
-            except TimeoutExpired:
-                return False, False, f"Code updated ({new_short}), but pip install timed out ({pip_timeout}s).", old_short, new_short, changelog
-
-        if docker_changed:
-            webhook_url = get_deploy_webhook()
-            if webhook_url:
-                try:
-                    code = _trigger_deploy_webhook(webhook_url)
-                    build_notes.append(f"🐳 Dockerfile changed — triggered rebuild webhook (HTTP {code})")
-                except Exception as exc:
-                    build_notes.append(f"⚠️ Dockerfile changed — webhook failed ({exc}); manual Docker rebuild needed")
-            elif in_docker:
-                build_notes.append("⚠️ Dockerfile changed — manual Docker rebuild needed for OS/ENV changes")
-            else:
-                build_notes.append("ℹ️ Dockerfile changed (local install — check if any new apt package is needed)")
-
-        if not reqs_changed and not docker_changed:
-            build_notes.append("⚡ No build changes — fast code restart")
-    else:
-        if reqs_changed or docker_changed:
-            changed_list = ", ".join(x for x, flag in (("requirements.txt", reqs_changed), ("Dockerfile", docker_changed)) if flag)
-            build_notes.append(f"⏭️ Skipped build ({changed_list} changed — run With Build when ready)")
+    b_ok, _, build_notes, b_err = _apply_build_actions(bool(with_build), installed_hashes, new_short)
+    if not b_ok:
+        return False, False, b_err, old_short, new_short, changelog
 
     summary = f"Updated {old_short} ➔ {new_short} ({new_msg})"
     if build_notes:
