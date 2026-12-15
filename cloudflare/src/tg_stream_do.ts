@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { Client, StorageMemory } from "@mtkruto/node";
+import { Client, StorageMemory } from "@mtkruto/browser";
 
 export interface Env {
   TG_STREAM_DO: DurableObjectNamespace<TgStreamDO>;
