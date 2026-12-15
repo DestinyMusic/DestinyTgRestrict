@@ -569,6 +569,21 @@ class TunnelManager:
                 if proc.returncode is not None:
                     raise RuntimeError(f"cloudflared exited early (code {proc.returncode}). Check tunnel logs.")
                 raise RuntimeError("Timed out waiting for trycloudflare.com URL (35s).")
+
+            # Wait up to 20s for trycloudflare.com DNS + edge routing to go live before exposing URL
+            self._push_log(f"Waiting for DNS propagation: {self._live_url} ...")
+            probe_deadline = time.monotonic() + 20.0
+            probe_timeout = aiohttp.ClientTimeout(total=3)
+            async with aiohttp.ClientSession(timeout=probe_timeout) as session:
+                while time.monotonic() < probe_deadline and proc.returncode is None:
+                    try:
+                        async with session.get(f"{self._live_url}/health") as r:
+                            if r.status < 500:
+                                break
+                    except Exception:
+                        pass
+                    await asyncio.sleep(1.5)
+
             self._push_log(f"Cloudflare Quick Tunnel ready: {self._live_url}")
         finally:
             if not wait_proc.done():
