@@ -3048,6 +3048,16 @@ async def _music_deflate_stream_generator(primary, chat_id, parts_map, zip_offse
 
 async def _music_prewarm_preamble(track_id):
     tid = str(track_id)
+    wp = globals().get("WORKER_POOL") or getattr(__import__("builtins"), "WORKER_POOL", None)
+    tr_check = MUSIC_TRACK_BY_ID.get(tid)
+    if (
+        wp is not None
+        and wp.is_feature_enabled("music")
+        and tr_check
+        and not tr_check.get("is_zip_entry")
+        and not tr_check.get("zip_parts")
+    ):
+        return
     existing = MUSIC_FAST_START_CACHE.get(tid)
     if existing and len(existing) >= MUSIC_FAST_START_BYTES:
         return
@@ -3335,6 +3345,9 @@ def _music_check_subsonic_auth(request, params=None) -> bool:
 
 def _music_root_url(request):
     cfg = MUSIC_STATE.get("config") or {}
+    tunnel_url = (MUSIC_STATE.get("tunnel_effective_url") or "").strip().rstrip("/")
+    if tunnel_url:
+        return f"{tunnel_url}/music"
     pub = (cfg.get("public_url") or os.environ.get("MUSIC_PUBLIC_URL") or "").strip().rstrip("/")
     if not pub:
         proto = request.headers.get("X-Forwarded-Proto", request.scheme or "http").split(",")[0].strip()
@@ -3645,6 +3658,33 @@ async def _music_stream_audio(track_id, request):
 
     if request.method == "HEAD":
         return web.Response(status=206 if is_range else 200, headers=resp_headers)
+
+    # Offload single Telegram audio tracks to Cloudflare MTProto Worker when enabled (0 KB server egress)
+    if (
+        request.query.get("no_worker") != "1"
+        and not track.get("is_zip_entry")
+        and not track.get("zip_parts")
+        and zip_offset == 0
+    ):
+        wp = globals().get("WORKER_POOL") or getattr(__import__("builtins"), "WORKER_POOL", None)
+        if wp is not None:
+            try:
+                worker_url = wp.build_tg_stream_url(
+                    chat_id=chat_id,
+                    message_id=msg_id,
+                    file_size=total_size,
+                    filename=track.get("fileName") or f"{tid}.flac",
+                    mime=content_type,
+                    feature="music",
+                    count_dispatch=(not is_range or start == 0),
+                )
+                if worker_url:
+                    return web.Response(
+                        status=302,
+                        headers=_music_cors_headers({"Location": worker_url, "Cache-Control": "no-store"}),
+                    )
+            except Exception as exc:
+                logger.debug(f"[MusicAddon] Worker offload fallback for {tid}: {exc}")
 
     tag_buf = MUSIC_TAG_SLICE_CACHE.get(tid)
     if tag_buf and start + bytes_needed <= len(tag_buf):
