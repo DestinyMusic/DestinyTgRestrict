@@ -45,6 +45,7 @@ API_SUCCESS_LOG_PATHS = {
     "/api/admin/workers/toggle", "/api/admin/workers/config",
     "/api/admin/workers/add", "/api/admin/workers/update",
     "/api/admin/workers/remove", "/api/admin/workers/refresh",
+    "/api/admin/workers/select",
 }
 
 # 🟢 CRITICAL IMPORTS ADDED HERE TO PREVENT CRASHES
@@ -4600,11 +4601,12 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
         uid = request["authenticated_user_id"]
         if not await db.is_user_admin(uid):
             return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
         try:
-            state = await TUNNEL_MANAGER.restart()
+            state = await TUNNEL_MANAGER.restart(clear_override=bool(data.get("clear_override", False)))
             if state["status"] == "error" and state.get("last_error"):
                 return web.json_response({"status": "error", "message": state["last_error"], "tunnel": state}, status=400)
-            return web.json_response({"status": "success", "message": "Tunnel restarted.", "tunnel": state})
+            return web.json_response({"status": "success", "message": "Tunnel restarted with fresh URL.", "tunnel": state})
         except Exception as exc:
             return web.json_response({"status": "error", "message": str(exc)}, status=500)
 
@@ -4743,8 +4745,27 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
     app_web.router.add_post("/api/admin/workers/config", _api_admin_workers_config)
     app_web.router.add_post("/api/admin/workers/add", _api_admin_workers_add)
     app_web.router.add_post("/api/admin/workers/update", _api_admin_workers_update)
+    async def _api_admin_workers_select(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
+        try:
+            pool = await WORKER_POOL.select_worker(
+                worker_id=data.get("worker_id"),
+                cycle=bool(data.get("cycle", False)),
+            )
+            pinned = pool.get("pinned_worker_id")
+            msg = "Switched active Worker URL." if pinned else "Worker Pool set to Auto-Rotate."
+            return web.json_response({"status": "success", "message": msg, "pool": pool})
+        except ValueError as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=400)
+        except Exception as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=500)
+
     app_web.router.add_post("/api/admin/workers/remove", _api_admin_workers_remove)
     app_web.router.add_post("/api/admin/workers/refresh", _api_admin_workers_refresh)
+    app_web.router.add_post("/api/admin/workers/select", _api_admin_workers_select)
 
     # Stop Media Task API
     async def _api_kill_stream(request):
