@@ -42,6 +42,9 @@ API_SUCCESS_LOG_PATHS = {
     "/api/admin/tunnel/toggle", "/api/admin/tunnel/config",
     "/api/admin/tunnel/url", "/api/admin/tunnel/restart",
     "/api/admin/tunnel/install",
+    "/api/admin/workers/toggle", "/api/admin/workers/config",
+    "/api/admin/workers/add", "/api/admin/workers/update",
+    "/api/admin/workers/remove", "/api/admin/workers/refresh",
 }
 
 # 🟢 CRITICAL IMPORTS ADDED HERE TO PREVENT CRASHES
@@ -2956,8 +2959,20 @@ async def _api_network_clear(request):
 
 # --- NEW: STEALTH IMAGE PROXY TO BYPASS HUGGINGFACE & TMDB ---
 async def _api_bg_proxy(request):
-    url = request.query.get("url", "")
+    url = request.query.get("url", "").strip()
     if not url: return web.Response(status=400)
+    # Offload wallpaper fetch to active Cloudflare Worker when enabled (0 KB Render egress)
+    wp = getattr(builtins, "WORKER_POOL", None)
+    if wp is not None:
+        try:
+            offload_url = wp.build_bg_proxy_url(url)
+            if offload_url:
+                return web.Response(
+                    status=302,
+                    headers={"Location": offload_url, "Cache-Control": "public, max-age=300"},
+                )
+        except Exception:
+            pass
     import aiohttp
     try:
         # 🟢 FIX: Mimic Google Chrome perfectly to bypass TMDB's 403 Anti-Bot Protection
@@ -4422,6 +4437,9 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
             tm = getattr(builtins, "TUNNEL_MANAGER", None)
             if tm is not None:
                 await asyncio.wait_for(tm.stop(), timeout=6.0)
+            wp = getattr(builtins, "WORKER_POOL", None)
+            if wp is not None:
+                await asyncio.wait_for(wp.stop(), timeout=3.0)
         except Exception:
             pass
         try:
@@ -4615,6 +4633,119 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
     app_web.router.add_post("/api/admin/tunnel/restart", _api_admin_tunnel_restart)
     app_web.router.add_post("/api/admin/tunnel/install", _api_admin_tunnel_install)
 
+    # ==========================================================================
+    # --- MULTI-WORKER POOL & LIVE QUOTA API (ADMIN ONLY) ---
+    # ==========================================================================
+    from worker_pool import WORKER_POOL
+
+    async def _api_admin_workers_status(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        return web.json_response({"status": "success", "pool": WORKER_POOL.get_status()})
+
+    async def _api_admin_workers_toggle(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
+        try:
+            pool = await WORKER_POOL.set_enabled(
+                enabled=bool(data.get("enabled")),
+                worker_id=data.get("worker_id"),
+            )
+            label = "Worker" if data.get("worker_id") else "Worker Pool"
+            msg = f"{label} turned {'ON' if data.get('enabled') else 'OFF'}."
+            return web.json_response({"status": "success", "message": msg, "pool": pool})
+        except ValueError as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=400)
+        except Exception as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=500)
+
+    async def _api_admin_workers_config(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
+        try:
+            pool = await WORKER_POOL.update_pool_config(data)
+            return web.json_response({"status": "success", "message": "Worker pool settings saved.", "pool": pool})
+        except ValueError as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=400)
+        except Exception as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=500)
+
+    async def _api_admin_workers_add(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
+        try:
+            worker, pool = await WORKER_POOL.add_worker(data)
+            return web.json_response({
+                "status": "success",
+                "message": f"Added worker '{worker['name']}'.",
+                "worker_id": worker["id"],
+                "signing_secret": worker["signing_secret"],
+                "pool": pool,
+            })
+        except ValueError as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=400)
+        except Exception as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=500)
+
+    async def _api_admin_workers_update(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
+        worker_id = str(data.get("worker_id") or "").strip()
+        if not worker_id:
+            return web.json_response({"status": "error", "message": "Missing worker_id."}, status=400)
+        try:
+            pool = await WORKER_POOL.update_worker(worker_id, data)
+            return web.json_response({"status": "success", "message": "Worker updated.", "pool": pool})
+        except ValueError as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=400)
+        except Exception as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=500)
+
+    async def _api_admin_workers_remove(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
+        worker_id = str(data.get("worker_id") or "").strip()
+        if not worker_id:
+            return web.json_response({"status": "error", "message": "Missing worker_id."}, status=400)
+        try:
+            pool = await WORKER_POOL.remove_worker(worker_id)
+            return web.json_response({"status": "success", "message": "Worker removed.", "pool": pool})
+        except ValueError as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=400)
+        except Exception as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=500)
+
+    async def _api_admin_workers_refresh(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
+        worker_id = str(data.get("worker_id") or "").strip() or None
+        try:
+            pool = await WORKER_POOL.refresh_all_telemetry(worker_id=worker_id)
+            return web.json_response({"status": "success", "message": "Live worker health & quotas refreshed.", "pool": pool})
+        except Exception as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=500)
+
+    app_web.router.add_get("/api/admin/workers/status", _api_admin_workers_status)
+    app_web.router.add_post("/api/admin/workers/toggle", _api_admin_workers_toggle)
+    app_web.router.add_post("/api/admin/workers/config", _api_admin_workers_config)
+    app_web.router.add_post("/api/admin/workers/add", _api_admin_workers_add)
+    app_web.router.add_post("/api/admin/workers/update", _api_admin_workers_update)
+    app_web.router.add_post("/api/admin/workers/remove", _api_admin_workers_remove)
+    app_web.router.add_post("/api/admin/workers/refresh", _api_admin_workers_refresh)
+
     # Stop Media Task API
     async def _api_kill_stream(request):
         try:
@@ -4655,22 +4786,17 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
     await site.start()
     logger.info(f"🌐 Full-Stack Destiny TG Portal started on port {PORT}...")
 
-    # Auto-restore saved HTTPS tunnel state in background (never blocks web boot)
-    async def _boot_saved_tunnel():
+    # Auto-restore saved HTTPS tunnel & Multi-Worker pool in background (never blocks web boot)
+    async def _boot_saved_network_managers():
         try:
             await TUNNEL_MANAGER.init_and_boot(db=db, port=PORT)
         except Exception as exc:
             logger.warning(f"[Tunnel] Boot warning: {exc}")
-
-    asyncio.create_task(_boot_saved_tunnel())
-
-    # Auto-restore saved HTTPS tunnel state in background (never blocks web boot)
-    async def _boot_saved_tunnel():
         try:
-            await TUNNEL_MANAGER.init_and_boot(db=db, port=PORT)
+            await WORKER_POOL.init_and_boot(db=db)
         except Exception as exc:
-            logger.warning(f"[Tunnel] Boot warning: {exc}")
+            logger.warning(f"[WorkerPool] Boot warning: {exc}")
 
-    asyncio.create_task(_boot_saved_tunnel())
+    asyncio.create_task(_boot_saved_network_managers())
 
 # ==============================================================================
