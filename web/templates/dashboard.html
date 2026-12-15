@@ -1600,6 +1600,33 @@
             font-weight: 700; cursor: pointer; transition: all 0.15s ease;
         }
         .globe-border-chip:hover { border-color: var(--accent); color: var(--accent); }
+
+        /* Full-Portal RTL Support (Arabic, Urdu, Persian, Hebrew) */
+        html[dir="rtl"] .sidebar { left: auto; right: -300px; border-right: none; border-left: 1px solid var(--card-border); transition: right 0.28s cubic-bezier(0.4, 0, 0.2, 1); }
+        html[dir="rtl"] .sidebar.open { left: auto; right: 0; }
+        html[dir="rtl"] .menu-item { border-left: none; border-right: 3px solid transparent; }
+        html[dir="rtl"] .menu-item.active { border-right-color: var(--accent); }
+        html[dir="rtl"] .profile-menu { right: auto; left: 12px; }
+        @media (min-width: 1024px) {
+            html[dir="rtl"] .profile-menu { right: auto; left: calc(50vw - (var(--liquid-width) / 2)); }
+        }
+        html[dir="rtl"] .task-row,
+        html[dir="rtl"] .srv-src-card,
+        html[dir="rtl"] .home-session-card { border-left: 1px solid var(--card-border); border-right: 3px solid var(--accent); }
+        html[dir="rtl"] .home-session-card.connected { border-right-color: #10b981; }
+        html[dir="rtl"] .home-session-card.disconnected { border-right-color: #ef4444; }
+        html[dir="rtl"] .input-group,
+        html[dir="rtl"] .home-quick-btn,
+        html[dir="rtl"] .glass-select-display,
+        html[dir="rtl"] .glass-select-item { text-align: right; }
+        html[dir="rtl"] .tg-dot, html[dir="rtl"] .live-dot { margin-right: 0; margin-left: 8px; }
+        html[dir="rtl"] code,
+        html[dir="rtl"] pre,
+        html[dir="rtl"] input[type="url"],
+        html[dir="rtl"] .srv-url-box input,
+        html[dir="rtl"] .srv-src-id,
+        html[dir="rtl"] .time-badge,
+        html[dir="rtl"] #log-terminal { direction: ltr; unicode-bidi: embed; }
     </style>
 </head>
 <body>
@@ -1619,8 +1646,11 @@
             <div class="login-logo" id="login-brand-logo" style="background: none; overflow: hidden; padding: 0;">
                 <img src="/logo.svg?style=portal" alt="Logo" style="width: 100%; height: 100%; object-fit: cover; border-radius: 50%;">
             </div>
-            <div class="login-title" id="login-brand-title">Destiny TG Portal</div>
+            <div class="login-title" id="login-brand-title" data-no-i18n="1">Destiny TG Portal</div>
             <div class="login-subtitle">Enter your Telegram ID & Web Password</div>
+            <div style="margin: -14px auto 18px; max-width: 220px;">
+                <select id="login-lang-select" data-portal-lang-picker="1" data-no-i18n="1" onchange="setPortalLanguage(this.value)"></select>
+            </div>
             <form onsubmit="handleLogin(event)">
                 <div class="input-group">
                     <label>Telegram User ID</label>
@@ -1696,6 +1726,11 @@
             </div>
             <!-- PWA Install Button -->
             <button id="pwa-install-btn" class="primary-btn" style="display: none; margin-bottom: 12px; padding: 10px;" onclick="triggerPwaInstall()">📲 Install as App</button>
+
+            <div style="font-size: 10.5px; color: var(--subtext); margin-bottom: 6px; text-transform: uppercase; font-weight: 800; letter-spacing: 0.7px;">🌐 Portal Language</div>
+            <div style="margin-bottom: 14px;">
+                <select id="portal-lang-select" data-portal-lang-picker="1" data-no-i18n="1" onchange="setPortalLanguage(this.value)" style="width: 100%;"></select>
+            </div>
 
             <div style="font-size: 10.5px; color: var(--subtext); margin-bottom: 8px; text-transform: uppercase; font-weight: 800; letter-spacing: 0.7px;">App Theme</div>
             <div class="theme-cat-tabs">
@@ -1937,7 +1972,7 @@
                         <!-- Language Selector -->
                         <div style="display: flex; align-items: center; gap: 8px;">
                             <label for="india-lang-select" style="font-size: 11px; color: var(--subtext); font-weight: 700; text-transform: uppercase;">🌐 Language:</label>
-                            <select id="india-lang-select" onchange="switchIndiaLanguage(this.value)" style="width: auto; padding: 8px 12px; font-size: 12px; font-weight: 700; cursor: pointer;">
+                            <select id="india-lang-select" data-no-i18n="1" onchange="switchIndiaLanguage(this.value)" style="width: auto; padding: 8px 12px; font-size: 12px; font-weight: 700; cursor: pointer;">
                                 <optgroup label="🇮🇳 Indian Languages">
                                     <option value="en" selected>English (English)</option>
                                     <option value="te">తెలుగు (Telugu)</option>
@@ -3615,6 +3650,17 @@
                         </div>
 
                         <div style="margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--card-border); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+                            <div>
+                                <div style="font-size: 13px; font-weight: 700; color: var(--text);">🌐 Full Portal Language</div>
+                                <div style="font-size: 11px; color: var(--subtext);">Translates every page, menu, and modal into 50 major world languages (auto-cached in MongoDB)</div>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                                <select id="settings-lang-select" data-portal-lang-picker="1" data-no-i18n="1" onchange="setPortalLanguage(this.value)" style="min-width: 195px;"></select>
+                                <button type="button" class="srv-refresh-btn" title="Refresh cached translations" onclick="clearPortalTranslationCache()">🔄 Reset Cache</button>
+                            </div>
+                        </div>
+
+                        <div style="margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--card-border); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
                             <div>
                                 <div style="font-size: 13px; font-weight: 700; color: var(--text);">🧭 Bottom Navigation Bar</div>
                                 <div style="font-size: 11px; color: var(--subtext);">Choose, add, remove, or reorder 1–6 shortcuts (tip: long-press the bar anytime)</div>
@@ -11451,6 +11497,369 @@
             } finally {
                 event.target.value = '';
             }
+        }
+    </script>
+
+    <script>
+        // ======================================================================
+        // 🌐 UNIVERSAL FULL-PORTAL i18n ENGINE (50 WORLD LANGUAGES • AUTO-DETECT)
+        // ======================================================================
+        const PORTAL_LANGUAGES = [
+            { group: '🇮🇳 Indian Languages', items: [
+                { code: 'en', label: 'English (Default)' },
+                { code: 'te', label: 'తెలుగు (Telugu)' },
+                { code: 'hi', label: 'हिन्दी (Hindi)' },
+                { code: 'ta', label: 'தமிழ் (Tamil)' },
+                { code: 'kn', label: 'ಕನ್ನಡ (Kannada)' },
+                { code: 'ml', label: 'മലയാളം (Malayalam)' },
+                { code: 'mr', label: 'मराठी (Marathi)' },
+                { code: 'bn', label: 'বাংলা (Bengali)' },
+                { code: 'gu', label: 'ગુજરાતી (Gujarati)' },
+                { code: 'pa', label: 'ਪੰਜਾਬੀ (Punjabi)' },
+                { code: 'ur', label: 'اردو (Urdu)', rtl: true },
+                { code: 'ne', label: 'नेपाली (Nepali)' },
+                { code: 'si', label: 'සිංහල (Sinhala)' },
+            ]},
+            { group: '🌎 Americas & Europe', items: [
+                { code: 'es', label: 'Español (Spain / Argentina / LatAm)' },
+                { code: 'pt', label: 'Português (Brazil / Portugal)' },
+                { code: 'de', label: 'Deutsch (Germany / Austria / Swiss)' },
+                { code: 'fr', label: 'Français (France / Canada)' },
+                { code: 'it', label: 'Italiano (Italian)' },
+                { code: 'ru', label: 'Русский (Russian)' },
+                { code: 'nl', label: 'Nederlands (Dutch)' },
+                { code: 'pl', label: 'Polski (Polish)' },
+                { code: 'uk', label: 'Українська (Ukrainian)' },
+                { code: 'sv', label: 'Svenska (Swedish)' },
+                { code: 'no', label: 'Norsk (Norwegian)' },
+                { code: 'da', label: 'Dansk (Danish)' },
+                { code: 'fi', label: 'Suomi (Finnish)' },
+                { code: 'cs', label: 'Čeština (Czech)' },
+                { code: 'ro', label: 'Română (Romanian)' },
+                { code: 'hu', label: 'Magyar (Hungarian)' },
+                { code: 'el', label: 'Ελληνικά (Greek)' },
+                { code: 'bg', label: 'Български (Bulgarian)' },
+                { code: 'hr', label: 'Hrvatski (Croatian)' },
+                { code: 'sr', label: 'Srpski (Serbian)' },
+                { code: 'sk', label: 'Slovenčina (Slovak)' },
+                { code: 'ca', label: 'Català (Catalan)' },
+            ]},
+            { group: '🌏 Asia-Pacific', items: [
+                { code: 'zh-CN', label: '中文 简体 (Chinese Simplified)' },
+                { code: 'zh-TW', label: '中文 繁體 (Chinese Traditional)' },
+                { code: 'ja', label: '日本語 (Japanese)' },
+                { code: 'ko', label: '한국어 (Korean)' },
+                { code: 'id', label: 'Bahasa Indonesia (Indonesian)' },
+                { code: 'ms', label: 'Bahasa Melayu (Malay)' },
+                { code: 'vi', label: 'Tiếng Việt (Vietnamese)' },
+                { code: 'th', label: 'ไทย (Thai)' },
+                { code: 'tl', label: 'Filipino (Tagalog)' },
+                { code: 'my', label: 'မြန်မာ (Burmese)' },
+                { code: 'km', label: 'ខ្មែរ (Khmer)' },
+            ]},
+            { group: '🌍 Middle East & Africa', items: [
+                { code: 'ar', label: 'العربية (Arabic)', rtl: true },
+                { code: 'tr', label: 'Türkçe (Turkish)' },
+                { code: 'fa', label: 'فارسی (Persian)', rtl: true },
+                { code: 'he', label: 'עברית (Hebrew)', rtl: true },
+                { code: 'sw', label: 'Kiswahili (Swahili)' },
+                { code: 'af', label: 'Afrikaans' },
+            ]},
+        ];
+
+        const _I18N_RTL_SET = new Set(['ar', 'ur', 'fa', 'he']);
+        const _I18N_SUPPORTED_SET = new Set(PORTAL_LANGUAGES.flatMap(g => g.items.map(i => i.code)));
+        const _I18N_CACHE_PREFIX = 'portal_i18n_v1_';
+        const _i18nOrigText = new WeakMap();
+        const _i18nAppliedText = new WeakMap();
+        const _i18nDicts = {};
+
+        function _detectBrowserPortalLang() {
+            const rawList = (Array.isArray(navigator.languages) && navigator.languages.length)
+                ? navigator.languages
+                : [navigator.language || navigator.userLanguage || 'en'];
+
+            for (const raw of rawList) {
+                const tag = String(raw || '').trim().replace('_', '-').toLowerCase();
+                if (!tag) continue;
+                if (tag.startsWith('zh')) {
+                    if (tag.includes('hant') || tag.includes('-tw') || tag.includes('-hk') || tag.includes('-mo')) {
+                        return 'zh-TW';
+                    }
+                    return 'zh-CN';
+                }
+                const base = tag.split('-')[0];
+                if (base === 'fil') return 'tl';
+                if (base === 'iw') return 'he';
+                if (base === 'in') return 'id';
+                if (base === 'nb' || base === 'nn') return 'no';
+                if (base === 'bs') return 'hr';
+                if (_I18N_SUPPORTED_SET.has(base)) return base;
+            }
+            return 'en';
+        }
+
+        let _portalLang = localStorage.getItem('portal_ui_lang') || _detectBrowserPortalLang();
+        let _i18nApplying = false;
+        let _i18nScanTimer = null;
+        let _i18nSeq = 0;
+
+        const _I18N_SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'CODE', 'PRE', 'SVG', 'CANVAS', 'VIDEO', 'AUDIO', 'TEXTAREA']);
+        const _I18N_SKIP_SELECTOR = '#log-terminal, #sync-debugger, #global-glass-select-menu, #upd-current-commit, #stream-preset-preview-box, #nav-brand-name, #home-brand-title, #profile-name, #profile-id, #c-time, #c-date, [data-no-i18n="1"]';
+
+        function _i18nLoadLocalDict(lang) {
+            if (_i18nDicts[lang]) return _i18nDicts[lang];
+            try {
+                const raw = localStorage.getItem(_I18N_CACHE_PREFIX + lang);
+                _i18nDicts[lang] = raw ? JSON.parse(raw) : {};
+            } catch (_) {
+                _i18nDicts[lang] = {};
+            }
+            return _i18nDicts[lang];
+        }
+
+        function _i18nSaveLocalDict(lang, dict) {
+            try {
+                const keys = Object.keys(dict);
+                if (keys.length > 1500) {
+                    const trimmed = {};
+                    for (const k of keys.slice(-1200)) trimmed[k] = dict[k];
+                    _i18nDicts[lang] = trimmed;
+                    dict = trimmed;
+                }
+                localStorage.setItem(_I18N_CACHE_PREFIX + lang, JSON.stringify(dict));
+            } catch (_) {}
+        }
+
+        function _i18nSplitDecor(raw) {
+            const m = String(raw || '').match(/^([^A-Za-z0-9(]*)(.*?)([^A-Za-z0-9)%!?]*)$/);
+            if (!m) return { pre: '', core: '', post: '' };
+            return { pre: m[1] || '', core: (m[2] || '').trim(), post: m[3] || '' };
+        }
+
+        function _i18nShouldTranslate(core) {
+            if (!core || core.length < 2 || core.length > 240) return false;
+            if (!/[A-Za-z]{2,}/.test(core)) return false;
+            if (/^(https?:\/\/|t\.me\/|telegram\.me\/|\/api\/|\/music\/|\/stremio\/|stremio:\/\/)/i.test(core)) return false;
+            if (/^[\w.-]+\.(mkv|mp4|webm|avi|flac|mp3|m4a|wav|dsf|zip|rar|7z|srt|vtt|ass|lrc|txt|json|gz|py|html|css|js|svg|png|jpg)$/i.test(core)) return false;
+            if (/^-?\d+(\.\d+)?(\s*\/\s*\d+)?\s*(B|KB|MB|GB|TB|Mbps|ms|px|s|m|h|d|Hz|kHz|dB|LUFS|%)$/i.test(core)) return false;
+            if (/^(\d+d,\s*)?\d{1,2}h:\s*\d{1,2}m$/i.test(core)) return false;
+            if (/^(ID:\s*-?\d+|Commit:\s*[a-f0-9]+|UTC[+-]\d{2}:\d{2})$/i.test(core)) return false;
+            return true;
+        }
+
+        function _i18nIsSkippedEl(el) {
+            if (!el || el.nodeType !== 1) return true;
+            if (_I18N_SKIP_TAGS.has(el.tagName)) return true;
+            if (el.closest && el.closest(_I18N_SKIP_SELECTOR)) return true;
+            return false;
+        }
+
+        function _populatePortalLangPickers() {
+            const html = PORTAL_LANGUAGES.map(grp =>
+                `<optgroup label="${grp.group}">` +
+                grp.items.map(it => `<option value="${it.code}">${it.label}</option>`).join('') +
+                `</optgroup>`
+            ).join('');
+            document.querySelectorAll('select[data-portal-lang-picker="1"]').forEach(sel => {
+                sel.innerHTML = html;
+                sel.value = _portalLang;
+                if (typeof sel._syncGlassDisplay === 'function') sel._syncGlassDisplay();
+            });
+            if (typeof initCustomSelects === 'function') initCustomSelects();
+        }
+
+        function _syncAllGlassDropdowns() {
+            document.querySelectorAll('select[data-glass-init="1"]').forEach(sel => {
+                if (typeof sel._syncGlassDisplay === 'function') sel._syncGlassDisplay();
+            });
+        }
+
+        function _restoreEnglishDom() {
+            _i18nApplying = true;
+            try {
+                const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+                let node;
+                while ((node = walker.nextNode())) {
+                    const orig = _i18nOrigText.get(node);
+                    if (orig !== undefined && node.nodeValue === _i18nAppliedText.get(node)) {
+                        node.nodeValue = orig;
+                        _i18nAppliedText.set(node, orig);
+                    }
+                }
+                document.querySelectorAll('[data-i18n-orig-ph]').forEach(el => {
+                    el.placeholder = el.dataset.i18nOrigPh;
+                });
+                document.querySelectorAll('[data-i18n-orig-title]').forEach(el => {
+                    el.title = el.dataset.i18nOrigTitle;
+                });
+                _syncAllGlassDropdowns();
+            } finally {
+                _i18nApplying = false;
+            }
+        }
+
+        async function _applyPortalTranslations(lang, notify = false) {
+            const seq = ++_i18nSeq;
+            if (lang === 'en') {
+                _restoreEnglishDom();
+                return;
+            }
+
+            const dict = _i18nLoadLocalDict(lang);
+            const textTargets = [];
+            const attrTargets = [];
+            const missingSet = new Set();
+
+            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+            let node;
+            while ((node = walker.nextNode())) {
+                const parent = node.parentElement;
+                if (_i18nIsSkippedEl(parent)) continue;
+                const cur = node.nodeValue || '';
+                if (!cur.trim()) continue;
+
+                let orig = _i18nOrigText.get(node);
+                if (orig === undefined || (cur !== _i18nAppliedText.get(node) && cur !== orig)) {
+                    orig = cur;
+                    _i18nOrigText.set(node, orig);
+                }
+                const parts = _i18nSplitDecor(orig);
+                if (!_i18nShouldTranslate(parts.core)) continue;
+                textTargets.push({ node, parts });
+                if (!dict[parts.core]) missingSet.add(parts.core);
+            }
+
+            document.querySelectorAll('input[placeholder], textarea[placeholder], [title]').forEach(el => {
+                if (_i18nIsSkippedEl(el)) return;
+                if (el.placeholder) {
+                    if (!el.dataset.i18nOrigPh) el.dataset.i18nOrigPh = el.placeholder;
+                    const pParts = _i18nSplitDecor(el.dataset.i18nOrigPh);
+                    if (_i18nShouldTranslate(pParts.core)) {
+                        attrTargets.push({ el, attr: 'placeholder', parts: pParts });
+                        if (!dict[pParts.core]) missingSet.add(pParts.core);
+                    }
+                }
+                if (el.title) {
+                    if (!el.dataset.i18nOrigTitle) el.dataset.i18nOrigTitle = el.title;
+                    const tParts = _i18nSplitDecor(el.dataset.i18nOrigTitle);
+                    if (_i18nShouldTranslate(tParts.core)) {
+                        attrTargets.push({ el, attr: 'title', parts: tParts });
+                        if (!dict[tParts.core]) missingSet.add(tParts.core);
+                    }
+                }
+            });
+
+            const paintAll = () => {
+                _i18nApplying = true;
+                try {
+                    for (const item of textTargets) {
+                        const tr = dict[item.parts.core];
+                        if (tr) {
+                            const nextVal = `${item.parts.pre}${tr}${item.parts.post}`;
+                            if (item.node.nodeValue !== nextVal) item.node.nodeValue = nextVal;
+                            _i18nAppliedText.set(item.node, nextVal);
+                        }
+                    }
+                    for (const item of attrTargets) {
+                        const tr = dict[item.parts.core];
+                        if (tr) {
+                            const nextVal = `${item.parts.pre}${tr}${item.parts.post}`;
+                            if (item.el[item.attr] !== nextVal) item.el[item.attr] = nextVal;
+                        }
+                    }
+                    _syncAllGlassDropdowns();
+                } finally {
+                    _i18nApplying = false;
+                }
+            };
+
+            // Paint immediately from localStorage cache first (0ms)
+            paintAll();
+
+            const missing = Array.from(missingSet);
+            if (!missing.length) return;
+            if (notify && typeof showToast === 'function') {
+                showToast('🌐 Translating portal interface...', 'info');
+            }
+
+            // Fetch uncached strings in chunks of 60 and cache in localStorage + MongoDB
+            let updated = false;
+            for (let i = 0; i < missing.length; i += 60) {
+                if (seq !== _i18nSeq) return;
+                const batch = missing.slice(i, i + 60);
+                try {
+                    const res = await fetch('/api/i18n/translate', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ lang, texts: batch }),
+                    });
+                    if (!res.ok) continue;
+                    const data = await res.json();
+                    if (seq !== _i18nSeq) return;
+                    if (data.status === 'success' && data.translations) {
+                        for (const [k, v] of Object.entries(data.translations)) {
+                            if (v && v !== k) { dict[k] = v; updated = true; }
+                        }
+                        paintAll();
+                    }
+                } catch (_) {}
+            }
+            if (updated) _i18nSaveLocalDict(lang, dict);
+        }
+
+        function setPortalLanguage(langCode, notify = true, persist = true) {
+            const code = String(langCode || 'en').trim();
+            _portalLang = code;
+            if (persist) localStorage.setItem('portal_ui_lang', code);
+
+            document.documentElement.lang = code;
+            document.documentElement.dir = _I18N_RTL_SET.has(code) ? 'rtl' : 'ltr';
+
+            document.querySelectorAll('select[data-portal-lang-picker="1"]').forEach(sel => {
+                if (sel.value !== code) sel.value = code;
+                if (typeof sel._syncGlassDisplay === 'function') sel._syncGlassDisplay();
+            });
+
+            // Sync Bharat Dev Note: use native handcrafted copy when available, auto-translate for extra languages
+            const indiaBox = document.getElementById('india-content');
+            const indiaKey = code === 'zh-CN' ? 'zh' : code;
+            if (typeof indiaTranslations !== 'undefined' && indiaTranslations[indiaKey]) {
+                if (indiaBox) indiaBox.setAttribute('data-no-i18n', '1');
+                const indiaSel = document.getElementById('india-lang-select');
+                if (indiaSel) {
+                    indiaSel.value = indiaKey;
+                    if (typeof indiaSel._syncGlassDisplay === 'function') indiaSel._syncGlassDisplay();
+                }
+                if (typeof switchIndiaLanguage === 'function') switchIndiaLanguage(indiaKey);
+            } else {
+                if (indiaBox) indiaBox.removeAttribute('data-no-i18n');
+                if (typeof switchIndiaLanguage === 'function') switchIndiaLanguage('en');
+            }
+
+            _applyPortalTranslations(code, notify);
+        }
+
+        function clearPortalTranslationCache() {
+            for (const k of Object.keys(localStorage)) {
+                if (k.startsWith(_I18N_CACHE_PREFIX)) localStorage.removeItem(k);
+            }
+            for (const k of Object.keys(_i18nDicts)) delete _i18nDicts[k];
+            if (typeof showToast === 'function') showToast('Translation cache cleared — reloading...', 'success');
+            if (_portalLang !== 'en') _applyPortalTranslations(_portalLang, true);
+        }
+
+        if (typeof MutationObserver !== 'undefined') {
+            new MutationObserver(() => {
+                if (_i18nApplying || _portalLang === 'en') return;
+                clearTimeout(_i18nScanTimer);
+                _i18nScanTimer = setTimeout(() => _applyPortalTranslations(_portalLang, false), 140);
+            }).observe(document.body, { childList: true, subtree: true, characterData: true });
+        }
+
+        _populatePortalLangPickers();
+        if (_portalLang && _portalLang !== 'en') {
+            setTimeout(() => setPortalLanguage(_portalLang, false, false), 320);
         }
     </script>
 </body>
