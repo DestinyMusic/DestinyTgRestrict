@@ -597,13 +597,52 @@ class WorkerPoolManager:
         feature: str = "stremio",
         ttl: int = 43200,
         count_dispatch: bool = True,
+        parts: Optional[list] = None,
+        inner_offset: int = 0,
+        compression_method: int = 0,
+        comp_size: int = 0,
     ) -> Optional[str]:
         """
-        Signed MTProto v2 stream URL for Telegram files of ANY size (handled natively by
-        cloudflare/src/index.ts + TgStreamDO via /tg). Returns None -> server fallback.
+        Signed MTProto v3 stream URL for Telegram files of ANY size:
+          - Single files (.mkv, .mp4, .flac, .dsf, etc.)
+          - Raw .001/.002/... splits (parts=[[msg_id, size], ...])
+          - Single & split STORED .zip/.zip.001 (inner_offset > 0, compression_method=0)
+          - Single & split DEFLATE .zip/.zip.001 (compression_method=8, comp_size > 0)
+        Returns None -> clean server fallback for unsupported formats or disabled pool.
         """
         if not chat_id or not message_id or int(file_size or 0) <= 0:
             return None
+        comp_m = int(compression_method or 0)
+        if comp_m not in (0, 8):
+            return None
+        if comp_m == 8 and int(comp_size or 0) <= 0:
+            return None
+        off_i = max(0, int(inner_offset or 0))
+        if filename and _UNSUPPORTED_ARCHIVE_RX.search(filename):
+            return None
+
+        clean_parts = None
+        if isinstance(parts, list) and len(parts) > 1:
+            if not self._cfg.get("allow_split_stitch", True) or len(parts) > 50:
+                return None
+            clean_parts = []
+            combined_len = 0
+            for p in parts:
+                if isinstance(p, (list, tuple)) and len(p) >= 2:
+                    pm, pl = int(p[0]), int(p[1])
+                elif isinstance(p, dict):
+                    pm = int(p.get("msg_id") or p.get("mid") or 0)
+                    pl = int(p.get("size") or p.get("l") or 0)
+                else:
+                    return None
+                if pm <= 0 or pl <= 0:
+                    return None
+                clean_parts.append([pm, pl])
+                combined_len += pl
+            phys_need = int(comp_size) if comp_m == 8 else int(file_size)
+            if combined_len < off_i + phys_need:
+                return None
+
         w = self.pick_worker(
             feature=feature,
             est_bytes=int(file_size),
@@ -612,8 +651,9 @@ class WorkerPoolManager:
         )
         if not w:
             return None
+
         payload = {
-            "v": 2,
+            "v": 3 if (clean_parts or off_i > 0 or comp_m != 0) else 2,
             "k": "tg",
             "cid": chat_id,
             "mid": int(message_id),
@@ -621,10 +661,18 @@ class WorkerPoolManager:
             "w": self._chunk_window_bytes(),
             "exp": int(time.time()) + int(ttl),
         }
+        if off_i > 0:
+            payload["o"] = off_i
+        if clean_parts:
+            payload["p"] = clean_parts
+        if comp_m == 8:
+            payload["z"] = 8
+            payload["cs"] = int(comp_size)
         if filename:
             payload["n"] = str(filename)[:180]
         if mime:
             payload["m"] = str(mime)[:80]
+
         tok = sign_worker_token(payload, w["signing_secret"])
         return f"{w['url']}/tg?{urlencode({'t': tok})}"
 
