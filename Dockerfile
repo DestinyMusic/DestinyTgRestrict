@@ -1,5 +1,5 @@
 # ==============================================================================
-# DestinyRestrict Dockerfile
+# DestinyTgPortal Dockerfile
 # ==============================================================================
 
 FROM python:3.14-slim
@@ -28,9 +28,18 @@ RUN apt-get update && \
     git \
     curl \
     wget \
+    ca-certificates \
     mkvtoolnix \
     fonts-freefont-ttf && \
     rm -rf /var/lib/apt/lists/*
+
+# Tunnel binaries (cloudflared + ngrok) — cached across code rebuilds
+RUN ARCH=$(dpkg --print-architecture) && \
+    if [ "$ARCH" = "armhf" ]; then ARCH="arm"; fi && \
+    curl -fsSL "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${ARCH}" -o /usr/local/bin/cloudflared && \
+    chmod +x /usr/local/bin/cloudflared && \
+    curl -fsSL "https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-${ARCH}.tgz" | tar -xz -C /usr/local/bin ngrok && \
+    chmod +x /usr/local/bin/ngrok
 
 # Create virtualenv
 RUN python -m venv /app/venv
@@ -41,7 +50,7 @@ ENV PATH="/app/venv/bin:$PATH"
 COPY requirements.txt .
 
 # 🟢 FIX: This forces HuggingFace/Docker to completely wipe the cache from this step forward
-ARG CACHE_BUSTER=1 
+ARG CACHE_BUSTER=1
 
 RUN pip install --upgrade pip setuptools wheel && \
     pip install --no-cache-dir -r requirements.txt
@@ -50,7 +59,7 @@ RUN pip install --upgrade pip setuptools wheel && \
 # Android and iOS sources are intentionally excluded from the web runtime.
 COPY main.py ./main.py
 COPY Dockerfile ./Dockerfile
-COPY config.py config.en[v] ./
+COPY config.py config.en[v] tunnel_manager.p[y] worker_pool.p[y] ./
 COPY update.py ./update.py
 COPY bot ./bot
 COPY core ./core
@@ -66,7 +75,7 @@ USER user
 
 # Web server port
 ENV PORT=8080
-    
+
 EXPOSE 8080
 
 # Start bot
