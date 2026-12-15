@@ -223,7 +223,7 @@ class TunnelManager:
                 st = getattr(builtins, state_name, None)
                 if isinstance(st, dict):
                     st["tunnel_effective_url"] = effective if self._cfg.get("enabled") else ""
-                    if "public_url" in st and self._cfg.get("enabled") and effective:
+                    if "public_url" in st and effective:
                         st["public_url"] = effective
 
         for cb in list(self._url_listeners):
@@ -959,10 +959,18 @@ class TunnelManager:
             await self._notify_url_changed()
             return self.get_status()
 
-    async def restart(self) -> dict:
+    async def restart(self, clear_override: bool = False) -> dict:
         async with self._lock:
+            dirty = False
             if not self._cfg.get("enabled"):
                 self._cfg["enabled"] = True
+                dirty = True
+            if clear_override:
+                prov = self._cfg.get("provider", "cloudflare_quick")
+                if self._cfg["url_overrides"].get(prov):
+                    self._cfg["url_overrides"][prov] = ""
+                    dirty = True
+            if dirty:
                 await self.save_config()
             self._restart_count += 1
             await self._start_locked()
