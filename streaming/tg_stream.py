@@ -411,6 +411,42 @@ async def _api_tg_stream_handler(request):
         if request.method == "HEAD":
             return web.Response(status=206 if range_header else 200, headers=headers)
 
+        # Offload external player / browser TG streams to Cloudflare MTProto Worker (keep FFmpeg loopback & splits local)
+        is_loopback = (
+            request.remote in {"127.0.0.1", "::1"}
+            or request.headers.get("X-Internal-Loopback") == "true"
+        )
+        if (
+            not is_loopback
+            and request.query.get("no_worker") != "1"
+            and len(parts_map) == 1
+            and not is_zip
+            and virtual_data_offset == 0
+        ):
+            wp = globals().get("WORKER_POOL") or getattr(__import__("builtins"), "WORKER_POOL", None)
+            if wp is not None:
+                try:
+                    worker_url = wp.build_tg_stream_url(
+                        chat_id=chat_id,
+                        message_id=msg_id,
+                        file_size=virtual_size,
+                        filename=filename or f"tg_{msg_id}",
+                        mime=mime_type,
+                        feature="stremio",
+                        count_dispatch=(not range_header or start_byte == 0),
+                    )
+                    if worker_url:
+                        return web.Response(
+                            status=302,
+                            headers={
+                                "Location": worker_url,
+                                "Access-Control-Allow-Origin": "*",
+                                "Cache-Control": "no-store",
+                            },
+                        )
+                except Exception as exc:
+                    logger.debug(f"[TG STREAM] Worker offload fallback: {exc}")
+
         import aiohttp
         response = web.StreamResponse(status=206 if range_header else 200, headers=headers)
         
