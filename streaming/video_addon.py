@@ -2737,6 +2737,9 @@ def _video_check_webdav_auth(request) -> bool:
 
 def _video_root_url(request):
     cfg = VIDEO_STATE.get("config") or {}
+    tunnel_url = (VIDEO_STATE.get("tunnel_effective_url") or "").strip().rstrip("/")
+    if tunnel_url:
+        return f"{tunnel_url}/stremio"
     pub = (cfg.get("public_url") or os.environ.get("VIDEO_PUBLIC_URL") or "").strip().rstrip("/")
     if not pub:
         m_pub = ((MUSIC_STATE.get("config") or {}).get("public_url") or "").strip().rstrip("/") if "MUSIC_STATE" in globals() else ""
@@ -3326,6 +3329,34 @@ async def _v_stream_video(item_id: str, request):
 
     if request.method == "HEAD":
         return web.Response(status=206 if is_range else 200, headers=resp_headers)
+
+    # Offload single Telegram video files to Cloudflare MTProto Worker when enabled (splits/ZIPs stay on server)
+    if (
+        request.query.get("no_worker") != "1"
+        and not item.get("is_zip_entry")
+        and not item.get("is_split_video")
+        and not item.get("zip_parts")
+        and zip_offset == 0
+    ):
+        wp = globals().get("WORKER_POOL") or getattr(__import__("builtins"), "WORKER_POOL", None)
+        if wp is not None:
+            try:
+                worker_url = wp.build_tg_stream_url(
+                    chat_id=chat_id,
+                    message_id=msg_id,
+                    file_size=total_size,
+                    filename=item.get("fileName") or f"{iid}.mkv",
+                    mime=item.get("mimeType") or "video/x-matroska",
+                    feature="stremio",
+                    count_dispatch=(not is_range or start == 0),
+                )
+                if worker_url:
+                    return web.Response(
+                        status=302,
+                        headers=_v_cors_headers({"Location": worker_url, "Cache-Control": "no-store"}),
+                    )
+            except Exception as exc:
+                logger.debug(f"[VideoAddon] Worker offload fallback for {iid}: {exc}")
 
     # Instant RAM hits for player header probes, MP4 moov / MKV Cues tail probes, and Fast-Start
     head_buf = VIDEO_HEAD_CACHE.get(iid)
