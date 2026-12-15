@@ -2542,47 +2542,74 @@
                 </div>
             </div>
 
-            <!-- SPEEDTEST VIEW -->
+            <!-- LIVE ACTIVITY & STREAM MONITOR VIEW -->
             <div id="view-network" class="view-section">
-                <div class="section-title">
-                    <span>Live Network & Activity</span>
-                    <button class="primary-btn" style="width: auto; padding: 8px 14px; font-size: 11px;" onclick="fetchNetworkStats()">🔄 Refresh</button>
-                </div>
-                
-                <div class="card" style="margin-bottom: 20px;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                        <h3 style="margin: 0; font-size: 16px; color: #fff;">👥 User Activity</h3>
-                        <span id="net-active-count" style="font-size: 12px; color: var(--accent); font-weight: 800;">0 ONLINE</span>
+                <div class="srv-hero">
+                    <div class="srv-hero-left">
+                        <div class="srv-hero-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                        </div>
+                        <div>
+                            <h2 class="srv-hero-title">Live Activity & Streams</h2>
+                            <div class="srv-hero-sub">Real-Time Playback • Client App & IP Audit • Music, Stremio & Theater</div>
+                        </div>
                     </div>
-                    <div style="font-size: 12px; color: var(--subtext); margin-bottom: 15px;">Who's watching, where from, and on what</div>
+                    <div class="srv-hero-right">
+                        <div class="srv-status-pill" id="net-active-count"><span class="live-dot idle"></span>0 Live</div>
+                        <button type="button" class="srv-refresh-btn" onclick="fetchNetworkStats()">🔄 Refresh</button>
+                        <button type="button" class="srv-refresh-btn" onclick="clearNetworkHistory()">🗑️ Clear</button>
+                    </div>
+                </div>
+
+                <div class="srv-kpi-grid">
+                    <div class="srv-kpi">
+                        <div class="srv-kpi-label">Live Sessions</div>
+                        <div class="srv-kpi-val" id="net-stat-live">0</div>
+                        <div class="srv-kpi-sub">Active & Buffered (45s)</div>
+                    </div>
+                    <div class="srv-kpi">
+                        <div class="srv-kpi-label">Plays (24h)</div>
+                        <div class="srv-kpi-val" id="net-stat-recent">0</div>
+                        <div class="srv-kpi-sub">Deduplicated Sessions</div>
+                    </div>
+                    <div class="srv-kpi">
+                        <div class="srv-kpi-label">Data Streamed</div>
+                        <div class="srv-kpi-val" id="net-stat-bytes">0 B</div>
+                        <div class="srv-kpi-sub">Last 24 Hours</div>
+                    </div>
+                    <div class="srv-kpi">
+                        <div class="srv-kpi-label">Worker Pool</div>
+                        <div class="srv-kpi-val" id="net-workers-count" style="font-size: clamp(14px, 1.5vw, 18px); margin-top: 6px;">0 Stream • 0 Task</div>
+                        <div class="srv-kpi-sub">Parallel MTProto Bots</div>
+                    </div>
+                </div>
+
+                <div class="log-filter-pills" id="net-filter-pills" style="margin-bottom: 14px;">
+                    <button type="button" class="log-pill active" data-cat="all" onclick="setNetworkCategoryFilter('all', this)">All Protocols</button>
+                    <button type="button" class="log-pill" data-cat="music" onclick="setNetworkCategoryFilter('music', this)">🎵 Music</button>
+                    <button type="button" class="log-pill" data-cat="stremio" onclick="setNetworkCategoryFilter('stremio', this)">🎬 Stremio</button>
+                    <button type="button" class="log-pill" data-cat="theater" onclick="setNetworkCategoryFilter('theater', this)">🍿 Theater</button>
+                </div>
+
+                <div class="card" style="margin-bottom: 16px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px;">
+                        <h3 style="margin: 0; font-size: 15px; color: var(--text); display: flex; align-items: center;">
+                            <span class="live-dot idle" id="net-live-heading-dot"></span>Now Playing
+                        </h3>
+                        <span style="font-size: 11px; color: var(--subtext);">Auto-refreshes every 5s</span>
+                    </div>
                     <div id="network-active-list">
-                        <div style="color: #64748b; font-size: 13px;">No active streams right now.</div>
+                        <div class="srv-empty-notice" style="padding: 18px;">No active streams right now.</div>
                     </div>
                 </div>
 
                 <div class="card">
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                        <h3 style="margin: 0; font-size: 16px; color: var(--text); display: flex; align-items: center;"><span class="live-dot off"></span>Live Network Statistics</h3>
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px;">
+                        <h3 style="margin: 0; font-size: 15px; color: var(--text);">🕒 Recent Playback History (24h)</h3>
+                        <span id="net-recent-filtered-count" style="font-size: 11px; color: var(--subtext); font-weight: 700;"></span>
                     </div>
-                    <div style="font-size: 12px; color: var(--subtext); margin-bottom: 15px;">Current & Recent Sessions</div>
-                    
-                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 20px;">
-                        <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--card-border); padding: 15px; border-radius: 14px; text-align: center;">
-                            <div style="font-size: 11px; color: var(--subtext); font-weight: 800; letter-spacing: 1px; text-transform: uppercase;">Live Now</div>
-                            <div id="net-stat-live" style="font-size: 28px; font-weight: 900; color: #fff; margin-top: 5px;">0</div>
-                        </div>
-                        <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--card-border); padding: 15px; border-radius: 14px; text-align: center;">
-                            <div style="font-size: 11px; color: var(--subtext); font-weight: 800; letter-spacing: 1px; text-transform: uppercase;">Recent 24h</div>
-                            <div id="net-stat-recent" style="font-size: 28px; font-weight: 900; color: #fff; margin-top: 5px;">0</div>
-                        </div>
-                    </div>
-                    
-                    <h3 style="margin: 0 0 10px 0; font-size: 14px; color: #fff;">Worker Bots Active</h3>
-                    <div id="net-workers-count" style="font-size: 13px; color: #10b981; margin-bottom: 20px;">0 bots handling parallel chunks</div>
-
-                    <h3 style="margin: 0 0 10px 0; font-size: 14px; color: #fff;">Recent Streams</h3>
-                    <div id="network-recent-list" style="max-height: 300px; overflow-y: auto; padding-right: 5px; scrollbar-width: thin;">
-                        <div style="color: #64748b; font-size: 13px;">No recent streams.</div>
+                    <div id="network-recent-list" style="display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow-y: auto; padding-right: 4px; scrollbar-width: thin;">
+                        <div class="srv-empty-notice" style="padding: 18px;">No recent streams in the last 24 hours.</div>
                     </div>
                 </div>
             </div>
@@ -4555,60 +4582,150 @@
             if (typeof syncGlobeLifecycle === 'function') syncGlobeLifecycle(viewId === 'globe');
         }
         
+        let _netLastPayload = null;
+        let _netCatFilter = 'all';
+
+        function _fmtNetBytes(b) {
+            const n = Number(b) || 0;
+            if (n <= 0) return '0 B';
+            const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+            const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+            return `${(n / Math.pow(1024, i)).toFixed(i >= 2 ? 1 : 0)} ${units[i]}`;
+        }
+
+        function _fmtNetDur(sec) {
+            const s = Math.max(0, Math.floor(Number(sec) || 0));
+            const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+            if (h > 0) return `${h}h ${m}m`;
+            if (m > 0) return `${m}m ${r}s`;
+            return `${r}s`;
+        }
+
+        function setNetworkCategoryFilter(cat, btnEl = null) {
+            _netCatFilter = cat || 'all';
+            document.querySelectorAll('#net-filter-pills .log-pill').forEach(b => {
+                b.classList.toggle('active', b === btnEl || b.dataset.cat === _netCatFilter);
+            });
+            if (_netLastPayload) renderNetworkStats(_netLastPayload);
+        }
+
+        function renderNetworkStats(data) {
+            const allActive = data.active || [];
+            const allRecent = data.recent || [];
+            const matchCat = (x) => _netCatFilter === 'all' || (x.category || 'theater') === _netCatFilter;
+            const active = allActive.filter(matchCat);
+            const recent = allRecent.filter(matchCat);
+
+            const pillEl = document.getElementById('net-active-count');
+            if (pillEl) {
+                pillEl.innerHTML = `<span class="live-dot ${allActive.length > 0 ? 'on' : 'idle'}"></span>${allActive.length} Live`;
+            }
+            const headDot = document.getElementById('net-live-heading-dot');
+            if (headDot) {
+                headDot.className = `live-dot ${active.length > 0 ? 'on' : 'idle'}`;
+            }
+
+            document.getElementById('net-stat-live').innerText = allActive.length;
+            document.getElementById('net-stat-recent').innerText = allRecent.length;
+            const bytesEl = document.getElementById('net-stat-bytes');
+            if (bytesEl) bytesEl.innerText = _fmtNetBytes(data.total_bytes_24h || 0);
+
+            const sBots = data.stream_bots_count ?? data.worker_bots_count ?? 0;
+            const tBots = data.task_bots_count ?? 0;
+            document.getElementById('net-workers-count').innerText = `${sBots} Stream • ${tBots} Task`;
+
+            const activeList = document.getElementById('network-active-list');
+            if (!active.length) {
+                activeList.innerHTML = '<div class="srv-empty-notice" style="padding: 18px;">No active streams right now.</div>';
+            } else {
+                activeList.innerHTML = active.map(s => {
+                    const icon = s.media_type === 'audio' ? '🎵' : '🎬';
+                    const isStreaming = s.state === 'streaming';
+                    const stateBadge = isStreaming
+                        ? '<span class="srv-chip ok" style="display:inline-flex;align-items:center;"><span class="live-dot on"></span>STREAMING</span>'
+                        : '<span class="srv-chip info" style="display:inline-flex;align-items:center;"><span class="live-dot info"></span>BUFFERED</span>';
+                    const qualChip = s.quality ? `<span class="srv-chip purple">${_escHtml(s.quality)}</span>` : '';
+                    return `
+                        <div class="srv-src-card" style="margin-bottom: 10px;">
+                            <div class="srv-src-head">
+                                <div style="min-width: 0; flex: 1;">
+                                    <div class="srv-src-title" title="${_escHtml(s.filename)}">${icon} ${_escHtml(s.filename)}</div>
+                                    <div class="srv-chips" style="margin-top: 6px;">
+                                        <span class="srv-chip info">${_escHtml(s.protocol || 'Stream')}</span>
+                                        ${qualChip}
+                                        <span class="srv-chip">📱 ${_escHtml(s.device || 'Client')}</span>
+                                        <span class="srv-chip">👤 ${_escHtml(s.user_label || s.user_id || 'Owner')}</span>
+                                    </div>
+                                </div>
+                                ${stateBadge}
+                            </div>
+                            <div style="display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; font-size: 11px; color: var(--subtext); font-family: 'JetBrains Mono', monospace;">
+                                <span>⏱ ${_fmtNetDur(s.duration_sec)}</span>
+                                <span>📦 ${_fmtNetBytes(s.bytes_sent)}</span>
+                                <span>📍 ${_escHtml(s.country || '--')} • ${_escHtml(s.ip || '')}</span>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            }
+
+            const recentCountEl = document.getElementById('net-recent-filtered-count');
+            if (recentCountEl) recentCountEl.innerText = recent.length ? `${recent.length} session(s)` : '';
+
+            const recentList = document.getElementById('network-recent-list');
+            if (!recent.length) {
+                recentList.innerHTML = '<div class="srv-empty-notice" style="padding: 18px;">No recent playback sessions yet.</div>';
+            } else {
+                recentList.innerHTML = recent.map(s => {
+                    const icon = s.media_type === 'audio' ? '🎵' : '🎬';
+                    const qualChip = s.quality ? `<span class="srv-chip purple">${_escHtml(s.quality)}</span>` : '';
+                    const endedStr = s.end_time ? new Date(s.end_time * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+                    const bytesPart = (s.bytes_sent > 0) ? ` • 📦 ${_fmtNetBytes(s.bytes_sent)}` : '';
+                    return `
+                        <div class="srv-src-card" style="padding: 11px 13px; border-left-width: 2px;">
+                            <div class="srv-src-head" style="align-items: center;">
+                                <div class="srv-src-title" style="font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1;" title="${_escHtml(s.filename)}">${icon} ${_escHtml(s.filename)}</div>
+                                <span style="font-size: 10.5px; color: var(--subtext); font-family: 'JetBrains Mono', monospace; flex-shrink: 0;">${endedStr}</span>
+                            </div>
+                            <div class="srv-chips" style="margin-top: 6px;">
+                                <span class="srv-chip info">${_escHtml(s.protocol || 'Stream')}</span>
+                                ${qualChip}
+                                <span class="srv-chip">📱 ${_escHtml(s.device || 'Client')}</span>
+                                <span class="srv-chip">👤 ${_escHtml(s.user_label || s.user_id || 'Owner')}</span>
+                                <span class="srv-chip">📍 ${_escHtml(s.country || '--')}${bytesPart}</span>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            }
+        }
+
         async function fetchNetworkStats() {
             if (!currentUser) return;
             try {
                 const res = await fetch(`/api/network?user_id=${currentUser}`);
                 const data = await res.json();
                 if (data.status === 'success') {
-                    document.getElementById('net-active-count').innerHTML = `<span class="live-dot ${data.active.length > 0 ? 'on' : 'idle'}"></span>${data.active.length} ONLINE`;
-                    document.getElementById('net-stat-live').innerText = data.active.length;
-                    document.getElementById('net-stat-recent').innerText = data.recent.length;
-                    document.getElementById('net-workers-count').innerText = `${data.worker_bots_count} worker bots handling parallel chunks`;
-                    
-                    const activeList = document.getElementById('network-active-list');
-                    if (data.active.length === 0) {
-                        activeList.innerHTML = '<div style="color: #64748b; font-size: 13px;">No active streams right now.</div>';
-                    } else {
-                        // 🟢 FIX: Beautiful Modern Cards + Text Truncation for massive filenames!
-                        activeList.innerHTML = data.active.map(s => `
-                            <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--card-border); border-radius: 16px; padding: 18px; margin-bottom: 12px; position: relative; box-shadow: inset 0 0 20px rgba(0,0,0,0.5);">
-                                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-                                    <div style="font-weight: 800; color: #fff; font-size: 15px; display: flex; align-items: center; gap: 8px;">
-                                        👤 ID: ${s.user_id}
-                                    </div>
-                                    <div style="display: inline-flex; align-items: center; background: rgba(16, 185, 129, 0.15); color: #10b981; padding: 4px 10px; border-radius: 8px; font-size: 11px; font-weight: 800; border: 1px solid rgba(16,185,129,0.3);"><span class="live-dot on"></span>ACTIVE</div>
-                                </div>
-                                <div style="color: var(--text); font-size: 13px; font-weight: 700; margin-bottom: 14px; display: flex; align-items: center; gap: 8px;">
-                                    🎬 <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 90%; display: inline-block;" title="${s.filename}">${s.filename}</span>
-                                </div>
-                                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; font-size: 12px; color: #94a3b8; background: rgba(255,255,255,0.02); padding: 10px; border-radius: 10px;">
-                                    <div style="display: flex; align-items: center; gap: 6px;">⏱ ${new Date(s.start_time * 1000).toLocaleTimeString()}</div>
-                                    <div style="display: flex; align-items: center; gap: 6px;">📍 ${s.country}</div>
-                                    <div style="display: flex; align-items: center; gap: 6px;">💻 ${s.device}</div>
-                                    <div style="display: flex; align-items: center; gap: 6px;">🌐 ${s.ip}</div>
-                                </div>
-                            </div>
-                        `).join('');
-                    }
-
-                    const recentList = document.getElementById('network-recent-list');
-                    if (data.recent.length === 0) {
-                        recentList.innerHTML = '<div style="color: #64748b; font-size: 13px;">No recent streams.</div>';
-                    } else {
-                        // 🟢 FIX: Clean UI for Recent Streams too!
-                        recentList.innerHTML = data.recent.map(s => `
-                            <div style="background: rgba(0,0,0,0.2); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 14px; margin-bottom: 8px;">
-                                <div style="font-weight: 700; color: #cbd5e1; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 8px;" title="${s.filename}">🎬 ${s.filename}</div>
-                                <div style="display: flex; justify-content: space-between; font-size: 11px; color: #64748b;">
-                                    <span>👤 ${s.user_id} • 💻 ${s.device} • 📍 ${s.country}</span>
-                                    <span>Ended: ${new Date(s.end_time * 1000).toLocaleTimeString()}</span>
-                                </div>
-                            </div>
-                        `).join('');
-                    }
+                    _netLastPayload = data;
+                    renderNetworkStats(data);
                 }
-            } catch(e) {}
+            } catch (_) {}
+        }
+
+        async function clearNetworkHistory() {
+            if (!confirm('Clear the 24-hour playback history list?')) return;
+            try {
+                const res = await fetch('/api/network/clear', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ user_id: currentUser })
+                });
+                const d = await res.json();
+                showToast(d.message || 'History cleared', d.status === 'success' ? 'success' : 'error');
+                fetchNetworkStats();
+            } catch (_) {
+                showToast('Failed to clear history', 'error');
+            }
         }
 
         async function runWebSpeedtest() {
