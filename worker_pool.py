@@ -106,6 +106,7 @@ class WorkerPoolManager:
         self._cfg = {
             "enabled": False,
             "strategy": "least_used",
+            "pinned_worker_id": "",
             "allow_split_stitch": True,
             "chunk_window_mb": 4,
             "features": {f: True for f in VALID_FEATURES},
@@ -122,6 +123,11 @@ class WorkerPoolManager:
             "last_check": 0.0,
             "last_error": "",
             "cooldown_until": 0.0,
+            "mode": "",
+            "version": 1,
+            "has_secret": None,
+            "has_mtproto": None,
+            "bot_slots": 0,
             "cf_used_today": None,
             "cf_errors_today": 0,
             "cf_subrequests_today": 0,
@@ -171,6 +177,7 @@ class WorkerPoolManager:
             self._cfg["enabled"] = bool(doc.get("enabled", False))
             strat = str(doc.get("strategy") or "least_used")
             self._cfg["strategy"] = strat if strat in VALID_STRATEGIES else "least_used"
+            self._cfg["pinned_worker_id"] = str(doc.get("pinned_worker_id") or "").strip()
             self._cfg["allow_split_stitch"] = bool(doc.get("allow_split_stitch", True))
             self._cfg["chunk_window_mb"] = max(1, min(16, int(doc.get("chunk_window_mb") or 4)))
 
@@ -270,6 +277,18 @@ class WorkerPoolManager:
                         if isinstance(body, dict):
                             if isinstance(body.get("requests"), int):
                                 rt["worker_reported_count"] = max(0, body["requests"])
+                            if body.get("mode"):
+                                rt["mode"] = str(body["mode"])
+                            if isinstance(body.get("version"), int):
+                                rt["version"] = int(body["version"])
+                            if "has_secret" in body:
+                                rt["has_secret"] = bool(body["has_secret"])
+                            if "has_mtproto" in body:
+                                rt["has_mtproto"] = bool(body["has_mtproto"])
+                            if isinstance(body.get("bot_slots"), int):
+                                rt["bot_slots"] = max(0, int(body["bot_slots"]))
+                            if body.get("has_secret") is False:
+                                rt["last_error"] = "Worker STREAM_SECRET is missing."
                             if body.get("quota_exceeded"):
                                 rt["cooldown_until"] = time.monotonic() + 600.0
                                 rt["last_error"] = "Worker reported daily quota exceeded."
@@ -390,30 +409,39 @@ class WorkerPoolManager:
         feature: str = "stremio",
         est_bytes: int = 0,
         count_dispatch: bool = True,
+        require_mtproto: bool = False,
     ) -> Optional[dict]:
         """Fast lock-free selection of the best healthy Worker with remaining safe quota."""
         if not self.is_feature_enabled(feature):
             return None
         candidates = [w for w in (self._cfg.get("workers") or []) if self._is_worker_eligible(w)]
+        if require_mtproto:
+            candidates = [w for w in candidates if self._get_rt(w["id"]).get("has_mtproto") is not False]
         if not candidates:
             return None
 
-        strat = self._cfg.get("strategy", "least_used")
-        if strat == "round_robin":
-            chosen = candidates[self._rr_cursor % len(candidates)]
-            self._rr_cursor = (self._rr_cursor + 1) % 1_000_000
-        elif strat == "priority":
-            candidates.sort(key=lambda w: (int(w.get("priority") or 1), self._effective_usage(w)[0]))
-            chosen = candidates[0]
+        pinned_id = str(self._cfg.get("pinned_worker_id") or "").strip()
+        pinned = next((w for w in candidates if w["id"] == pinned_id), None) if pinned_id else None
+
+        if pinned is not None:
+            chosen = pinned
         else:
-            # least_used: balance across accounts by lowest percentage of daily limit consumed
-            candidates.sort(
-                key=lambda w: (
-                    self._effective_usage(w)[0] / max(1, int(w.get("daily_limit") or 100000)),
-                    int(w.get("priority") or 1),
+            strat = self._cfg.get("strategy", "least_used")
+            if strat == "round_robin":
+                chosen = candidates[self._rr_cursor % len(candidates)]
+                self._rr_cursor = (self._rr_cursor + 1) % 1_000_000
+            elif strat == "priority":
+                candidates.sort(key=lambda w: (int(w.get("priority") or 1), self._effective_usage(w)[0]))
+                chosen = candidates[0]
+            else:
+                # least_used: balance across accounts by lowest percentage of daily limit consumed
+                candidates.sort(
+                    key=lambda w: (
+                        self._effective_usage(w)[0] / max(1, int(w.get("daily_limit") or 100000)),
+                        int(w.get("priority") or 1),
+                    )
                 )
-            )
-            chosen = candidates[0]
+                chosen = candidates[0]
 
         if count_dispatch:
             rt = self._get_rt(chosen["id"])
@@ -561,32 +589,38 @@ class WorkerPoolManager:
 
     def build_tg_stream_url(
         self,
-        file_id: str,
-        file_size: int = 0,
+        chat_id: int | str,
+        message_id: int,
+        file_size: int,
         filename: str = "",
         mime: str = "",
-        feature: str = "music",
+        feature: str = "stremio",
         ttl: int = 43200,
         count_dispatch: bool = True,
     ) -> Optional[str]:
         """
-        Signed Bot-API stream URL for Telegram files <= 20 MB (handled natively by worker.js /tg
-        using the Worker's own dedicated TG_BOT_TOKEN env var). Larger files return None -> server fallback.
+        Signed MTProto v2 stream URL for Telegram files of ANY size (handled natively by
+        cloudflare/src/index.ts + TgStreamDO via /tg). Returns None -> server fallback.
         """
-        if not file_id or (file_size and int(file_size) > 20 * 1024 * 1024):
+        if not chat_id or not message_id or int(file_size or 0) <= 0:
             return None
-        w = self.pick_worker(feature=feature, est_bytes=int(file_size or 0), count_dispatch=count_dispatch)
+        w = self.pick_worker(
+            feature=feature,
+            est_bytes=int(file_size),
+            count_dispatch=count_dispatch,
+            require_mtproto=True,
+        )
         if not w:
             return None
         payload = {
-            "v": 1,
+            "v": 2,
             "k": "tg",
-            "fid": str(file_id).strip(),
+            "cid": chat_id,
+            "mid": int(message_id),
+            "s": int(file_size),
             "w": self._chunk_window_bytes(),
             "exp": int(time.time()) + int(ttl),
         }
-        if file_size > 0:
-            payload["s"] = int(file_size)
         if filename:
             payload["n"] = str(filename)[:180]
         if mime:
@@ -616,6 +650,26 @@ class WorkerPoolManager:
         if enabled:
             await self.refresh_all_telemetry(worker_id=worker_id)
         return self.get_status()
+
+    async def select_worker(self, worker_id: Optional[str] = None, cycle: bool = False) -> dict:
+        """Pin traffic to a specific Worker URL, cycle to the next Worker URL, or reset to Auto-Rotate."""
+        async with self._lock:
+            enabled_workers = [w for w in self._cfg["workers"] if w.get("enabled")]
+            if cycle:
+                if not enabled_workers:
+                    self._cfg["pinned_worker_id"] = ""
+                else:
+                    ids = [w["id"] for w in enabled_workers]
+                    cur = str(self._cfg.get("pinned_worker_id") or "")
+                    next_idx = (ids.index(cur) + 1) % len(ids) if cur in ids else 0
+                    self._cfg["pinned_worker_id"] = ids[next_idx]
+            else:
+                wid = str(worker_id or "").strip()
+                if wid and not any(w["id"] == wid for w in self._cfg["workers"]):
+                    raise ValueError("Worker not found.")
+                self._cfg["pinned_worker_id"] = wid
+            await self.save_config()
+            return self.get_status()
 
     async def update_pool_config(self, payload: dict) -> dict:
         async with self._lock:
@@ -719,6 +773,8 @@ class WorkerPoolManager:
             self._cfg["workers"] = [w for w in self._cfg["workers"] if w["id"] != worker_id]
             if len(self._cfg["workers"]) == before:
                 raise ValueError("Worker not found.")
+            if self._cfg.get("pinned_worker_id") == worker_id:
+                self._cfg["pinned_worker_id"] = ""
             self._runtime.pop(worker_id, None)
             await self.save_config()
             return self.get_status()
@@ -773,8 +829,14 @@ class WorkerPoolManager:
                 "name": w["name"],
                 "url": w["url"],
                 "enabled": bool(w.get("enabled")),
+                "is_pinned": bool(w["id"] == self._cfg.get("pinned_worker_id")),
                 "state": state_label,
                 "eligible": eligible,
+                "mode": rt.get("mode", ""),
+                "version": int(rt.get("version") or 1),
+                "has_secret": rt.get("has_secret"),
+                "has_mtproto": rt.get("has_mtproto"),
+                "bot_slots": int(rt.get("bot_slots") or 0),
                 "priority": int(w.get("priority") or 1),
                 "signing_secret": w["signing_secret"],
                 "daily_limit": daily_limit,
@@ -812,6 +874,7 @@ class WorkerPoolManager:
         return {
             "enabled": bool(self._cfg.get("enabled")),
             "strategy": self._cfg.get("strategy", "least_used"),
+            "pinned_worker_id": str(self._cfg.get("pinned_worker_id") or ""),
             "strategies": list(VALID_STRATEGIES),
             "allow_split_stitch": bool(self._cfg.get("allow_split_stitch", True)),
             "chunk_window_mb": int(self._cfg.get("chunk_window_mb") or 4),
