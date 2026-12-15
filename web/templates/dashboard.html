@@ -3477,11 +3477,19 @@
                         <label>GitHub Token (Optional — Required for Private Repos)</label>
                         <input type="password" id="upd-repo-token" placeholder="ghp_xxxxxxxxxxxx (Leave blank if already saved or public)">
                     </div>
+                    <div class="input-group" style="margin-bottom: 12px;">
+                        <label>Docker Rebuild Webhook URL (Optional — Auto-triggered only when Dockerfile changes) <span id="upd-webhook-badge" style="color: var(--subtext);"></span></label>
+                        <div class="srv-inline-row">
+                            <input type="password" id="upd-deploy-webhook" placeholder="https://api.render.com/deploy/... (Leave blank if already saved)">
+                            <button type="button" class="task-kill srv-inline-btn" onclick="clearDeployWebhook()">🗑️ Clear</button>
+                        </div>
+                    </div>
 
-                    <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px;">
-                        <button class="primary-btn" style="flex: 1; min-width: 140px; padding: 12px; font-size: 12px; background: rgba(56,189,248,0.2); color: #38bdf8; border: 1px solid rgba(56,189,248,0.4);" onclick="saveUpstreamConfig()">💾 Save Repo Config</button>
-                        <button id="btn-web-update" class="primary-btn" style="flex: 1; min-width: 160px; padding: 12px; font-size: 12px; background: linear-gradient(135deg, #10b981, #059669);" onclick="triggerWebUpdate()">🚀 Update & Restart</button>
-                        <button id="btn-web-restart" class="primary-btn" style="flex: 1; min-width: 140px; padding: 12px; font-size: 12px; background: linear-gradient(135deg, #f59e0b, #d97706);" onclick="triggerWebRestart()">🔄 Restart Only</button>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 14px;">
+                        <button type="button" class="primary-btn" style="padding: 12px; font-size: 12px; background: rgba(56,189,248,0.2); color: #38bdf8; border: 1px solid rgba(56,189,248,0.4);" onclick="saveUpstreamConfig()">💾 Save Repo Config</button>
+                        <button type="button" id="btn-web-update-fast" class="primary-btn" style="padding: 12px; font-size: 12px; background: linear-gradient(135deg, #10b981, #059669);" onclick="triggerWebUpdate(false)">⚡ Update (No Build)</button>
+                        <button type="button" id="btn-web-update-build" class="primary-btn" style="padding: 12px; font-size: 12px; background: linear-gradient(135deg, #6366f1, #8b5cf6);" onclick="triggerWebUpdate(true)">📦 Update (With Build)</button>
+                        <button type="button" id="btn-web-restart" class="primary-btn" style="padding: 12px; font-size: 12px; background: linear-gradient(135deg, #f59e0b, #d97706);" onclick="triggerWebRestart()">🔄 Restart Only</button>
                     </div>
 
                     <div id="upd-status-banner" style="display: none; margin-top: 14px; padding: 12px 14px; border-radius: 12px; background: rgba(0,0,0,0.4); border: 1px solid var(--card-border); font-size: 12px; color: #fff; white-space: pre-wrap; font-family: monospace;"></div>
@@ -5394,25 +5402,38 @@
                     if (badge) badge.innerText = `Commit: ${data.commit}${data.commit_msg ? ' • ' + data.commit_msg.slice(0, 35) : ''}`;
                     if (data.upstream_repo) document.getElementById('upd-repo-url').value = data.upstream_repo;
                     _setBranchOptions([], data.upstream_branch || 'main');
+                    const whBadge = document.getElementById('upd-webhook-badge');
+                    if (whBadge) {
+                        whBadge.innerText = data.deploy_webhook_set ? '✅ Saved' : '';
+                        whBadge.style.color = '#10b981';
+                    }
                     if (data.upstream_repo) fetchUpstreamBranches(false);
                 }
             } catch (_) {}
         }
 
-        async function saveUpstreamConfig() {
+        async function saveUpstreamConfig(extra = {}) {
             const upstream_repo = document.getElementById('upd-repo-url').value.trim();
             const upstream_branch = document.getElementById('upd-repo-branch').value.trim() || 'main';
             const upstream_token = document.getElementById('upd-repo-token').value.trim();
+            const deploy_webhook = (document.getElementById('upd-deploy-webhook')?.value || '').trim();
             try {
                 const res = await fetch('/api/admin/update/config', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({user_id: currentUser, upstream_repo, upstream_branch, upstream_token})
+                    body: JSON.stringify({user_id: currentUser, upstream_repo, upstream_branch, upstream_token, deploy_webhook, ...extra})
                 });
                 const data = await res.json();
                 document.getElementById('upd-repo-token').value = '';
-                alert(data.message || 'Saved!');
-            } catch (e) { alert('Network error saving repo config.'); }
+                if (document.getElementById('upd-deploy-webhook')) document.getElementById('upd-deploy-webhook').value = '';
+                showToast(data.message || 'Saved!', data.status === 'success' ? 'success' : 'error');
+                if (data.status === 'success') loadUpdateStatus();
+            } catch (e) { showToast('Network error saving repo config.', 'error'); }
+        }
+
+        async function clearDeployWebhook() {
+            if (!confirm('Remove the saved Docker rebuild webhook URL?')) return;
+            await saveUpstreamConfig({ clear_webhook: true });
         }
 
         function _waitAndReloadServer(bannerEl, msgText) {
@@ -5432,18 +5453,36 @@
             }, 2000);
         }
 
-        async function triggerWebUpdate() {
-            if (!confirm('Pull the latest code from GitHub and restart the server?')) return;
-            const btn = document.getElementById('btn-web-update');
+        async function triggerWebUpdate(withBuild = false) {
+            const promptText = withBuild
+                ? 'Pull latest code and auto-build ONLY if requirements.txt or Dockerfile changed (otherwise fast restart)?'
+                : 'Pull latest code and fast-restart without installing packages or rebuilding?';
+            if (!confirm(promptText)) return;
+
+            const btnFast = document.getElementById('btn-web-update-fast');
+            const btnBuild = document.getElementById('btn-web-update-build');
             const banner = document.getElementById('upd-status-banner');
-            if (btn) { btn.disabled = true; btn.innerText = '⏳ Updating...'; }
-            if (banner) { banner.style.display = 'block'; banner.innerText = '⏳ Fetching latest commits from upstream...'; }
+            if (btnFast) btnFast.disabled = true;
+            if (btnBuild) btnBuild.disabled = true;
+            if (withBuild && btnBuild) btnBuild.innerText = '⏳ Building...';
+            else if (btnFast) btnFast.innerText = '⏳ Updating...';
+            if (banner) {
+                banner.style.display = 'block';
+                banner.innerText = withBuild
+                    ? '⏳ Fetching commits & checking requirements.txt / Dockerfile changes...'
+                    : '⏳ Fetching latest commits from upstream...';
+            }
+
+            const restoreBtns = () => {
+                if (btnFast) { btnFast.disabled = false; btnFast.innerText = '⚡ Update (No Build)'; }
+                if (btnBuild) { btnBuild.disabled = false; btnBuild.innerText = '📦 Update (With Build)'; }
+            };
 
             try {
                 const res = await fetch('/api/admin/update', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({user_id: currentUser, restart: true})
+                    body: JSON.stringify({user_id: currentUser, restart: true, with_build: Boolean(withBuild)})
                 });
                 const data = await res.json();
                 if (data.status === 'success') {
@@ -5452,14 +5491,14 @@
                             banner.style.display = 'block';
                             banner.innerText = `✅ ${data.message}\nNo new commits found — server was not restarted.`;
                         }
-                        if (btn) { btn.disabled = false; btn.innerText = '🚀 Update & Restart'; }
+                        restoreBtns();
                     } else {
                         const logPart = data.changelog ? `\n\nChanges:\n${data.changelog}` : '';
                         _waitAndReloadServer(banner, `✅ ${data.message}${logPart}`);
                     }
                 } else {
                     if (banner) banner.innerText = `❌ Update Failed:\n${data.message}`;
-                    if (btn) { btn.disabled = false; btn.innerText = '🚀 Update & Restart'; }
+                    restoreBtns();
                 }
             } catch (e) {
                 _waitAndReloadServer(banner, '🔄 Update triggered — server is restarting...');
