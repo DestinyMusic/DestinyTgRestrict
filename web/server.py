@@ -26,6 +26,7 @@ PUBLIC_AUTH_PATHS = {
     "/api/auth/login",
     "/api/auth/forgot",
     "/api/auth/reset",
+    "/api/i18n/translate",
 }
 API_SUCCESS_LOG_PATHS = {
     "/api/auth/login", "/api/auth/reset", "/api/auth/logout", "/api/auth/password",
@@ -1729,6 +1730,310 @@ async def _api_save_branding(request):
         "logo_style": logo_style,
         "logo_url": logo_url,
     })
+
+# ==============================================================================
+# --- GLOBAL FULL-PORTAL i18n ENGINE (50 LANGUAGES • 3 PROVIDERS • MONGODB) ---
+# ==============================================================================
+_I18N_SUPPORTED_LANGS = {
+    # Indian Languages
+    "en", "te", "hi", "ta", "kn", "ml", "mr", "bn", "gu", "pa", "ur", "ne", "si",
+    # Americas & Europe
+    "es", "pt", "de", "fr", "it", "ru", "nl", "pl", "uk", "sv", "no", "da", "fi",
+    "cs", "ro", "hu", "el", "bg", "hr", "sr", "sk", "ca",
+    # Asia-Pacific
+    "zh-CN", "zh-TW", "ja", "ko", "id", "ms", "vi", "th", "tl", "my", "km",
+    # Middle East & Africa
+    "ar", "tr", "fa", "he", "sw", "af",
+}
+_I18N_EDGE_LANG_MAP = {
+    "zh-CN": "zh-Hans",
+    "zh-TW": "zh-Hant",
+    "tl": "fil",
+    "no": "nb",
+    "sr": "sr-Latn",
+}
+_I18N_PROTECTED_TERMS = (
+    "Destiny TG Portal", "Destiny TG", "OpenSubsonic", "MKVToolNix", "Android TV",
+    "Cloudflare", "BitChord", "Resonada", "Telegram", "Stremio", "Subsonic",
+    "MongoDB", "MTProto", "WebDAV", "VidHub", "Infuse", "FFmpeg", "GitHub",
+    "Docker", "AMOLED", "WebGL", "Nuvio", "Laya", "Kodi", "VLC", "mpv",
+    "M3U8", "M3U", "ZIP64", "SoX", "PWA", "TMDB", "OMDb", "IMDb", "MAL",
+    "Cinemeta", "AniList", "Kitsu", "Jikan", "MyDramaList", "GoFile.io",
+    "Terabox", "HXFile", "YouTube", "RAM", "CPU", "NVMe", "OTP", "2FA", "QR",
+)
+_I18N_PROTECTED_RX = re.compile(
+    r"(?<!\w)(" + "|".join(re.escape(t) for t in sorted(_I18N_PROTECTED_TERMS, key=len, reverse=True)) + r")(?!\w)"
+)
+_I18N_MEM_CACHE = {}           # dict[lang, dict[md5_16, translated_str]] (max 10 langs in RAM)
+_I18N_IP_HITS = {}             # dict[ip, list[monotonic_ts]]
+_I18N_PROVIDER_DOWN_UNTIL = {} # Circuit breaker: dict[provider_name, monotonic_ts]
+_I18N_EDGE_TOKEN = {"token": "", "expires": 0.0}
+
+
+def _i18n_key(text: str) -> str:
+    return hashlib.md5(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _i18n_mask_terms(text: str):
+    tokens = []
+    def _repl(match):
+        tok = f"XNT{len(tokens)}X"
+        tokens.append((tok, match.group(0)))
+        return tok
+    return _I18N_PROTECTED_RX.sub(_repl, text), tokens
+
+
+def _i18n_unmask_terms(text: str, tokens):
+    out = text
+    for tok, orig in tokens:
+        out = re.sub(rf"\b{re.escape(tok)}\b", lambda _: orig, out, flags=re.IGNORECASE)
+    return out
+
+
+def _i18n_provider_ok(name: str) -> bool:
+    return time.monotonic() >= _I18N_PROVIDER_DOWN_UNTIL.get(name, 0.0)
+
+
+def _i18n_trip_provider(name: str, cooldown: float = 600.0):
+    _I18N_PROVIDER_DOWN_UNTIL[name] = time.monotonic() + cooldown
+    logger.warning(f"[i18n] Provider '{name}' unavailable/blocked — bypassing for {int(cooldown)}s.")
+
+
+async def _i18n_get_edge_token(session, headers: dict) -> str:
+    now = time.monotonic()
+    if _I18N_EDGE_TOKEN["token"] and now < _I18N_EDGE_TOKEN["expires"]:
+        return _I18N_EDGE_TOKEN["token"]
+    async with session.get("https://edge.microsoft.com/translate/auth", headers=headers) as resp:
+        if resp.status == 200:
+            tok = (await resp.text()).strip()
+            if tok and tok.count(".") == 2:
+                _I18N_EDGE_TOKEN["token"] = tok
+                _I18N_EDGE_TOKEN["expires"] = now + 480.0
+                return tok
+    return ""
+
+
+async def _i18n_batch_edge(session, masked_items: list, target_lang: str, headers: dict) -> dict:
+    """Microsoft Edge Translator — native JSON array batching, works globally including mainland China."""
+    from urllib.parse import quote
+    out = {}
+    if not _i18n_provider_ok("edge"):
+        return out
+    try:
+        token = await _i18n_get_edge_token(session, headers)
+        if not token:
+            _i18n_trip_provider("edge", 300.0)
+            return out
+        ms_lang = _I18N_EDGE_LANG_MAP.get(target_lang, target_lang)
+        url = f"https://api-edge.cognitive.microsofttranslator.com/translate?from=en&to={quote(ms_lang)}&api-version=3.0"
+        post_headers = {
+            **headers,
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+        body = [{"Text": m_txt} for _, m_txt, _ in masked_items]
+        async with session.post(url, headers=post_headers, json=body) as resp:
+            if resp.status == 401:
+                _I18N_EDGE_TOKEN["token"] = ""
+                return out
+            if resp.status != 200:
+                if resp.status in (403, 429, 500, 502, 503):
+                    _i18n_trip_provider("edge", 300.0)
+                return out
+            data = await resp.json(content_type=None)
+            if isinstance(data, list) and len(data) == len(masked_items):
+                for (raw_src, _, toks), item in zip(masked_items, data):
+                    tr_list = item.get("translations") if isinstance(item, dict) else None
+                    if tr_list and isinstance(tr_list[0], dict) and tr_list[0].get("text"):
+                        out[raw_src] = _i18n_unmask_terms(tr_list[0]["text"].strip(), toks)
+    except Exception:
+        _i18n_trip_provider("edge", 300.0)
+    return out
+
+
+async def _i18n_batch_google(session, masked_items: list, target_lang: str, headers: dict) -> dict:
+    from urllib.parse import quote
+    out = {}
+    if not _i18n_provider_ok("google"):
+        return out
+    joined = "\n".join(x[1] for x in masked_items)
+    url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl={quote(target_lang)}&dt=t&q={quote(joined)}"
+    try:
+        async with session.get(url, headers=headers) as resp:
+            if resp.status != 200:
+                if resp.status in (403, 429):
+                    _i18n_trip_provider("google", 300.0)
+                return out
+            data = await resp.json(content_type=None)
+            if isinstance(data, list) and data and isinstance(data[0], list):
+                full_tr = "".join(seg[0] for seg in data[0] if isinstance(seg, list) and seg and seg[0])
+                lines = full_tr.split("\n")
+                if len(lines) == len(masked_items):
+                    for (raw_src, _, toks), tr_line in zip(masked_items, lines):
+                        val = _i18n_unmask_terms(tr_line.strip(), toks)
+                        if val:
+                            out[raw_src] = val
+    except Exception:
+        _i18n_trip_provider("google", 600.0)
+    return out
+
+
+async def _i18n_single_mymemory(session, raw_src: str, masked: str, toks: list, target_lang: str, headers: dict):
+    from urllib.parse import quote
+    if not _i18n_provider_ok("mymemory"):
+        return None
+    url = f"https://api.mymemory.translated.net/get?q={quote(masked)}&langpair=en|{quote(target_lang)}"
+    try:
+        async with session.get(url, headers=headers) as resp:
+            if resp.status != 200:
+                if resp.status == 429:
+                    _i18n_trip_provider("mymemory", 600.0)
+                return None
+            data = await resp.json(content_type=None)
+            if isinstance(data, dict) and data.get("responseStatus") == 200:
+                tr = str((data.get("responseData") or {}).get("translatedText") or "").strip()
+                if tr and "MYMEMORY WARNING" not in tr.upper():
+                    return _i18n_unmask_terms(tr, toks)
+    except Exception:
+        _i18n_trip_provider("mymemory", 300.0)
+    return None
+
+
+async def _i18n_translate_batch(texts: list, target_lang: str) -> dict:
+    import aiohttp
+
+    results = {}
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"}
+    timeout = aiohttp.ClientTimeout(total=10, connect=5)
+    connector = aiohttp.TCPConnector(ssl=False)
+
+    chunks, cur_chunk, cur_len = [], [], 0
+    for item in texts:
+        clean = " ".join(item.split())
+        if not clean:
+            results[item] = item
+            continue
+        masked, toks = _i18n_mask_terms(clean)
+        if not re.search(r"[A-Za-z]{2,}", re.sub(r"XNT\d+X", "", masked)):
+            results[item] = item
+            continue
+        if cur_chunk and (cur_len + len(masked) + 1 > 1300 or len(cur_chunk) >= 22):
+            chunks.append(cur_chunk)
+            cur_chunk, cur_len = [], 0
+        cur_chunk.append((item, masked, toks))
+        cur_len += len(masked) + 1
+    if cur_chunk:
+        chunks.append(cur_chunk)
+
+    sem = asyncio.Semaphore(4)
+    async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+        async def _process_chunk(chunk):
+            async with sem:
+                # 1. Google Translate (skipped immediately if circuit-broken)
+                got = await _i18n_batch_google(session, chunk, target_lang, headers)
+                if len(got) == len(chunk):
+                    results.update(got)
+                    return
+                results.update(got)
+
+                # 2. Microsoft Edge Translator (works globally including China/LatAm/EU)
+                rem = [x for x in chunk if x[0] not in results]
+                if rem:
+                    got_edge = await _i18n_batch_edge(session, rem, target_lang, headers)
+                    results.update(got_edge)
+
+                # 3. MyMemory independent per-item fallback
+                rem2 = [x for x in chunk if x[0] not in results]
+                for raw_src, masked, toks in rem2:
+                    tr = await _i18n_single_mymemory(session, raw_src, masked, toks, target_lang, headers)
+                    if tr:
+                        results[raw_src] = tr
+
+        await asyncio.gather(*(_process_chunk(ch) for ch in chunks))
+    return results
+
+
+async def _api_i18n_translate(request):
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"status": "error", "message": "Invalid JSON"}, status=400)
+
+    lang = str(data.get("lang") or "en").strip()
+    if lang not in _I18N_SUPPORTED_LANGS:
+        return web.json_response({"status": "error", "message": "Unsupported language"}, status=400)
+
+    raw_texts = data.get("texts")
+    if not isinstance(raw_texts, list):
+        return web.json_response({"status": "error", "message": "texts must be a list"}, status=400)
+
+    unique_texts = []
+    seen = set()
+    for t in raw_texts[:120]:
+        if isinstance(t, str):
+            s = t.strip()
+            if s and len(s) <= 260 and s not in seen:
+                seen.add(s)
+                unique_texts.append(s)
+
+    if lang == "en" or not unique_texts:
+        return web.json_response({"status": "success", "lang": lang, "translations": {t: t for t in unique_texts}})
+
+    lang_map = _I18N_MEM_CACHE.get(lang)
+    if lang_map is None:
+        doc = None
+        try:
+            doc = await db.db.i18n_cache.find_one({"_id": lang})
+        except Exception:
+            doc = None
+        lang_map = dict(doc.get("map") or {}) if isinstance(doc, dict) else {}
+        if len(_I18N_MEM_CACHE) >= 10:
+            _I18N_MEM_CACHE.pop(next(iter(_I18N_MEM_CACHE)), None)
+        _I18N_MEM_CACHE[lang] = lang_map
+
+    translations = {}
+    missing = []
+    for t in unique_texts:
+        h = _i18n_key(t)
+        cached = lang_map.get(h)
+        if cached:
+            translations[t] = cached
+        else:
+            missing.append(t)
+
+    if missing:
+        ip = (request.headers.get("CF-Connecting-IP") or request.headers.get("X-Forwarded-For", "").split(",")[0] or request.remote or "local").strip()
+        now_m = time.monotonic()
+        hits = [ts for ts in _I18N_IP_HITS.get(ip, []) if now_m - ts < 60.0]
+        if len(hits) >= 45:
+            for t in missing:
+                translations[t] = t
+            return web.json_response({"status": "success", "lang": lang, "translations": translations, "throttled": True})
+        hits.append(now_m)
+        _I18N_IP_HITS[ip] = hits
+
+        fresh = await _i18n_translate_batch(missing, lang)
+        db_updates = {}
+        for src in missing:
+            dst = fresh.get(src)
+            if dst:
+                translations[src] = dst
+                h = _i18n_key(src)
+                lang_map[h] = dst
+                db_updates[f"map.{h}"] = dst
+            else:
+                translations[src] = src
+        if db_updates:
+            try:
+                await db.db.i18n_cache.update_one(
+                    {"_id": lang},
+                    {"$set": db_updates},
+                    upsert=True,
+                )
+            except Exception as exc:
+                logger.warning(f"[i18n] MongoDB cache write skipped for {lang}: {exc}")
+
+    return web.json_response({"status": "success", "lang": lang, "translations": translations})
 
 async def _sw_handler(request):
     sw_code = "self.addEventListener('fetch', function(e) {});"
@@ -3933,6 +4238,7 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
     app_web.router.add_post("/api/settings/tokens", _api_save_worker_tokens)
     app_web.router.add_get("/api/settings/branding", _api_get_branding)
     app_web.router.add_post("/api/settings/branding", _api_save_branding)
+    app_web.router.add_post("/api/i18n/translate", _api_i18n_translate)
     
     # Telegram Connect
     app_web.router.add_post("/api/tg_qr/start", _api_tg_qr_start)
