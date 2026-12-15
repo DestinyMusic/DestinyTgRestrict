@@ -10,7 +10,7 @@
     "@mtkruto/mtkruto": "^0.224.0"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20261201.0",
+    "@cloudflare/workers-types": "^5.0.0",
     "typescript": "^5.7.0",
     "wrangler": "^3.99.0"
   }
