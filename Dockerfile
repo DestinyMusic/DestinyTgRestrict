@@ -6,6 +6,7 @@ FROM python:3.14-slim
 
 ENV PYTHONUNBUFFERED=1
 ENV DEBIAN_FRONTEND=noninteractive
+ENV MALLOC_ARENA_MAX=2
 
 # Create non-root user
 RUN useradd -m -u 1000 user
@@ -48,8 +49,7 @@ RUN pip install --upgrade pip setuptools wheel && \
 # Copy only the web deployment code paths.
 # Android and iOS sources are intentionally excluded from the web runtime.
 COPY main.py ./main.py
-COPY config.py ./config.py
-COPY config.env ./config.env
+COPY config.py config.en[v] ./
 COPY update.py ./update.py
 COPY bot ./bot
 COPY core ./core
