@@ -49,6 +49,7 @@ RUN pip install --upgrade pip setuptools wheel && \
 # Copy only the web deployment code paths.
 # Android and iOS sources are intentionally excluded from the web runtime.
 COPY main.py ./main.py
+COPY Dockerfile ./Dockerfile
 COPY config.py config.en[v] ./
 COPY update.py ./update.py
 COPY bot ./bot
