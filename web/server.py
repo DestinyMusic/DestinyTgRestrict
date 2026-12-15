@@ -39,6 +39,9 @@ API_SUCCESS_LOG_PATHS = {
     "/api/admin/users/add", "/api/admin/users/remove",
     "/api/admin/update", "/api/admin/update/config", "/api/admin/restart",
     "/api/cookies/upload", "/api/cookies/delete", "/api/topics", "/api/chats",
+    "/api/admin/tunnel/toggle", "/api/admin/tunnel/config",
+    "/api/admin/tunnel/url", "/api/admin/tunnel/restart",
+    "/api/admin/tunnel/install",
 }
 
 # 🟢 CRITICAL IMPORTS ADDED HERE TO PREVENT CRASHES
@@ -4416,6 +4419,9 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
                 await stop_music_scan(preserve_resume=True)
             if "stop_video_scan" in globals() and VIDEO_STATE.get("scanning"):
                 await stop_video_scan(preserve_resume=True)
+            tm = getattr(builtins, "TUNNEL_MANAGER", None)
+            if tm is not None:
+                await asyncio.wait_for(tm.stop(), timeout=6.0)
         except Exception:
             pass
         try:
@@ -4511,6 +4517,104 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
     app_web.router.add_post("/api/admin/update", _api_admin_update_run)
     app_web.router.add_post("/api/admin/restart", _api_admin_restart)
 
+    # ==========================================================================
+    # --- HTTPS TUNNEL & MULTI-PROXY MANAGER API (ADMIN ONLY) ---
+    # ==========================================================================
+    from tunnel_manager import TUNNEL_MANAGER
+
+    async def _api_admin_tunnel_status(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        return web.json_response({"status": "success", "tunnel": TUNNEL_MANAGER.get_status(request=request)})
+
+    async def _api_admin_tunnel_toggle(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
+        try:
+            state = await TUNNEL_MANAGER.set_enabled(
+                enabled=bool(data.get("enabled")),
+                provider=data.get("provider"),
+            )
+            msg = f"Tunnel ON ({state['provider']})" if state["enabled"] else "Tunnel OFF — reverted to server URL."
+            if state["status"] == "error" and state.get("last_error"):
+                return web.json_response({"status": "error", "message": state["last_error"], "tunnel": state}, status=400)
+            return web.json_response({"status": "success", "message": msg, "tunnel": state})
+        except ValueError as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=400)
+        except Exception as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=500)
+
+    async def _api_admin_tunnel_config(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
+        try:
+            state = await TUNNEL_MANAGER.update_config(data)
+            if state["enabled"] and state["status"] == "error" and state.get("last_error"):
+                return web.json_response({"status": "error", "message": state["last_error"], "tunnel": state}, status=400)
+            return web.json_response({"status": "success", "message": "Tunnel settings saved & applied.", "tunnel": state})
+        except ValueError as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=400)
+        except Exception as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=500)
+
+    async def _api_admin_tunnel_change_url(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
+        try:
+            state = await TUNNEL_MANAGER.change_url(
+                provider=data.get("provider"),
+                raw_url=str(data.get("url") or ""),
+            )
+            return web.json_response({"status": "success", "message": "Tunnel URL updated.", "tunnel": state})
+        except ValueError as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=400)
+        except Exception as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=500)
+
+    async def _api_admin_tunnel_restart(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        try:
+            state = await TUNNEL_MANAGER.restart()
+            if state["status"] == "error" and state.get("last_error"):
+                return web.json_response({"status": "error", "message": state["last_error"], "tunnel": state}, status=400)
+            return web.json_response({"status": "success", "message": "Tunnel restarted.", "tunnel": state})
+        except Exception as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=500)
+
+    async def _api_admin_tunnel_install(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
+        tool = str(data.get("tool") or "").strip().lower()
+        if tool not in ("cloudflared", "ngrok"):
+            return web.json_response({"status": "error", "message": "Tool must be cloudflared or ngrok."}, status=400)
+        try:
+            bin_path = await TUNNEL_MANAGER.ensure_binary(tool)
+            return web.json_response({
+                "status": "success",
+                "message": f"Installed {tool} at {bin_path}",
+                "tunnel": TUNNEL_MANAGER.get_status(request=request),
+            })
+        except Exception as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=400)
+
+    app_web.router.add_get("/api/admin/tunnel/status", _api_admin_tunnel_status)
+    app_web.router.add_post("/api/admin/tunnel/toggle", _api_admin_tunnel_toggle)
+    app_web.router.add_post("/api/admin/tunnel/config", _api_admin_tunnel_config)
+    app_web.router.add_post("/api/admin/tunnel/url", _api_admin_tunnel_change_url)
+    app_web.router.add_post("/api/admin/tunnel/restart", _api_admin_tunnel_restart)
+    app_web.router.add_post("/api/admin/tunnel/install", _api_admin_tunnel_install)
+
     # Stop Media Task API
     async def _api_kill_stream(request):
         try:
@@ -4550,5 +4654,23 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
     
     await site.start()
     logger.info(f"🌐 Full-Stack Destiny TG Portal started on port {PORT}...")
+
+    # Auto-restore saved HTTPS tunnel state in background (never blocks web boot)
+    async def _boot_saved_tunnel():
+        try:
+            await TUNNEL_MANAGER.init_and_boot(db=db, port=PORT)
+        except Exception as exc:
+            logger.warning(f"[Tunnel] Boot warning: {exc}")
+
+    asyncio.create_task(_boot_saved_tunnel())
+
+    # Auto-restore saved HTTPS tunnel state in background (never blocks web boot)
+    async def _boot_saved_tunnel():
+        try:
+            await TUNNEL_MANAGER.init_and_boot(db=db, port=PORT)
+        except Exception as exc:
+            logger.warning(f"[Tunnel] Boot warning: {exc}")
+
+    asyncio.create_task(_boot_saved_tunnel())
 
 # ==============================================================================
