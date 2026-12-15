@@ -3344,17 +3344,19 @@ def _music_check_subsonic_auth(request, params=None) -> bool:
 
 
 def _music_root_url(request):
+    import builtins
+    tm = getattr(builtins, "TUNNEL_MANAGER", None)
+    if tm is not None and tm._cfg.get("enabled") and tm._cfg.get("auto_sync_media", True):
+        tunnel_url = (tm.get_effective_url(request=request) or "").strip().rstrip("/")
+        if tunnel_url:
+            return f"{tunnel_url}/music"
     cfg = MUSIC_STATE.get("config") or {}
-    tunnel_url = (MUSIC_STATE.get("tunnel_effective_url") or "").strip().rstrip("/")
-    if tunnel_url:
-        return f"{tunnel_url}/music"
     pub = (cfg.get("public_url") or os.environ.get("MUSIC_PUBLIC_URL") or "").strip().rstrip("/")
     if not pub:
         proto = request.headers.get("X-Forwarded-Proto", request.scheme or "http").split(",")[0].strip()
         host = request.headers.get("X-Forwarded-Host") or request.host
         pub = f"{proto}://{host}"
     return f"{pub}/music"
-
 
 def _music_base_url(request):
     cfg = MUSIC_STATE.get("config") or {}
