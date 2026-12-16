@@ -3493,8 +3493,7 @@ async def _v_m3u_handler(request):
         label = f"{v.get('title') or v.get('clean_title')}{ep_tag} [{v.get('resolution') or 'HD'}]"
         safe_fn = quote(v.get("fileName") or f"{v['id']}.mkv", safe="-_.~(),'!+;=@")
         lines.append(f'#EXTINF:-1{logo} group-title="{grp}",{label}')
-        vid_url = _v_direct_worker_url(v, count_dispatch=False) or f"{base}/video/{v['id']}/{safe_fn}"
-        lines.append(vid_url)
+        lines.append(f"{base}/video/{v['id']}/{safe_fn}")
     return web.Response(
         text="\n".join(lines),
         content_type="audio/x-mpegurl",
@@ -3574,58 +3573,64 @@ async def _v_webdav_handler(request):
     depth = request.headers.get("Depth", "1")
 
     if method == "PROPFIND":
-        is_inf = depth.lower() == "infinity"
-        parts = ['<?xml version="1.0" encoding="utf-8" ?>\n<D:multistatus xmlns:D="DAV:">\n']
+        def _build_v_dav_xml():
+            is_inf = depth.lower() == "infinity"
+            parts = ['<?xml version="1.0" encoding="utf-8" ?>\n<D:multistatus xmlns:D="DAV:">\n']
 
-        def _walk(node, cur_segs, recursive):
-            if isinstance(node, list):
-                if node and node[0].get("matched"):
-                    nfo_name = "movie.nfo" if ((node[0].get("media_type") == "movie") or node[0].get("is_anime_movie")) else "tvshow.nfo"
-                    nfo_sz = len(_v_build_nfo_bytes(node[0]))
-                    parts.append(
-                        f"  <D:response><D:href>{_v_dav_href(base_prefix, *cur_segs, nfo_name)}</D:href><D:propstat><D:prop>"
-                        f"<D:resourcetype/><D:displayname>{nfo_name}</D:displayname>"
-                        f"<D:getcontentlength>{nfo_sz}</D:getcontentlength>"
-                        f"<D:getcontenttype>text/xml; charset=utf-8</D:getcontenttype>"
-                        f"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>\n"
-                    )
-                for it in sorted(node, key=lambda x: str(x.get("_dav_filename") or "").lower()):
-                    fn = it.get("_dav_filename") or it.get("fileName") or f"{it['id']}.mkv"
-                    parts.append(_v_dav_file_xml(_v_dav_href(base_prefix, *cur_segs, fn), fn, it))
-            elif isinstance(node, dict):
-                for k in sorted(node.keys(), key=str.lower):
-                    nxt_segs = cur_segs + (k,)
-                    parts.append(_v_dav_col_xml(_v_dav_href(base_prefix, *nxt_segs, is_dir=True), k))
-                    if recursive:
-                        _walk(node[k], nxt_segs, True)
+            def _walk(node, cur_segs, recursive):
+                if isinstance(node, list):
+                    if node and node[0].get("matched"):
+                        nfo_name = "movie.nfo" if ((node[0].get("media_type") == "movie") or node[0].get("is_anime_movie")) else "tvshow.nfo"
+                        nfo_sz = len(_v_build_nfo_bytes(node[0]))
+                        parts.append(
+                            f"  <D:response><D:href>{_v_dav_href(base_prefix, *cur_segs, nfo_name)}</D:href><D:propstat><D:prop>"
+                            f"<D:resourcetype/><D:displayname>{nfo_name}</D:displayname>"
+                            f"<D:getcontentlength>{nfo_sz}</D:getcontentlength>"
+                            f"<D:getcontenttype>text/xml; charset=utf-8</D:getcontenttype>"
+                            f"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>\n"
+                        )
+                    for it in sorted(node, key=lambda x: str(x.get("_dav_filename") or "").lower()):
+                        fn = it.get("_dav_filename") or it.get("fileName") or f"{it['id']}.mkv"
+                        parts.append(_v_dav_file_xml(_v_dav_href(base_prefix, *cur_segs, fn), fn, it))
+                elif isinstance(node, dict):
+                    for k in sorted(node.keys(), key=str.lower):
+                        nxt_segs = cur_segs + (k,)
+                        parts.append(_v_dav_col_xml(_v_dav_href(base_prefix, *nxt_segs, is_dir=True), k))
+                        if recursive:
+                            _walk(node[k], nxt_segs, True)
 
-        if not subpath:
-            parts.append(_v_dav_col_xml(f"{base_prefix}/", "DestinyCinema Library"))
-            if depth != "0":
-                _walk(VIDEO_WEBDAV_TREE, (), is_inf)
+            if not subpath:
+                parts.append(_v_dav_col_xml(f"{base_prefix}/", "DestinyCinema Library"))
+                if depth != "0":
+                    _walk(VIDEO_WEBDAV_TREE, (), is_inf)
+                parts.append("</D:multistatus>")
+                return 207, "".join(parts)
+
+            norm_sub = "/".join(s.strip().lower() for s in subpath.split("/") if s)
+            dir_tuple = VIDEO_WEBDAV_DIR_LOOKUP.get(norm_sub)
+            if dir_tuple:
+                node = VIDEO_WEBDAV_TREE
+                for seg in dir_tuple:
+                    node = node.get(seg, {})
+                parts.append(_v_dav_col_xml(_v_dav_href(base_prefix, *dir_tuple, is_dir=True), dir_tuple[-1]))
+                if depth != "0":
+                    _walk(node, dir_tuple, is_inf)
+                parts.append("</D:multistatus>")
+                return 207, "".join(parts)
+
+            iid = VIDEO_WEBDAV_MAP.get(norm_sub) or VIDEO_WEBDAV_MAP.get(norm_sub.split("/")[-1])
+            item = VIDEO_BY_ID.get(iid) if iid else None
+            if not item:
+                return 404, "Not found"
+            fn = item.get("_dav_filename") or item.get("fileName") or f"{item['id']}.mkv"
+            parts.append(_v_dav_file_xml(_v_dav_href(base_prefix, *(item.get("_dav_parts") or ()), fn), fn, item))
             parts.append("</D:multistatus>")
-            return web.Response(status=207, text="".join(parts), content_type="application/xml", charset="utf-8", headers=_v_cors_headers({"DAV": "1, 2"}))
+            return 207, "".join(parts)
 
-        norm_sub = "/".join(s.strip().lower() for s in subpath.split("/") if s)
-        dir_tuple = VIDEO_WEBDAV_DIR_LOOKUP.get(norm_sub)
-        if dir_tuple:
-            node = VIDEO_WEBDAV_TREE
-            for seg in dir_tuple:
-                node = node.get(seg, {})
-            parts.append(_v_dav_col_xml(_v_dav_href(base_prefix, *dir_tuple, is_dir=True), dir_tuple[-1]))
-            if depth != "0":
-                _walk(node, dir_tuple, is_inf)
-            parts.append("</D:multistatus>")
-            return web.Response(status=207, text="".join(parts), content_type="application/xml", charset="utf-8", headers=_v_cors_headers({"DAV": "1, 2"}))
-
-        iid = VIDEO_WEBDAV_MAP.get(norm_sub) or VIDEO_WEBDAV_MAP.get(norm_sub.split("/")[-1])
-        item = VIDEO_BY_ID.get(iid) if iid else None
-        if not item:
-            return web.Response(status=404, text="Not found", headers=_v_cors_headers())
-        fn = item.get("_dav_filename") or item.get("fileName") or f"{item['id']}.mkv"
-        parts.append(_v_dav_file_xml(_v_dav_href(base_prefix, *(item.get("_dav_parts") or ()), fn), fn, item))
-        parts.append("</D:multistatus>")
-        return web.Response(status=207, text="".join(parts), content_type="application/xml", charset="utf-8", headers=_v_cors_headers({"DAV": "1, 2"}))
+        status_code, xml_body = await asyncio.to_thread(_build_v_dav_xml)
+        if status_code == 404:
+            return web.Response(status=404, text=xml_body, headers=_v_cors_headers())
+        return web.Response(status=207, text=xml_body, content_type="application/xml", charset="utf-8", headers=_v_cors_headers({"DAV": "1, 2"}))
 
     if method in ("GET", "HEAD"):
         if not subpath:
