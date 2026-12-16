@@ -5,7 +5,7 @@ export { TgStreamDO };
 const WORKER_VERSION = 4;
 const DEFAULT_WINDOW_BYTES = 16 * 1024 * 1024; // 16 MB default Range window
 const EDGE_CACHE_MAX_BYTES = 1024 * 1024; // Edge-cache <= 1 MB header/tail probes
-const MAX_PARALLEL_RANGE_BYTES = 500 * 1024 * 1024; // Parallelize up to 500 MB (<= 125 DO subrequests)
+const MAX_PARALLEL_RANGE_BYTES = 128 * 1024 * 1024; // Free-tier safe: <= 32 slices (stays under 50 subrequest cap)
 const MIN_SLICE_BYTES = 1 * 1024 * 1024; // 1 MB aligned with Telegram chunk size
 const MAX_SLICE_BYTES = 4 * 1024 * 1024; // Caps prefetch RAM at <= 12 MB (3 x 4 MB)
 const SYNC_MAX_AGE_SEC = 300;
@@ -350,10 +350,11 @@ async function fetchDoSliceWithFailover(
   sliceEnd: number,
   primaryBotIdx: number,
   locationHint: DurableObjectLocationHint,
-  signal: AbortSignal
+  signal?: AbortSignal,
+  responseStatus: 200 | 206 = 206
 ): Promise<Response> {
   const slotCount = botCfg.bots.length;
-  const attempts = Math.min(2, slotCount);
+  const attempts = Math.min(3, slotCount);
   let lastErr: any = null;
 
   for (let a = 0; a < attempts; a++) {
@@ -374,7 +375,7 @@ async function fetchDoSliceWithFailover(
           botToken: botCfg.bots[botIndex],
           start: sliceStart,
           end: sliceEnd,
-          status: 206,
+          status: responseStatus,
         }),
       });
       if (resp.status === 200 || resp.status === 206) {
@@ -614,12 +615,25 @@ async function handleTgMtproto(
   }
 
   const slotCount = botCfg.bots.length;
+  const maxParallelBots = Math.max(1, Math.min(4, Number(env.PARALLEL_BOTS || 1)));
   const windowIdx = windowBytes > 0 ? Math.floor(start / windowBytes) : 0;
   const locationHint = getLocationHint(env);
+  const streamBaseBody = {
+    chatId,
+    messageId,
+    totalSize,
+    innerOffset,
+    parts,
+    compMethod,
+    compSize,
+    mime: payload.m || "",
+    filename: payload.n || "",
+  };
 
-  // 2. Parallel multi-bot streaming (raw / splits / STORED ZIPs between 2 MB and 500 MB)
+  // 2. Parallel multi-bot slicing (only when PARALLEL_BOTS > 1 AND multiple bots exist)
   if (
     compMethod === 0 &&
+    maxParallelBots > 1 &&
     slotCount > 1 &&
     expectedLen >= 2 * 1024 * 1024 &&
     expectedLen <= MAX_PARALLEL_RANGE_BYTES
@@ -627,17 +641,7 @@ async function handleTgMtproto(
     return buildParallelTgResponse(
       env,
       botCfg,
-      {
-        chatId,
-        messageId,
-        totalSize,
-        innerOffset,
-        parts,
-        compMethod,
-        compSize,
-        mime: payload.m || "",
-        filename: payload.n || "",
-      },
+      streamBaseBody,
       start,
       end,
       totalSize,
@@ -647,33 +651,19 @@ async function handleTgMtproto(
     );
   }
 
-  // 3. Single-DO path (small probes, DEFLATE ZIPs, >500 MB non-Range downloads, or 1-bot setups)
+  // 3. Single-DO pass-through with automatic bot failover (1 DO call per Range, 0 slice buffering)
   const botIndex = (Math.abs(messageId) + windowIdx) % slotCount;
-  const doId = env.TG_STREAM_DO.idFromName(`tg-bot-v2-${botIndex}`);
-  const stub = env.TG_STREAM_DO.get(doId, { locationHint });
-
-  const doResp = await stub.fetch("https://do.internal/stream", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      botIndex,
-      apiId: botCfg.apiId,
-      apiHash: botCfg.apiHash,
-      botToken: botCfg.bots[botIndex],
-      chatId,
-      messageId,
-      start,
-      end,
-      totalSize,
-      innerOffset,
-      parts,
-      compMethod,
-      compSize,
-      mime: payload.m || "",
-      filename: payload.n || "",
-      status,
-    }),
-  });
+  const doResp = await fetchDoSliceWithFailover(
+    env,
+    botCfg,
+    streamBaseBody,
+    start,
+    end,
+    botIndex,
+    locationHint,
+    request.signal,
+    status
+  );
 
   if (isCacheableProbe && cache && cacheKey && (doResp.status === 200 || doResp.status === 206)) {
     const [forClient, forCache] = doResp.body ? doResp.body.tee() : [null, null];
@@ -821,13 +811,51 @@ async function handleVmap(request: Request, payload: any, env: Env): Promise<Res
   return new Response(stream, { status, headers: outHeaders });
 }
 
+async function proxyPortalAddon(request: Request, env: Env): Promise<Response> {
+  const portalUrl = String(env.PORTAL_URL || "").trim().replace(/\/+$/, "");
+  if (!portalUrl) {
+    return new Response("PORTAL_URL not configured on Worker.", { status: 404, headers: corsHeaders() });
+  }
+  const inUrl = new URL(request.url);
+  const targetUrl = `${portalUrl}${inUrl.pathname}${inUrl.search}`;
+  const fwdHeaders = new Headers(request.headers);
+  fwdHeaders.set("X-Forwarded-Proto", inUrl.protocol.replace(":", ""));
+  fwdHeaders.set("X-Forwarded-Host", inUrl.host);
+  fwdHeaders.delete("host");
+
+  const init: RequestInit = {
+    method: request.method,
+    headers: fwdHeaders,
+    redirect: "manual", // Keep 302 -> /tg?t=... so media streams direct from CF!
+  };
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    init.body = request.body;
+  }
+  const up = await fetch(targetUrl, init);
+  const outHeaders = new Headers(up.headers);
+  outHeaders.set("Access-Control-Allow-Origin", "*");
+  return new Response(request.method === "HEAD" ? null : up.body, {
+    status: up.status,
+    headers: outHeaders,
+  });
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: corsHeaders() });
+      const extra = path.includes("/dav")
+        ? { DAV: "1, 2", "MS-Author-Via": "DAV", Allow: "OPTIONS, GET, HEAD, PROPFIND" }
+        : {};
+      return new Response(null, { status: 204, headers: corsHeaders(extra) });
+    }
+
+    // Optional HTTPS front-end proxy for /music/* and /stremio/* (Manifest, WebDAV, Subsonic, M3U)
+    if ((path.startsWith("/music/") || path === "/music" || path.startsWith("/stremio/") || path === "/stremio") && env.PORTAL_URL) {
+      bumpCounter();
+      return await proxyPortalAddon(request, env);
     }
 
     // Signed Admin Panel bot sync endpoint (matches worker_pool.py sync_workers)
