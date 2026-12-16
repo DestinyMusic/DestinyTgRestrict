@@ -11,8 +11,8 @@ const MAX_SLICE_BYTES = 4 * 1024 * 1024; // Caps prefetch RAM at <= 12 MB (3 x 4
 const SYNC_MAX_AGE_SEC = 300;
 const CFG_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min isolate RAM cache for synced bot config
 
-const DO_ATTEMPT_TIMEOUT_MS = 8000;
-const SLOT_FAIL_COOLDOWN_MS = 25_000;
+const DO_ATTEMPT_TIMEOUT_MS = 14000;
+const SLOT_FAIL_COOLDOWN_MS = 20_000;
 
 let _isolateUtcDay = "";
 let _isolateReqCount = 0;
