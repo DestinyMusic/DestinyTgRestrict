@@ -7,8 +7,9 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
 
-# Load the variables from .env or config.env file
-load_dotenv() 
+# Load the variables from config.env and .env (never overrides real OS/Docker env vars)
+load_dotenv("config.env")
+load_dotenv()
 
 # --------------------------------------------------------------------------
 # 🔴 COMPULSORY (Core Bot Credentials & Database)
@@ -37,6 +38,7 @@ else:
 # ⚙️ OPTIONAL: SETTINGS
 # --------------------------------------------------------------------------
 PORT = int(os.environ.get("PORT") or 8080)
+PORTAL_URL = (os.environ.get("PORTAL_URL") or "").strip().rstrip("/")
 LOGIN_SYSTEM = str(os.environ.get("LOGIN_SYSTEM", "True")).strip().lower() == "true"
 ERROR_MESSAGE = str(os.environ.get("ERROR_MESSAGE", "True")).strip().lower() == "true"
 WAITING_TIME = int(os.environ.get("WAITING_TIME") or 3)
