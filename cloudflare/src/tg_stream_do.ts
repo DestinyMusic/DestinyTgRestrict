@@ -145,6 +145,73 @@ export class TgStreamDO extends DurableObject<Env> {
     return `auth_${botId}_${tail}`;
   }
 
+  private peerSnapshotKey(token: string): string {
+    return `peers_${this.tokenFingerprint(token)}`;
+  }
+
+  private encodeValue(val: unknown): string {
+    return JSON.stringify(val, (_k, v) => {
+      if (typeof v === "bigint") return { __bi: v.toString() };
+      if (v instanceof Uint8Array) return { __u8: Array.from(v) };
+      return v;
+    });
+  }
+
+  private decodeValue(raw: string): any {
+    return JSON.parse(raw, (_k, v) => {
+      if (v && typeof v === "object") {
+        if (typeof v.__bi === "string") return BigInt(v.__bi);
+        if (Array.isArray(v.__u8)) return new Uint8Array(v.__u8);
+      }
+      return v;
+    });
+  }
+
+  private async restorePeerSnapshot(storage: any, token: string): Promise<void> {
+    if (!storage || typeof storage.set !== "function") return;
+    const raw = this.kvGet(this.peerSnapshotKey(token));
+    if (!raw) return;
+    try {
+      const entries = this.decodeValue(raw);
+      if (!Array.isArray(entries)) return;
+      for (const [k, v] of entries) {
+        await storage.set(k, v);
+      }
+    } catch {}
+  }
+
+  private async savePeerSnapshot(client: Client, token: string): Promise<void> {
+    const storage: any = (client as any).storage;
+    if (!storage || typeof storage.getMany !== "function") return;
+    try {
+      const entries: Array<[any, any]> = [];
+      for await (const [k, v] of storage.getMany({ prefix: [] })) {
+        const head = String(Array.isArray(k) ? k[0] : "");
+        if (head.includes("auth") || head.includes("dc")) continue;
+        entries.push([k, v]);
+        if (entries.length >= 600) break;
+      }
+      if (entries.length > 0) {
+        this.kvSet(this.peerSnapshotKey(token), this.encodeValue(entries));
+      }
+    } catch {}
+  }
+
+  private async resetClient(dropAuth = false): Promise<void> {
+    const prev = this.client;
+    const prevTok = this.botToken;
+    this.client = null;
+    this.fileCache.clear();
+    if (dropAuth && prevTok) {
+      this.kvDel(this.tokenFingerprint(prevTok));
+    }
+    if (prev) {
+      try {
+        await prev.disconnect();
+      } catch {}
+    }
+  }
+
   private async getClient(body: StreamRequestBody): Promise<Client> {
     const { apiId, apiHash, token } = this.resolveCredentials(body);
 
@@ -154,22 +221,19 @@ export class TgStreamDO extends DurableObject<Env> {
     if (this.connecting) return this.connecting;
 
     this.connecting = (async () => {
-      // Disconnect previous bot cleanly if this slot switched tokens via /api/sync
       if (this.client && this.botToken !== token) {
-        try {
-          await this.client.disconnect();
-        } catch {}
-        this.client = null;
-        this.fileCache.clear();
+        await this.resetClient(false);
       }
 
       const authKey = this.tokenFingerprint(token);
       const savedAuth = this.kvGet(authKey);
 
       if (savedAuth) {
-        const c = new Client({ storage: new StorageMemory(), apiId, apiHash });
+        const storage = new StorageMemory();
+        const c = new Client({ storage, apiId, apiHash });
         try {
           await c.importAuthString(savedAuth);
+          await this.restorePeerSnapshot(storage, token);
           await c.start();
           this.client = c;
           this.botToken = token;
@@ -182,7 +246,9 @@ export class TgStreamDO extends DurableObject<Env> {
         }
       }
 
-      const fresh = new Client({ storage: new StorageMemory(), apiId, apiHash });
+      const storage = new StorageMemory();
+      await this.restorePeerSnapshot(storage, token);
+      const fresh = new Client({ storage, apiId, apiHash });
       await fresh.start({ botToken: token });
       try {
         const exported = await fresh.exportAuthString();
@@ -240,6 +306,7 @@ export class TgStreamDO extends DurableObject<Env> {
     if (!msg) {
       throw new Error(`Telegram message ${chatId}/${messageId} not found.`);
     }
+    this.savePeerSnapshot(client, this.botToken).catch(() => {});
 
     const media: any =
       (msg as any).video ||
@@ -562,7 +629,40 @@ export class TgStreamDO extends DurableObject<Env> {
           expectedLen,
           abortCtrl.signal
         );
-        outputStream = this.generatorToPullStream(physGen, abortCtrl);
+        // Prime chunk #1 BEFORE sending HTTP 206 so Telegram errors return 502 and trigger bot failover
+        const first = await physGen.next();
+        if (first.done || !first.value) {
+          throw new Error("Telegram returned empty stream on initial chunk.");
+        }
+        let firstChunk: Uint8Array | null = first.value;
+        outputStream = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            try {
+              if (firstChunk) {
+                const chunk = firstChunk;
+                firstChunk = null;
+                controller.enqueue(chunk);
+                return;
+              }
+              if (abortCtrl.signal.aborted) {
+                controller.close();
+                return;
+              }
+              const { done, value } = await physGen.next();
+              if (done || !value) {
+                controller.close();
+                return;
+              }
+              controller.enqueue(value);
+            } catch (err) {
+              if (!abortCtrl.signal.aborted) controller.error(err);
+            }
+          },
+          cancel() {
+            abortCtrl.abort();
+            physGen.return(undefined).catch(() => {});
+          },
+        });
       }
 
       const headers = new Headers({
@@ -589,7 +689,20 @@ export class TgStreamDO extends DurableObject<Env> {
 
       return new Response(outputStream, { status: body.status, headers });
     } catch (err: any) {
-      return new Response(`MTProto DO error: ${err?.message || String(err)}`, {
+      const msg = String(err?.message || err || "");
+      const upper = msg.toUpperCase();
+      const isAuthErr = upper.includes("AUTH_KEY") || upper.includes("SESSION_REVOKED") || upper.includes("UNAUTHORIZED");
+      const isTransportErr =
+        isAuthErr ||
+        upper.includes("DISCONNECT") ||
+        upper.includes("SOCKET") ||
+        upper.includes("TIMEOUT") ||
+        upper.includes("CONNECTION") ||
+        upper.includes("CLOSED");
+      if (isTransportErr) {
+        await this.resetClient(isAuthErr);
+      }
+      return new Response(`MTProto DO error: ${msg}`, {
         status: 502,
         headers: { "Access-Control-Allow-Origin": "*" },
       });
