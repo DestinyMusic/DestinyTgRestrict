@@ -766,7 +766,7 @@ class WorkerPoolManager:
 
         clean_parts = None
         if isinstance(parts, list) and len(parts) > 1:
-            if not self._cfg.get("allow_split_stitch", True) or len(parts) > 50:
+            if not self._cfg.get("allow_split_stitch", True) or len(parts) > 100:
                 return None
             clean_parts = []
             combined_len = 0
