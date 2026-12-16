@@ -4,16 +4,30 @@ import { Client, StorageMemory } from "@mtkruto/browser";
 export interface Env {
   TG_STREAM_DO: DurableObjectNamespace<TgStreamDO>;
   STREAM_SECRET: string;
-  TG_API_ID: string;
-  TG_API_HASH: string;
-  TG_BOT_TOKENS: string; // Comma-separated dedicated bot tokens (never reuse server bots)
+  TG_API_ID?: string;
+  TG_API_HASH?: string;
+  TG_BOT_TOKENS?: string; // Optional fallback if not synced via Admin Panel
+  PORTAL_URL?: string; // Optional: enables auto-pull from /api/cf/config
   MAX_WINDOW_MB?: string;
+  DO_LOCATION_HINT?: string; // "apac" (DC5 India/SG) or "weur" (DC2/DC4 EU)
+  TG_CHUNK_KB?: string; // "1024" (default) or "512"
+  PARALLEL_BOTS?: string; // "1" to "4" (default "4")
 }
 
 export type TgPartTuple = [number, number]; // [messageId, partSizeBytes]
 
+export interface SyncedBotConfig {
+  apiId: number;
+  apiHash: string;
+  bots: string[];
+  updatedAt: number;
+}
+
 interface StreamRequestBody {
   botIndex: number;
+  apiId?: number;
+  apiHash?: string;
+  botToken?: string;
   chatId: string | number;
   messageId: number;
   start: number;
@@ -42,57 +56,143 @@ interface PartSegment {
   size: number;
 }
 
-const CHUNK_SIZE = 512 * 1024; // 512 KB aligned MTProto upload.getFile chunks
 const FILE_CACHE_TTL_MS = 20 * 60 * 1000; // 20 min
-const FILE_CACHE_MAX = 250;
+const FILE_CACHE_MAX = 400;
 
 export class TgStreamDO extends DurableObject<Env> {
   private client: Client | null = null;
   private botToken: string = "";
   private connecting: Promise<Client> | null = null;
   private fileCache = new Map<string, CachedMedia>();
+  private sqlReady = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
   }
 
-  private getBotToken(botIndex: number): string {
-    const tokens = String(this.env.TG_BOT_TOKENS || "")
-      .split(",")
-      .map((t) => t.trim())
-      .filter(Boolean);
-    if (tokens.length === 0) {
-      throw new Error("TG_BOT_TOKENS secret is not configured on this Worker.");
-    }
-    return tokens[botIndex % tokens.length];
+  private ensureSql() {
+    if (this.sqlReady) return;
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS kv (
+        k TEXT PRIMARY KEY,
+        v TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS media_cache (
+        k TEXT PRIMARY KEY,
+        file_id TEXT NOT NULL,
+        file_size INTEGER NOT NULL,
+        mime_type TEXT NOT NULL,
+        cached_at INTEGER NOT NULL
+      );
+    `);
+    this.sqlReady = true;
   }
 
-  private async getClient(botIndex: number): Promise<Client> {
-    const token = this.getBotToken(botIndex);
+  private kvGet(key: string): string | null {
+    this.ensureSql();
+    const rows = this.ctx.storage.sql
+      .exec<{ v: string }>("SELECT v FROM kv WHERE k = ?1", key)
+      .toArray();
+    return rows.length > 0 ? rows[0].v : null;
+  }
+
+  private kvSet(key: string, val: string) {
+    this.ensureSql();
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO kv (k, v) VALUES (?1, ?2)",
+      key,
+      val
+    );
+  }
+
+  private kvDel(key: string) {
+    this.ensureSql();
+    this.ctx.storage.sql.exec("DELETE FROM kv WHERE k = ?1", key);
+  }
+
+  private getChunkSize(): number {
+    const kb = Number(this.env.TG_CHUNK_KB || 1024);
+    return kb === 512 ? 512 * 1024 : 1024 * 1024;
+  }
+
+  private resolveCredentials(body: StreamRequestBody): { apiId: number; apiHash: string; token: string } {
+    const apiId = Number(body.apiId || this.env.TG_API_ID || 0);
+    const apiHash = String(body.apiHash || this.env.TG_API_HASH || "").trim();
+    let token = String(body.botToken || "").trim();
+
+    if (!token) {
+      const tokens = String(this.env.TG_BOT_TOKENS || "")
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean);
+      if (tokens.length > 0) {
+        token = tokens[body.botIndex % tokens.length];
+      }
+    }
+
+    if (!apiId || !apiHash) {
+      throw new Error("TG_API_ID and TG_API_HASH are required (set secrets or Sync Bots).");
+    }
+    if (!token) {
+      throw new Error("No Telegram bot token configured (set TG_BOT_TOKENS or Sync Bots).");
+    }
+    return { apiId, apiHash, token };
+  }
+
+  private tokenFingerprint(token: string): string {
+    const botId = token.split(":")[0] || "0";
+    const tail = token.slice(-6);
+    return `auth_${botId}_${tail}`;
+  }
+
+  private async getClient(body: StreamRequestBody): Promise<Client> {
+    const { apiId, apiHash, token } = this.resolveCredentials(body);
+
     if (this.client && this.botToken === token && this.client.connected) {
       return this.client;
     }
     if (this.connecting) return this.connecting;
 
     this.connecting = (async () => {
-      const apiId = Number(this.env.TG_API_ID);
-      const apiHash = String(this.env.TG_API_HASH || "").trim();
-      if (!apiId || !apiHash) {
-        throw new Error("TG_API_ID and TG_API_HASH secrets are required.");
+      // Disconnect previous bot cleanly if this slot switched tokens via /api/sync
+      if (this.client && this.botToken !== token) {
+        try {
+          await this.client.disconnect();
+        } catch {}
+        this.client = null;
+        this.fileCache.clear();
       }
 
-      const storage = new StorageMemory();
-      const c = new Client({
-        storage,
-        apiId,
-        apiHash,
-      });
+      const authKey = this.tokenFingerprint(token);
+      const savedAuth = this.kvGet(authKey);
 
-      await c.start({ botToken: token });
-      this.client = c;
+      if (savedAuth) {
+        const c = new Client({ storage: new StorageMemory(), apiId, apiHash });
+        try {
+          await c.importAuthString(savedAuth);
+          await c.start();
+          this.client = c;
+          this.botToken = token;
+          return c;
+        } catch {
+          this.kvDel(authKey);
+          try {
+            await c.disconnect();
+          } catch {}
+        }
+      }
+
+      const fresh = new Client({ storage: new StorageMemory(), apiId, apiHash });
+      await fresh.start({ botToken: token });
+      try {
+        const exported = await fresh.exportAuthString();
+        if (exported) this.kvSet(authKey, exported);
+      } catch {}
+
+      this.client = fresh;
       this.botToken = token;
       this.fileCache.clear();
-      return c;
+      return fresh;
     })();
 
     try {
@@ -108,11 +208,30 @@ export class TgStreamDO extends DurableObject<Env> {
     messageId: number,
     forceRefresh = false
   ): Promise<CachedMedia> {
-    const key = `${chatId}:${messageId}`;
+    const key = `${this.botToken.split(":")[0]}:${chatId}:${messageId}`;
     const now = Date.now();
+
     if (!forceRefresh) {
-      const hit = this.fileCache.get(key);
-      if (hit && now - hit.cachedAt < FILE_CACHE_TTL_MS) {
+      const memHit = this.fileCache.get(key);
+      if (memHit && now - memHit.cachedAt < FILE_CACHE_TTL_MS) {
+        return memHit;
+      }
+
+      this.ensureSql();
+      const rows = this.ctx.storage.sql
+        .exec<{ file_id: string; file_size: number; mime_type: string; cached_at: number }>(
+          "SELECT file_id, file_size, mime_type, cached_at FROM media_cache WHERE k = ?1",
+          key
+        )
+        .toArray();
+      if (rows.length > 0 && now - rows[0].cached_at < FILE_CACHE_TTL_MS) {
+        const hit: CachedMedia = {
+          fileId: rows[0].file_id,
+          fileSize: rows[0].file_size,
+          mimeType: rows[0].mime_type,
+          cachedAt: rows[0].cached_at,
+        };
+        this.fileCache.set(key, hit);
         return hit;
       }
     }
@@ -145,6 +264,19 @@ export class TgStreamDO extends DurableObject<Env> {
       if (oldestKey) this.fileCache.delete(oldestKey);
     }
     this.fileCache.set(key, entry);
+
+    try {
+      this.ensureSql();
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO media_cache (k, file_id, file_size, mime_type, cached_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        key,
+        entry.fileId,
+        entry.fileSize,
+        entry.mimeType,
+        entry.cachedAt
+      );
+    } catch {}
+
     return entry;
   }
 
@@ -166,92 +298,162 @@ export class TgStreamDO extends DurableObject<Env> {
     return [{ msgId: Number(body.messageId), start: 0, end: singleEnd, size: singleEnd }];
   }
 
-  private async streamSegmentSlice(
+  private async *iterateSegmentSlice(
     client: Client,
     chatId: string | number,
     msgId: number,
     partStart: number,
     partNeed: number,
     signal: AbortSignal,
-    emit: (bytes: Uint8Array) => void
-  ): Promise<void> {
+    chunkSize: number,
+    forceRefresh = false
+  ): AsyncGenerator<Uint8Array> {
     if (partNeed <= 0 || signal.aborted) return;
 
-    const runDownload = async (forceRefresh: boolean) => {
-      const media = await this.resolveMedia(client, chatId, msgId, forceRefresh);
-      const alignedOffset = Math.floor(partStart / CHUNK_SIZE) * CHUNK_SIZE;
-      let toSkip = partStart - alignedOffset;
-      let remaining = partNeed;
-      let emittedAny = false;
+    const media = await this.resolveMedia(client, chatId, msgId, forceRefresh);
+    const alignedOffset = Math.floor(partStart / chunkSize) * chunkSize;
+    let toSkip = partStart - alignedOffset;
+    let remaining = partNeed;
+    let emittedAny = false;
 
-      try {
-        for await (const chunk of client.download(media.fileId, {
-          chunkSize: CHUNK_SIZE,
-          offset: alignedOffset,
-          signal,
-        })) {
-          if (signal.aborted || remaining <= 0) break;
-          let view = chunk;
+    try {
+      for await (const chunk of client.download(media.fileId, {
+        chunkSize,
+        offset: alignedOffset,
+        signal,
+      })) {
+        if (signal.aborted || remaining <= 0) break;
+        let view = chunk;
 
-          if (toSkip > 0) {
-            if (view.byteLength <= toSkip) {
-              toSkip -= view.byteLength;
-              continue;
-            }
-            view = view.subarray(toSkip);
-            toSkip = 0;
+        if (toSkip > 0) {
+          if (view.byteLength <= toSkip) {
+            toSkip -= view.byteLength;
+            continue;
           }
-
-          if (view.byteLength > remaining) {
-            emit(view.subarray(0, remaining));
-            emittedAny = true;
-            remaining = 0;
-            break;
-          } else {
-            emit(view);
-            emittedAny = true;
-            remaining -= view.byteLength;
-          }
+          view = view.subarray(toSkip);
+          toSkip = 0;
         }
-      } catch (err: any) {
-        const msg = String(err?.message || err || "").toUpperCase();
-        if (!forceRefresh && !emittedAny && !signal.aborted && msg.includes("FILE_REFERENCE")) {
-          await runDownload(true);
+
+        if (view.byteLength > remaining) {
+          emittedAny = true;
+          yield view.subarray(0, remaining);
           return;
         }
-        throw err;
-      }
-    };
 
-    await runDownload(false);
+        emittedAny = true;
+        remaining -= view.byteLength;
+        yield view;
+        if (remaining <= 0) return;
+      }
+    } catch (err: any) {
+      const msg = String(err?.message || err || "").toUpperCase();
+      if (!emittedAny && !signal.aborted) {
+        if (!forceRefresh && msg.includes("FILE_REFERENCE")) {
+          yield* this.iterateSegmentSlice(client, chatId, msgId, partStart, partNeed, signal, chunkSize, true);
+          return;
+        }
+        if (chunkSize > 512 * 1024 && (msg.includes("LIMIT_INVALID") || msg.includes("OFFSET_INVALID"))) {
+          yield* this.iterateSegmentSlice(client, chatId, msgId, partStart, partNeed, signal, 512 * 1024, forceRefresh);
+          return;
+        }
+      }
+      throw err;
+    }
   }
 
-  private async pumpPhysicalRange(
+  private async *iteratePhysicalRange(
     client: Client,
     chatId: string | number,
     segments: PartSegment[],
     physStart: number,
     physLen: number,
-    signal: AbortSignal,
-    emit: (bytes: Uint8Array) => void
-  ): Promise<void> {
+    signal: AbortSignal
+  ): AsyncGenerator<Uint8Array> {
     const physEndExcl = physStart + physLen;
+    const chunkSize = this.getChunkSize();
     for (const seg of segments) {
       if (signal.aborted) break;
       if (seg.end <= physStart || seg.start >= physEndExcl) continue;
       const partStart = Math.max(physStart, seg.start) - seg.start;
       const partEndExcl = Math.min(physEndExcl, seg.end) - seg.start;
       const partNeed = partEndExcl - partStart;
-      await this.streamSegmentSlice(client, chatId, seg.msgId, partStart, partNeed, signal, emit);
+      yield* this.iterateSegmentSlice(client, chatId, seg.msgId, partStart, partNeed, signal, chunkSize, false);
     }
+  }
+
+  private generatorToPullStream(
+    gen: AsyncGenerator<Uint8Array>,
+    abortCtrl: AbortController
+  ): ReadableStream<Uint8Array> {
+    return new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          if (abortCtrl.signal.aborted) {
+            controller.close();
+            return;
+          }
+          const { done, value } = await gen.next();
+          if (done || !value) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(value);
+        } catch (err) {
+          if (!abortCtrl.signal.aborted) controller.error(err);
+        }
+      },
+      cancel() {
+        abortCtrl.abort();
+        gen.return(undefined).catch(() => {});
+      },
+    });
   }
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname === "/ping") {
-      return new Response(JSON.stringify({ ok: true, connected: Boolean(this.client?.connected) }), {
+
+    // Coordinator config routes (used by the single "tg-config-hub" DO instance)
+    if (url.pathname === "/config/get" && request.method === "GET") {
+      const raw = this.kvGet("synced_bot_config");
+      return new Response(raw || "null", {
+        status: 200,
         headers: { "Content-Type": "application/json" },
       });
+    }
+
+    if (url.pathname === "/config/set" && request.method === "POST") {
+      try {
+        const body = (await request.json()) as Partial<SyncedBotConfig>;
+        const cfg: SyncedBotConfig = {
+          apiId: Number(body.apiId || 0),
+          apiHash: String(body.apiHash || "").trim(),
+          bots: Array.isArray(body.bots)
+            ? Array.from(new Set(body.bots.map((t) => String(t || "").trim()).filter((t) => t.includes(":"))))
+            : [],
+          updatedAt: Date.now(),
+        };
+        if (cfg.bots.length === 0) {
+          this.kvDel("synced_bot_config");
+        } else {
+          this.kvSet("synced_bot_config", JSON.stringify(cfg));
+        }
+        return new Response(JSON.stringify({ ok: true, bot_slots: cfg.bots.length }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      } catch (err: any) {
+        return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+    }
+
+    if (url.pathname === "/ping") {
+      return new Response(
+        JSON.stringify({ ok: true, connected: Boolean(this.client?.connected) }),
+        { headers: { "Content-Type": "application/json" } }
+      );
     }
 
     if (request.method !== "POST" || url.pathname !== "/stream") {
@@ -260,15 +462,20 @@ export class TgStreamDO extends DurableObject<Env> {
 
     try {
       const body = (await request.json()) as StreamRequestBody;
-      const client = await this.getClient(body.botIndex);
+      const client = await this.getClient(body);
 
       const innerOffset = Math.max(0, Math.floor(Number(body.innerOffset || 0)));
       const compMethod = Number(body.compMethod || 0);
       const compSize = Math.max(0, Math.floor(Number(body.compSize || 0)));
 
-      // Validate the anchor message up front so 404s return clean HTTP errors before streaming starts
-      const anchorMedia = await this.resolveMedia(client, body.chatId, body.messageId, false);
-      const fileSize = Number(body.totalSize || anchorMedia.fileSize || 0);
+      // Skip Part-1 resolveMedia() when totalSize is already supplied in the signed token
+      let fileSize = Number(body.totalSize || 0);
+      let fallbackMime = body.mime || "application/octet-stream";
+      if (fileSize <= 0) {
+        const anchorMedia = await this.resolveMedia(client, body.chatId, body.messageId, false);
+        fileSize = Number(anchorMedia.fileSize || 0);
+        fallbackMime = body.mime || anchorMedia.mimeType || fallbackMime;
+      }
       if (fileSize <= 0) {
         return new Response("Unable to determine media file size.", { status: 400 });
       }
@@ -283,31 +490,15 @@ export class TgStreamDO extends DurableObject<Env> {
       let outputStream: ReadableStream<Uint8Array>;
 
       if (compMethod === 8 && compSize > 0) {
-        // DEFLATE-compressed ZIP entry: stream compressed bytes -> DecompressionStream("deflate-raw") -> slice [start..end]
-        const rawCompressed = new ReadableStream<Uint8Array>({
-          start: async (rawCtrl) => {
-            try {
-              await this.pumpPhysicalRange(
-                client,
-                body.chatId,
-                segments,
-                innerOffset,
-                compSize,
-                abortCtrl.signal,
-                (bytes) => {
-                  if (!abortCtrl.signal.aborted) rawCtrl.enqueue(bytes);
-                }
-              );
-              if (!abortCtrl.signal.aborted) rawCtrl.close();
-            } catch (err) {
-              if (!abortCtrl.signal.aborted) rawCtrl.error(err);
-            }
-          },
-          cancel() {
-            abortCtrl.abort();
-          },
-        });
-
+        const compGen = this.iteratePhysicalRange(
+          client,
+          body.chatId,
+          segments,
+          innerOffset,
+          compSize,
+          abortCtrl.signal
+        );
+        const rawCompressed = this.generatorToPullStream(compGen, abortCtrl);
         const inflated = rawCompressed.pipeThrough(
           new DecompressionStream("deflate-raw" as any) as any
         ) as ReadableStream<Uint8Array>;
@@ -363,37 +554,22 @@ export class TgStreamDO extends DurableObject<Env> {
           },
         });
       } else {
-        // Single file, raw .001 splits, or single/split STORED .zip (zero-copy instant byte-range seek)
-        outputStream = new ReadableStream<Uint8Array>({
-          start: async (controller) => {
-            try {
-              await this.pumpPhysicalRange(
-                client,
-                body.chatId,
-                segments,
-                innerOffset + start,
-                expectedLen,
-                abortCtrl.signal,
-                (bytes) => {
-                  if (!abortCtrl.signal.aborted) controller.enqueue(bytes);
-                }
-              );
-              if (!abortCtrl.signal.aborted) controller.close();
-            } catch (err) {
-              if (!abortCtrl.signal.aborted) controller.error(err);
-            }
-          },
-          cancel() {
-            abortCtrl.abort();
-          },
-        });
+        const physGen = this.iteratePhysicalRange(
+          client,
+          body.chatId,
+          segments,
+          innerOffset + start,
+          expectedLen,
+          abortCtrl.signal
+        );
+        outputStream = this.generatorToPullStream(physGen, abortCtrl);
       }
 
       const headers = new Headers({
-        "Content-Type": body.mime || anchorMedia.mimeType || "application/octet-stream",
+        "Content-Type": fallbackMime,
         "Accept-Ranges": "bytes",
         "Content-Length": String(expectedLen),
-        "Cache-Control": "no-store",
+        "Cache-Control": "private, max-age=3600",
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Expose-Headers":
           "Content-Range, Content-Length, Accept-Ranges, Content-Type, Content-Disposition",
