@@ -74,6 +74,8 @@ export class TgStreamDO extends DurableObject<Env> {
   private probeCache = new Map<string, { data: Uint8Array; mime: string; cachedAt: number }>();
   private persistedChats = new Set<string>();
   private floodUntilByKey = new Map<string, number>();
+  private mediaSnapSaved = false;
+  private lastSnapCount = 0;
   private sqlReady = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -215,7 +217,10 @@ export class TgStreamDO extends DurableObject<Env> {
   }
 
   private encodeValue(val: unknown): string {
-    return JSON.stringify(val, (_k, v) => {
+    return JSON.stringify(val, function (k, v) {
+      const raw = this && typeof this === "object" ? (this as any)[k] : v;
+      if (raw instanceof Uint8Array) return { __u8: Array.from(raw) };
+      if (typeof raw === "bigint") return { __bi: raw.toString() };
       if (typeof v === "bigint") return { __bi: v.toString() };
       if (v instanceof Uint8Array) return { __u8: Array.from(v) };
       return v;
@@ -242,24 +247,32 @@ export class TgStreamDO extends DurableObject<Env> {
       for (const [k, v] of entries) {
         await storage.set(k, v);
       }
+      this.lastSnapCount = entries.length;
     } catch {}
   }
 
-  private async savePeerSnapshotOnce(client: Client, token: string, chatKey: string): Promise<void> {
-    if (this.persistedChats.has(chatKey)) return;
+  private async savePeerSnapshotOnce(
+    client: Client,
+    token: string,
+    chatKey: string,
+    force = false
+  ): Promise<void> {
+    if (!force && this.persistedChats.has(chatKey)) return;
     this.persistedChats.add(chatKey);
     const storage: any = (client as any).storage;
     if (!storage || typeof storage.getMany !== "function") return;
     try {
       const entries: Array<[any, any]> = [];
       for await (const [k, v] of storage.getMany({ prefix: [] })) {
-        const head = String(Array.isArray(k) ? k[0] : "");
-        if (head.includes("auth") || head.includes("dc") || head.includes("message")) continue;
+        const head = String(Array.isArray(k) ? k[0] : "").toLowerCase();
+        // Persist media-DC auth keys, DC config, and peers; only skip transient message/update caches
+        if (head.includes("message") || head.includes("update") || head === "pts" || head === "qts") continue;
         entries.push([k, v]);
-        if (entries.length >= 400) break;
+        if (entries.length >= 600) break;
       }
       if (entries.length > 0) {
         this.kvSet(this.peerSnapshotKey(token), this.encodeValue(entries));
+        this.lastSnapCount = entries.length;
       }
     } catch {}
   }
@@ -270,8 +283,10 @@ export class TgStreamDO extends DurableObject<Env> {
     this.client = null;
     this.fileCache.clear();
     this.persistedChats.clear();
+    this.mediaSnapSaved = false;
     if (dropAuth && prevTok) {
       this.kvDel(this.tokenFingerprint(prevTok));
+      this.kvDel(this.peerSnapshotKey(prevTok));
     }
     if (prev) {
       try {
@@ -289,7 +304,15 @@ export class TgStreamDO extends DurableObject<Env> {
     if (this.connecting) return this.connecting;
 
     this.connecting = (async () => {
-      if (this.client && this.botToken !== token) {
+      // Reconnect existing Client in-place so warm StorageMemory + media-DC auth keys stay intact
+      if (this.client && this.botToken === token) {
+        try {
+          await this.client.connect();
+          return this.client;
+        } catch {
+          await this.resetClient(false);
+        }
+      } else if (this.client && this.botToken !== token) {
         await this.resetClient(false);
       }
 
@@ -298,10 +321,10 @@ export class TgStreamDO extends DurableObject<Env> {
 
       if (savedAuth) {
         const storage = new StorageMemory();
+        await this.restorePeerSnapshot(storage, token);
         const c = new Client({ storage, apiId, apiHash });
         try {
           await c.importAuthString(savedAuth);
-          await this.restorePeerSnapshot(storage, token);
           await c.start();
           this.client = c;
           this.botToken = token;
@@ -656,7 +679,8 @@ export class TgStreamDO extends DurableObject<Env> {
         }
       }
 
-      const wasWarm = Boolean(this.client && this.botToken === activeToken && this.client.connected);
+      const hadClient = Boolean(this.client && this.botToken === activeToken);
+      const wasWarm = Boolean(hadClient && this.client?.connected);
       const tConn0 = Date.now();
       const client = await this.withTimeout(this.getClient(body), CONNECT_TIMEOUT_MS, "MTProto connect timeout");
       const connMs = Date.now() - tConn0;
@@ -842,7 +866,14 @@ export class TgStreamDO extends DurableObject<Env> {
           "MTProto first-chunk timeout"
         );
         const chunk1Ms = Date.now() - tChunk0;
-        headers.set("X-Destiny-Timing", `warm=${wasWarm ? 1 : 0},conn=${connMs}ms,chunk1=${chunk1Ms}ms`);
+        if (!this.mediaSnapSaved) {
+          this.mediaSnapSaved = true;
+          this.savePeerSnapshotOnce(client, activeToken, `media:${activeToken.split(":")[0]}`, true).catch(() => {});
+        }
+        headers.set(
+          "X-Destiny-Timing",
+          `warm=${wasWarm ? 1 : 0},hasC=${hadClient ? 1 : 0},conn=${connMs}ms,chunk1=${chunk1Ms}ms,snap=${this.lastSnapCount}`
+        );
         if (first.done || !first.value) {
           throw new Error("Telegram returned empty stream on initial chunk.");
         }
