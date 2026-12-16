@@ -708,10 +708,10 @@ async function handleTgMtproto(
     );
   }
 
-  // 3. Single-DO pass-through with healthy-first failover (keep probes sticky for DO RAM cache hits, rotate large windows)
+  // 3. Single-DO pass-through: deterministic window->slot spread prevents concurrent ranges colliding on one bot
   const botIndex = isCacheableProbe
     ? Math.abs(messageId) % slotCount
-    : (Math.abs(messageId) + windowIdx + (_rrSlotCursor++)) % slotCount;
+    : (Math.abs(messageId) + windowIdx) % slotCount;
   const doResp = await fetchDoSliceWithFailover(
     env,
     botCfg,
