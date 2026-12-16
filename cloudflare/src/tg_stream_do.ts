@@ -62,8 +62,8 @@ const FILE_CACHE_MAX = 400;
 const PROBE_CACHE_MAX_BYTES = 512 * 1024; // 512 KB fast RAM cache inside DO (works on workers.dev)
 const PROBE_CACHE_MAX_ENTRIES = 16;
 const PROBE_CACHE_TTL_MS = 15 * 60 * 1000;
-const CONNECT_TIMEOUT_MS = 6500;
-const FIRST_CHUNK_TIMEOUT_MS = 6500;
+const CONNECT_TIMEOUT_MS = 12000;
+const FIRST_CHUNK_TIMEOUT_MS = 11000;
 const PREFETCH_CHUNKS = 2;
 
 export class TgStreamDO extends DurableObject<Env> {
@@ -656,7 +656,10 @@ export class TgStreamDO extends DurableObject<Env> {
         }
       }
 
+      const wasWarm = Boolean(this.client && this.botToken === activeToken && this.client.connected);
+      const tConn0 = Date.now();
       const client = await this.withTimeout(this.getClient(body), CONNECT_TIMEOUT_MS, "MTProto connect timeout");
+      const connMs = Date.now() - tConn0;
 
       let fileSize = knownFileSize;
       let fallbackMime = body.mime || "application/octet-stream";
@@ -686,7 +689,7 @@ export class TgStreamDO extends DurableObject<Env> {
         "Cache-Control": "public, max-age=3600",
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Expose-Headers":
-          "Content-Range, Content-Length, Accept-Ranges, Content-Type, Content-Disposition, X-Destiny-Worker, X-Destiny-Slot, X-Destiny-Cache",
+          "Content-Range, Content-Length, Accept-Ranges, Content-Type, Content-Disposition, X-Destiny-Worker, X-Destiny-Slot, X-Destiny-Cache, X-Destiny-Timing",
         "X-Destiny-Worker": "v4-mtproto-do",
         "X-Destiny-Slot": String(body.botIndex),
         "X-Destiny-Cache": "MISS",
@@ -832,12 +835,14 @@ export class TgStreamDO extends DurableObject<Env> {
           expectedLen,
           abortCtrl.signal
         );
-        // Prime chunk #1 with strict 6.5s timeout so stuck/flooded bots fail over fast
+        const tChunk0 = Date.now();
         const first = await this.withTimeout(
           physGen.next(),
           FIRST_CHUNK_TIMEOUT_MS,
           "MTProto first-chunk timeout"
         );
+        const chunk1Ms = Date.now() - tChunk0;
+        headers.set("X-Destiny-Timing", `warm=${wasWarm ? 1 : 0},conn=${connMs}ms,chunk1=${chunk1Ms}ms`);
         if (first.done || !first.value) {
           throw new Error("Telegram returned empty stream on initial chunk.");
         }
@@ -914,11 +919,12 @@ export class TgStreamDO extends DurableObject<Env> {
         });
       }
       const isAuthErr = upper.includes("AUTH_KEY") || upper.includes("SESSION_REVOKED") || upper.includes("UNAUTHORIZED");
+      const isConnectTimeout = upper.includes("CONNECT TIMEOUT");
       const isTransportErr =
         isAuthErr ||
+        isConnectTimeout ||
         upper.includes("DISCONNECT") ||
         upper.includes("SOCKET") ||
-        upper.includes("TIMEOUT") ||
         upper.includes("CONNECTION") ||
         upper.includes("CLOSED");
       if (isTransportErr) {
