@@ -2736,12 +2736,6 @@ def _video_check_webdav_auth(request) -> bool:
 
 
 def _video_root_url(request):
-    import builtins
-    tm = getattr(builtins, "TUNNEL_MANAGER", None)
-    if tm is not None and tm._cfg.get("enabled") and tm._cfg.get("auto_sync_media", True):
-        tunnel_url = (tm.get_effective_url(request=request) or "").strip().rstrip("/")
-        if tunnel_url:
-            return f"{tunnel_url}/stremio"
     cfg = VIDEO_STATE.get("config") or {}
     pub = (cfg.get("public_url") or os.environ.get("VIDEO_PUBLIC_URL") or "").strip().rstrip("/")
     if not pub:
@@ -3063,6 +3057,31 @@ async def _v_meta_handler(request):
     return web.json_response({"meta": meta_obj}, headers=_v_cors_headers({"Cache-Control": "public, max-age=300"}))
 
 
+def _v_direct_worker_url(item: dict, count_dispatch: bool = False, ttl: int = 172800):
+    if not item or int(item.get("sizeBytes") or 0) <= 0:
+        return None
+    wp = globals().get("WORKER_POOL") or getattr(__import__("builtins"), "WORKER_POOL", None)
+    if wp is None:
+        return None
+    try:
+        iid = str(item["id"])
+        return wp.build_tg_stream_url(
+            chat_id=int(item["chat_id"]),
+            message_id=int(item["msg_id"]),
+            file_size=int(item["sizeBytes"]),
+            filename=item.get("fileName") or f"{iid}.mkv",
+            mime=item.get("mimeType") or "video/x-matroska",
+            feature="stremio",
+            ttl=ttl,
+            count_dispatch=count_dispatch,
+            parts=item.get("zip_parts"),
+            inner_offset=int(item.get("zip_data_offset") or 0),
+            compression_method=0,
+        )
+    except Exception:
+        return None
+
+
 async def _v_stream_handler(request):
     if not _video_check_secret(request):
         return web.json_response({"streams": []}, status=401, headers=_v_cors_headers())
@@ -3186,21 +3205,44 @@ async def _v_stream_handler(request):
             rows.append(f"📁 {fname}")
             desc = "\n".join(rows)
 
-        streams.append({
-            "name": s_name,
-            "title": desc,
-            "description": desc,
-            "url": stream_url,
-            "behaviorHints": {
-                "bingeGroup": f"destiny-{base_id}-{res}",
-                "filename": fname,
-                "videoSize": sz_bytes,
-                "notWebReady": False,
-            },
-        })
+        wp = globals().get("WORKER_POOL") or getattr(__import__("builtins"), "WORKER_POOL", None)
+        worker_only_mode = bool(
+            wp is not None
+            and getattr(wp, "get_stream_mode", lambda: getattr(wp, "_cfg", {}).get("stream_mode", "both"))() == "worker_only"
+        )
+        direct_worker_url = _v_direct_worker_url(c, count_dispatch=False)
+
+        if direct_worker_url:
+            cf_name = s_name if worker_only_mode else f"⚡ {s_name}"
+            cf_desc = desc if worker_only_mode else f"☁️ Direct CF Worker Edge (0 Server Bandwidth)\n{desc}"
+            streams.append({
+                "name": cf_name,
+                "title": cf_desc,
+                "description": cf_desc,
+                "url": direct_worker_url,
+                "behaviorHints": {
+                    "bingeGroup": f"destiny-cf-{base_id}-{res}",
+                    "filename": fname,
+                    "videoSize": sz_bytes,
+                    "notWebReady": False,
+                },
+            })
+
+        if not (direct_worker_url and worker_only_mode):
+            streams.append({
+                "name": s_name,
+                "title": desc,
+                "description": desc,
+                "url": f"{stream_url}?no_worker=1" if direct_worker_url else stream_url,
+                "behaviorHints": {
+                    "bingeGroup": f"destiny-{base_id}-{res}",
+                    "filename": fname,
+                    "videoSize": sz_bytes,
+                    "notWebReady": False,
+                },
+            })
 
     return web.json_response({"streams": streams}, headers=_v_cors_headers({"Cache-Control": "no-cache"}))
-
 
 async def _v_subtitles_handler(request):
     if not _video_check_secret(request):
@@ -3332,32 +3374,7 @@ async def _v_stream_video(item_id: str, request):
     if request.method == "HEAD":
         return web.Response(status=206 if is_range else 200, headers=resp_headers)
 
-    # Offload Telegram video (single, .001 splits, single/split STORED .zip/.zip.001) to Cloudflare MTProto
-    if request.query.get("no_worker") != "1":
-        wp = globals().get("WORKER_POOL") or getattr(__import__("builtins"), "WORKER_POOL", None)
-        if wp is not None:
-            try:
-                worker_url = wp.build_tg_stream_url(
-                    chat_id=chat_id,
-                    message_id=msg_id,
-                    file_size=total_size,
-                    filename=item.get("fileName") or f"{iid}.mkv",
-                    mime=item.get("mimeType") or "video/x-matroska",
-                    feature="stremio",
-                    count_dispatch=(not is_range or start == 0),
-                    parts=item.get("zip_parts"),
-                    inner_offset=zip_offset,
-                    compression_method=0,
-                )
-                if worker_url:
-                    return web.Response(
-                        status=302,
-                        headers=_v_cors_headers({"Location": worker_url, "Cache-Control": "no-store"}),
-                    )
-            except Exception as exc:
-                logger.debug(f"[VideoAddon] Worker offload fallback for {iid}: {exc}")
-
-    # Instant RAM hits for player header probes, MP4 moov / MKV Cues tail probes, and Fast-Start
+    # 1. Instant RAM hits FIRST for player header probes, MP4 moov / MKV Cues tail probes, and Fast-Start
     head_buf = VIDEO_HEAD_CACHE.get(iid)
     if head_buf and start + bytes_needed <= len(head_buf):
         return web.Response(status=206 if is_range else 200, body=head_buf[start:start + bytes_needed], headers=resp_headers)
@@ -3372,6 +3389,15 @@ async def _v_stream_video(item_id: str, request):
     preamble = VIDEO_FAST_START_CACHE.get(iid)
     if preamble and start < len(preamble) and (start + bytes_needed) <= len(preamble):
         return web.Response(status=206 if is_range else 200, body=preamble[start:start + bytes_needed], headers=resp_headers)
+
+    # 2. Offload Telegram video (single, .001 splits, single/split STORED .zip/.zip.001) to Cloudflare MTProto
+    if request.query.get("no_worker") != "1":
+        worker_url = _v_direct_worker_url(item, count_dispatch=(not is_range or start == 0))
+        if worker_url:
+            return web.Response(
+                status=302,
+                headers=_v_cors_headers({"Location": worker_url, "Cache-Control": "no-store"}),
+            )
 
     await _ensure_pool()
 
