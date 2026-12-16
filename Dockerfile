@@ -33,14 +33,6 @@ RUN apt-get update && \
     fonts-freefont-ttf && \
     rm -rf /var/lib/apt/lists/*
 
-# Tunnel binaries (cloudflared + ngrok) — cached across code rebuilds
-RUN ARCH=$(dpkg --print-architecture) && \
-    if [ "$ARCH" = "armhf" ]; then ARCH="arm"; fi && \
-    curl -fsSL "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${ARCH}" -o /usr/local/bin/cloudflared && \
-    chmod +x /usr/local/bin/cloudflared && \
-    curl -fsSL "https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-${ARCH}.tgz" | tar -xz -C /usr/local/bin ngrok && \
-    chmod +x /usr/local/bin/ngrok
-
 # Create virtualenv
 RUN python -m venv /app/venv
 
@@ -59,7 +51,7 @@ RUN pip install --upgrade pip setuptools wheel && \
 # Android and iOS sources are intentionally excluded from the web runtime.
 COPY main.py ./main.py
 COPY Dockerfile ./Dockerfile
-COPY config.py config.en[v] tunnel_manager.p[y] worker_pool.p[y] ./
+COPY config.py config.en[v] worker_pool.p[y] ./
 COPY update.py ./update.py
 COPY bot ./bot
 COPY core ./core
