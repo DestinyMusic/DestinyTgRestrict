@@ -4243,9 +4243,12 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
         middlewares=[_api_diagnostics_middleware, _web_auth_middleware, _stream_activity_middleware],
     )
     
+    async def _health_check_handler(request):
+        return web.Response(text="OK", content_type="text/plain", status=200)
+
     # Core & Dashboard
     app_web.router.add_get("/", _dashboard_ui_handler)
-    app_web.router.add_get("/health", _dashboard_ui_handler)
+    app_web.router.add_get("/health", _health_check_handler)
     app_web.router.add_get("/manifest.json", _manifest_handler)
     app_web.router.add_get("/logo.svg", _logo_svg_handler)
     app_web.router.add_get("/sw.js", _sw_handler)
