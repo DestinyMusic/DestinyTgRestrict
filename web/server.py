@@ -4682,11 +4682,11 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
         worker = WORKER_POOL.verify_worker_callback(request.method, request.path, body, ts, sig)
         if not worker:
             return web.json_response({"error": "Invalid signature"}, status=401)
-        bots = [t.strip() for t in (worker.get("bot_tokens") or []) if ":" in str(t)]
+        bots = await WORKER_POOL.resolve_worker_bots(worker)
         return web.json_response({
             "api_id": int(API_ID),
             "api_hash": str(API_HASH),
-            "bots": list(dict.fromkeys(bots)),
+            "bots": bots,
         })
 
     app_web.router.add_post("/api/admin/workers/remove", _api_admin_workers_remove)
