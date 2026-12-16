@@ -20,7 +20,16 @@ let _cachedSecret = "";
 let _cachedHmacKey: CryptoKey | null = null;
 let _cachedBotCfg: { cfg: ResolvedBotConfig; expiresAt: number } | null = null;
 const _slotCooldownUntil = new Map<number, number>();
-let _rrSlotCursor = 0;
+let _doQuotaExceededUntil = 0;
+
+function checkDoQuotaError(errOrMsg: unknown): boolean {
+  const txt = String((errOrMsg as any)?.message || errOrMsg || "");
+  if (txt.includes("Exceeded allowed duration") || txt.includes("Durable Objects free tier")) {
+    _doQuotaExceededUntil = Date.now() + 10 * 60 * 1000;
+    return true;
+  }
+  return false;
+}
 
 interface ResolvedBotConfig {
   apiId: number;
@@ -193,7 +202,9 @@ async function resolveBotConfig(env: Env, forceRefresh = false): Promise<Resolve
         }
       }
     }
-  } catch {}
+  } catch (err) {
+    checkDoQuotaError(err);
+  }
 
   // Optional auto-pull from portal /api/cf/config if portalUrl is known and no bots are loaded yet
   if (fallback.source === "none" && portalUrl && env.STREAM_SECRET) {
@@ -440,6 +451,7 @@ async function fetchDoSliceWithFailover(
     } catch (err) {
       clearTimeout(timer);
       if (signal) signal.removeEventListener("abort", onClientAbort);
+      checkDoQuotaError(err);
       if (signal?.aborted) throw err;
       _slotCooldownUntil.set(botIndex, Date.now() + SLOT_FAIL_COOLDOWN_MS);
       lastErr = timedOut ? new Error(`DO slot ${botIndex} timed out (${DO_ATTEMPT_TIMEOUT_MS}ms)`) : err;
@@ -887,7 +899,9 @@ async function proxyPortalAddon(
       originUrl.hostname = `${originUrl.hostname.replace(/\./g, "-")}.sslip.io`;
       cleanOrigin = originUrl.toString().replace(/\/+$/, "");
     }
-  } catch {}
+  } catch (err) {
+    checkDoQuotaError(err);
+  }
   const inUrl = new URL(request.url);
   const targetUrl = `${cleanOrigin}${inUrl.pathname}${inUrl.search}`;
   const fwdHeaders = new Headers(request.headers);
@@ -1003,7 +1017,7 @@ export default {
           has_mtproto: Boolean(botCfg.apiId && botCfg.apiHash && botCount > 0),
           has_portal_proxy: Boolean(botCfg.portalUrl),
           bot_slots: botCount,
-          quota_exceeded: false,
+          quota_exceeded: Date.now() < _doQuotaExceededUntil,
         }),
         { status: 200, headers: corsHeaders({ "Content-Type": "application/json" }) }
       );
