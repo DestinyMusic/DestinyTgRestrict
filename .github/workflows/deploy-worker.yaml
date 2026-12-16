@@ -6,11 +6,16 @@ on:
     branches: ["refactor", "main"]
     paths:
       - "cloudflare/**"
-      - ".github/workflows/deploy-worker.yml"
+      - ".github/workflows/deploy-worker.yaml"
+
+concurrency:
+  group: deploy-cf-worker
+  cancel-in-progress: false
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: cloudflare
@@ -25,7 +30,12 @@ jobs:
           node-version: "22"
 
       - name: Install dependencies
-        run: npm install
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
 
       - name: Deploy Worker + SQLite Durable Object
         env:
