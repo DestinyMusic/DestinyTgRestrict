@@ -829,10 +829,18 @@ async function proxyPortalAddon(
   ctx: ExecutionContext,
   portalUrl: string
 ): Promise<Response> {
-  const cleanOrigin = String(portalUrl || "").trim().replace(/\/+$/, "");
+  let cleanOrigin = String(portalUrl || "").trim().replace(/\/+$/, "");
   if (!cleanOrigin) {
     return new Response("Portal Origin URL not configured on Worker.", { status: 503, headers: corsHeaders() });
   }
+  // Cloudflare Workers fetch() blocks literal IPv4 URLs with Error 1003; resolve via sslip.io FQDN
+  try {
+    const originUrl = new URL(cleanOrigin);
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(originUrl.hostname)) {
+      originUrl.hostname = `${originUrl.hostname.replace(/\./g, "-")}.sslip.io`;
+      cleanOrigin = originUrl.toString().replace(/\/+$/, "");
+    }
+  } catch {}
   const inUrl = new URL(request.url);
   const targetUrl = `${cleanOrigin}${inUrl.pathname}${inUrl.search}`;
   const fwdHeaders = new Headers(request.headers);
@@ -898,7 +906,10 @@ export default {
     // HTTPS front-end proxy for /music/* and /stremio/* (Manifest, WebDAV, Subsonic, M3U)
     if (path.startsWith("/music/") || path === "/music" || path.startsWith("/stremio/") || path === "/stremio") {
       bumpCounter();
-      const botCfg = await resolveBotConfig(env);
+      let botCfg = await resolveBotConfig(env);
+      if (!botCfg.portalUrl) {
+        botCfg = await resolveBotConfig(env, true);
+      }
       if (!botCfg.portalUrl) {
         return new Response(
           "Portal Origin URL is not synced yet. Set it in Admin Panel -> Multi-Worker Pool (or config.env PORTAL_URL) and click Sync Bots.",
@@ -923,7 +934,10 @@ export default {
         _isolateUtcDay = today;
         _isolateReqCount = 0;
       }
-      const botCfg = await resolveBotConfig(env);
+      let botCfg = await resolveBotConfig(env);
+      if (!botCfg.portalUrl || botCfg.bots.length === 0) {
+        botCfg = await resolveBotConfig(env, true);
+      }
       const botCount = botCfg.bots.length;
       const maxParallel = Math.max(1, Math.min(4, Number(env.PARALLEL_BOTS || 1)));
       return new Response(
