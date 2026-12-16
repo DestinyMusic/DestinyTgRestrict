@@ -1064,7 +1064,7 @@ async def _music_sniff_once(client, chat_id, msg_id, offset, limit):
     return bytes(data[:limit])
 
 async def _music_sniff_chunk_with_pool(owner_id, chat_id, msg_id, offset, limit, fallback_client):
-    """Bot-first header sniffer with per-client FloodWait/FloodPremiumWait isolation & adaptive pacing."""
+    """Bot-first header sniffer with CF-bot isolation, FloodWait rotation & safe pacing."""
     global _MUSIC_SNIFF_RR_IDX
     g = _tg_get_rate_guard()
 
@@ -1076,7 +1076,24 @@ async def _music_sniff_chunk_with_pool(owner_id, chat_id, msg_id, offset, limit,
     except Exception:
         pass
 
-    # Round-robin bots first so User Session quota stays clean for GetHistory/GetReplies
+    # Protect Cloudflare streaming bots from background scan FloodWaits
+    wp = globals().get("WORKER_POOL") or getattr(__import__("builtins"), "WORKER_POOL", None)
+    if bots and wp is not None and getattr(wp, "_cfg", {}).get("enabled"):
+        cf_dedicated = {
+            str(t).strip()
+            for w in (wp._cfg.get("workers") or [])
+            if w.get("enabled")
+            for t in (w.get("bot_tokens") or [])
+        }
+        if cf_dedicated:
+            isolated = [c for c in bots if str(getattr(c, "bot_token", "") or "").strip() not in cf_dedicated]
+            if isolated:
+                bots = isolated
+        elif len(bots) >= 3:
+            # Shared pool: keep first 3 bots clean for live CF streaming, scan only with the tail bots
+            bots = bots[3:]
+
+    # Round-robin scan bots first so User Session quota stays clean for GetHistory/GetReplies
     if bots:
         start_idx = _MUSIC_SNIFF_RR_IDX % len(bots)
         _MUSIC_SNIFF_RR_IDX += 1
@@ -1102,7 +1119,7 @@ async def _music_sniff_chunk_with_pool(owner_id, chat_id, msg_id, offset, limit,
         for client in healthy:
             if MUSIC_STATE["stop_requested"]:
                 return b""
-            base_gap = 0.25 if (len(bots) >= 2 and client is not fallback_client) else 0.70
+            base_gap = 1.25 if (client is not fallback_client) else 1.60
             await _tg_pace_client(client, base_gap=base_gap, stop_check=lambda: MUSIC_STATE["stop_requested"])
             if MUSIC_STATE["stop_requested"]:
                 return b""
