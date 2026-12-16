@@ -6,6 +6,7 @@ import hmac
 import json
 import logging
 import math
+import os
 import re
 import secrets
 import time
@@ -19,7 +20,9 @@ import aiohttp
 logger = logging.getLogger("worker_pool")
 
 VALID_STRATEGIES = ("least_used", "round_robin", "priority")
+VALID_STREAM_MODES = ("both", "worker_only")
 VALID_FEATURES = ("music", "stremio", "direct_stream", "bg_proxy")
+_CALLBACK_MAX_AGE = 300
 _UNSUPPORTED_ARCHIVE_RX = re.compile(r"\.(rar|7z)(\.\d{2,3})?$", re.IGNORECASE)
 _CF_GRAPHQL_URL = "https://api.cloudflare.com/client/v4/graphql"
 _CF_ANALYTICS_QUERY = """
@@ -85,6 +88,20 @@ def sign_worker_token(payload: dict, secret: str) -> str:
     return f"{payload_b64}.{_b64url_encode(sig_bytes)}"
 
 
+def _hmac_hex(secret: str, message: str) -> str:
+    return hmac.new(secret.encode("utf-8"), message.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _clean_bot_tokens(raw) -> list[str]:
+    if isinstance(raw, str):
+        items = re.split(r"[\n,]+", raw)
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        return []
+    return list(dict.fromkeys(str(t).strip() for t in items if ":" in str(t)))
+
+
 class WorkerPoolManager:
     """
     Multi-Worker Pool & Live Quota Router:
@@ -106,9 +123,10 @@ class WorkerPoolManager:
         self._cfg = {
             "enabled": False,
             "strategy": "least_used",
+            "stream_mode": "both",
             "pinned_worker_id": "",
             "allow_split_stitch": True,
-            "chunk_window_mb": 4,
+            "chunk_window_mb": 16,
             "features": {f: True for f in VALID_FEATURES},
             "workers": [],
         }
@@ -128,6 +146,8 @@ class WorkerPoolManager:
             "has_secret": None,
             "has_mtproto": None,
             "bot_slots": 0,
+            "parallel_bots": 1,
+            "max_window_mb": 16,
             "cf_used_today": None,
             "cf_errors_today": 0,
             "cf_subrequests_today": 0,
@@ -162,6 +182,10 @@ class WorkerPoolManager:
                 sec = str(w.get(k) or "")
                 if sec and len(sec) >= 6:
                     out = out.replace(sec, "***")
+            for bt in w.get("bot_tokens") or []:
+                bsec = str(bt or "")
+                if bsec and len(bsec) >= 6:
+                    out = out.replace(bsec, "***")
         return out[:320]
 
     # ------------------------------------------------------------------
@@ -177,9 +201,11 @@ class WorkerPoolManager:
             self._cfg["enabled"] = bool(doc.get("enabled", False))
             strat = str(doc.get("strategy") or "least_used")
             self._cfg["strategy"] = strat if strat in VALID_STRATEGIES else "least_used"
+            smode = str(doc.get("stream_mode") or "both").strip().lower()
+            self._cfg["stream_mode"] = smode if smode in VALID_STREAM_MODES else "both"
             self._cfg["pinned_worker_id"] = str(doc.get("pinned_worker_id") or "").strip()
             self._cfg["allow_split_stitch"] = bool(doc.get("allow_split_stitch", True))
-            self._cfg["chunk_window_mb"] = max(1, min(16, int(doc.get("chunk_window_mb") or 4)))
+            self._cfg["chunk_window_mb"] = max(1, min(64, int(doc.get("chunk_window_mb") or 16)))
 
             raw_feat = doc.get("features") if isinstance(doc.get("features"), dict) else {}
             self._cfg["features"] = {f: bool(raw_feat.get(f, True)) for f in VALID_FEATURES}
@@ -197,6 +223,7 @@ class WorkerPoolManager:
                     "url": str(item.get("url")).strip().rstrip("/"),
                     "enabled": bool(item.get("enabled", True)),
                     "signing_secret": str(item.get("signing_secret") or secrets.token_urlsafe(32)),
+                    "bot_tokens": _clean_bot_tokens(item.get("bot_tokens") or []),
                     "daily_limit": daily_lim,
                     "safety_limit": safety_lim,
                     "priority": max(1, min(100, int(item.get("priority") or 1))),
@@ -287,6 +314,10 @@ class WorkerPoolManager:
                                 rt["has_mtproto"] = bool(body["has_mtproto"])
                             if isinstance(body.get("bot_slots"), int):
                                 rt["bot_slots"] = max(0, int(body["bot_slots"]))
+                            if isinstance(body.get("parallel_bots"), int):
+                                rt["parallel_bots"] = max(1, int(body["parallel_bots"]))
+                            if isinstance(body.get("max_window_mb"), int):
+                                rt["max_window_mb"] = max(1, int(body["max_window_mb"]))
                             if body.get("has_secret") is False:
                                 rt["last_error"] = "Worker STREAM_SECRET is missing."
                             if body.get("quota_exceeded"):
@@ -404,6 +435,77 @@ class WorkerPoolManager:
             return False
         return bool((self._cfg.get("features") or {}).get(feature, False))
 
+    def get_stream_mode(self) -> str:
+        mode = str(self._cfg.get("stream_mode") or "both").strip().lower()
+        return mode if mode in VALID_STREAM_MODES else "both"
+
+    def verify_worker_callback(self, method: str, path: str, body: bytes, ts: str, sig: str) -> Optional[dict]:
+        """Verifies HMAC(signing_secret, '{ts}\\n{METHOD} {path}\\n{body}') from a Cloudflare Worker."""
+        if not ts or not sig:
+            return None
+        try:
+            if abs(time.time() - int(ts)) > _CALLBACK_MAX_AGE:
+                return None
+        except (TypeError, ValueError):
+            return None
+        body_str = (body or b"").decode("utf-8", "replace")
+        msg = f"{ts}\n{method.upper()} {path}\n{body_str}"
+        for w in self._cfg.get("workers") or []:
+            sec = str(w.get("signing_secret") or "")
+            if not sec:
+                continue
+            if hmac.compare_digest(_hmac_hex(sec, msg), str(sig).strip().lower()):
+                return w
+        return None
+
+    async def sync_workers(self, worker_id: Optional[str] = None) -> tuple[int, list[str], dict]:
+        """Pushes signed api_id, api_hash, and dedicated bot_tokens to Worker(s) via POST /api/sync."""
+        api_id, api_hash = 0, ""
+        try:
+            import config as _cfg_mod
+            api_id = int(getattr(_cfg_mod, "API_ID", 0) or 0)
+            api_hash = str(getattr(_cfg_mod, "API_HASH", "") or "").strip()
+        except Exception:
+            pass
+        api_id = api_id or int(os.environ.get("API_ID") or 0)
+        api_hash = api_hash or str(os.environ.get("API_HASH") or "").strip()
+
+        targets = [w for w in (self._cfg.get("workers") or []) if not worker_id or w["id"] == worker_id]
+        if not targets:
+            return 0, ["No matching workers to sync."], self.get_status()
+
+        synced, errors = 0, []
+        timeout = aiohttp.ClientTimeout(total=12, connect=5)
+        connector = aiohttp.TCPConnector(ssl=False)
+        async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+            for w in targets:
+                if not w.get("enabled") and not worker_id:
+                    continue
+                bots = _clean_bot_tokens(w.get("bot_tokens") or [])
+                body_str = json.dumps(
+                    {"api_id": api_id, "api_hash": api_hash, "bots": bots},
+                    separators=(",", ":"),
+                )
+                ts = str(int(time.time()))
+                sig = _hmac_hex(w["signing_secret"], f"{ts}\nPOST /api/sync\n{body_str}")
+                headers = {
+                    "X-CF-Time": ts,
+                    "X-CF-Sig": sig,
+                    "Content-Type": "application/json",
+                }
+                try:
+                    async with session.post(f"{w['url']}/api/sync", data=body_str, headers=headers) as resp:
+                        if resp.status == 200:
+                            synced += 1
+                        else:
+                            txt = (await resp.text())[:140]
+                            errors.append(f"{w['name']}: HTTP {resp.status} {txt}")
+                except Exception as exc:
+                    errors.append(f"{w['name']}: {self._scrub(str(exc))}")
+
+        pool = await self.refresh_all_telemetry(worker_id=worker_id)
+        return synced, errors, pool
+
     def pick_worker(
         self,
         feature: str = "stremio",
@@ -446,7 +548,7 @@ class WorkerPoolManager:
         if count_dispatch:
             rt = self._get_rt(chosen["id"])
             rt["local_dispatches_today"] = int(rt.get("local_dispatches_today") or 0) + 1
-            win_bytes = max(1, int(self._cfg.get("chunk_window_mb") or 4)) * 1024 * 1024
+            win_bytes = max(1, int(self._cfg.get("chunk_window_mb") or 16)) * 1024 * 1024
             est_reqs = max(1, math.ceil(est_bytes / win_bytes)) if est_bytes > 0 else 1
             rt["local_est_requests_today"] = int(rt.get("local_est_requests_today") or 0) + min(est_reqs, 5000)
 
@@ -462,7 +564,7 @@ class WorkerPoolManager:
     # Signed Offload URL Builders (Paired with Phase 3 cloudflare/worker.js)
     # ------------------------------------------------------------------
     def _chunk_window_bytes(self) -> int:
-        return max(1, min(16, int(self._cfg.get("chunk_window_mb") or 4))) * 1024 * 1024
+        return max(1, min(64, int(self._cfg.get("chunk_window_mb") or 16))) * 1024 * 1024
 
     def build_bg_proxy_url(self, image_url: str, ttl: int = 86400) -> Optional[str]:
         if not image_url or not str(image_url).startswith(("http://", "https://")):
@@ -527,7 +629,7 @@ class WorkerPoolManager:
         mime: str = "",
         compression_method: int = 0,
         feature: str = "stremio",
-        ttl: int = 43200,
+        ttl: int = 172800,
         count_dispatch: bool = True,
     ) -> Optional[str]:
         """
@@ -595,7 +697,7 @@ class WorkerPoolManager:
         filename: str = "",
         mime: str = "",
         feature: str = "stremio",
-        ttl: int = 43200,
+        ttl: int = 172800,
         count_dispatch: bool = True,
         parts: Optional[list] = None,
         inner_offset: int = 0,
@@ -728,10 +830,15 @@ class WorkerPoolManager:
                 if strat not in VALID_STRATEGIES:
                     raise ValueError(f"Strategy must be one of: {', '.join(VALID_STRATEGIES)}")
                 self._cfg["strategy"] = strat
+            if "stream_mode" in payload and payload["stream_mode"]:
+                smode = str(payload["stream_mode"]).strip().lower()
+                if smode not in VALID_STREAM_MODES:
+                    raise ValueError(f"stream_mode must be one of: {', '.join(VALID_STREAM_MODES)}")
+                self._cfg["stream_mode"] = smode
             if "allow_split_stitch" in payload:
                 self._cfg["allow_split_stitch"] = bool(payload["allow_split_stitch"])
             if "chunk_window_mb" in payload and payload["chunk_window_mb"] is not None:
-                self._cfg["chunk_window_mb"] = max(1, min(16, int(payload["chunk_window_mb"])))
+                self._cfg["chunk_window_mb"] = max(1, min(64, int(payload["chunk_window_mb"])))
             if isinstance(payload.get("features"), dict):
                 feat_map = dict(self._cfg["features"])
                 for f in VALID_FEATURES:
@@ -752,12 +859,14 @@ class WorkerPoolManager:
             wid = f"w_{uuid.uuid4().hex[:8]}"
             secret_val = str(payload.get("signing_secret") or "").strip() or secrets.token_urlsafe(32)
 
+            clean_bots = _clean_bot_tokens(payload.get("bot_tokens") or [])
             worker = {
                 "id": wid,
                 "name": str(payload.get("name") or f"Worker {len(self._cfg['workers']) + 1}").strip()[:48],
                 "url": url,
                 "enabled": bool(payload.get("enabled", True)),
                 "signing_secret": secret_val,
+                "bot_tokens": clean_bots,
                 "daily_limit": daily_lim,
                 "safety_limit": safety_lim,
                 "priority": max(1, min(100, int(payload.get("priority") or (len(self._cfg["workers"]) + 1)))),
@@ -769,7 +878,10 @@ class WorkerPoolManager:
             self._get_rt(wid)
             await self.save_config()
 
-        await self.refresh_all_telemetry(worker_id=wid)
+        if clean_bots:
+            await self.sync_workers(worker_id=wid)
+        else:
+            await self.refresh_all_telemetry(worker_id=wid)
         return worker, self.get_status()
 
     async def update_worker(self, worker_id: str, payload: dict) -> dict:
@@ -801,6 +913,13 @@ class WorkerPoolManager:
                 w["cf_api_token"] = ""
             elif str(payload.get("cf_api_token") or "").strip():
                 w["cf_api_token"] = str(payload["cf_api_token"]).strip()
+            bots_changed = False
+            if payload.get("clear_bot_tokens"):
+                w["bot_tokens"] = []
+                bots_changed = True
+            elif "bot_tokens" in payload and payload["bot_tokens"]:
+                w["bot_tokens"] = _clean_bot_tokens(payload["bot_tokens"])
+                bots_changed = True
             if payload.get("rotate_secret"):
                 w["signing_secret"] = secrets.token_urlsafe(32)
             elif str(payload.get("signing_secret") or "").strip():
@@ -812,7 +931,10 @@ class WorkerPoolManager:
             rt["last_error"] = ""
             await self.save_config()
 
-        await self.refresh_all_telemetry(worker_id=worker_id)
+        if bots_changed:
+            await self.sync_workers(worker_id=worker_id)
+        else:
+            await self.refresh_all_telemetry(worker_id=worker_id)
         return self.get_status()
 
     async def remove_worker(self, worker_id: str) -> dict:
@@ -885,6 +1007,9 @@ class WorkerPoolManager:
                 "has_secret": rt.get("has_secret"),
                 "has_mtproto": rt.get("has_mtproto"),
                 "bot_slots": int(rt.get("bot_slots") or 0),
+                "parallel_bots": int(rt.get("parallel_bots") or 1),
+                "max_window_mb": int(rt.get("max_window_mb") or 16),
+                "bot_tokens_count": len(w.get("bot_tokens") or []),
                 "priority": int(w.get("priority") or 1),
                 "signing_secret": w["signing_secret"],
                 "daily_limit": daily_limit,
@@ -912,20 +1037,26 @@ class WorkerPoolManager:
         total_left_pct = round(max(0.0, 100.0 - total_used_pct), 1) if total_limit else 0.0
 
         fallback_url = ""
-        tm = getattr(builtins, "TUNNEL_MANAGER", None)
-        if tm is not None:
-            try:
-                fallback_url = tm.get_effective_url()
-            except Exception:
-                fallback_url = ""
+        for env_key in ("RENDER_EXTERNAL_URL", "PUBLIC_URL", "BASE_URL", "WEB_URL"):
+            v = (os.environ.get(env_key) or "").strip().rstrip("/")
+            if v.startswith(("http://", "https://")):
+                fallback_url = v
+                break
+        if not fallback_url:
+            for dom_key in ("KOYEB_PUBLIC_DOMAIN", "RAILWAY_PUBLIC_DOMAIN", "SPACE_HOST"):
+                d = (os.environ.get(dom_key) or "").strip().rstrip("/")
+                if d:
+                    fallback_url = d if d.startswith(("http://", "https://")) else f"https://{d}"
+                    break
 
         return {
             "enabled": bool(self._cfg.get("enabled")),
             "strategy": self._cfg.get("strategy", "least_used"),
+            "stream_mode": self.get_stream_mode(),
             "pinned_worker_id": str(self._cfg.get("pinned_worker_id") or ""),
             "strategies": list(VALID_STRATEGIES),
             "allow_split_stitch": bool(self._cfg.get("allow_split_stitch", True)),
-            "chunk_window_mb": int(self._cfg.get("chunk_window_mb") or 4),
+            "chunk_window_mb": int(self._cfg.get("chunk_window_mb") or 16),
             "features": dict(self._cfg.get("features") or {}),
             "utc_day": _utc_day_str(now_utc),
             "resets_in_sec": resets_in_sec,
