@@ -23,12 +23,15 @@ async def send_start(client: Client, message: Message):
 
     welcome_video_url = "https://files.catbox.moe/o9azww.mp4"
     
-    # 🟢 UNIVERSAL URL AUTO-DETECTOR (HuggingFace, Render, Koyeb, Railway, Oracle/VPS, Custom)
+    # 🟢 UNIVERSAL URL AUTO-DETECTOR (HuggingFace, Render, Koyeb, Railway, Orkestr, Oracle/VPS, Custom)
     if not CACHED_WEB_URL:
         raw_url = (
-            os.environ.get("WEB_URL") or 
-            os.environ.get("SPACE_HOST") or 
-            os.environ.get("RENDER_EXTERNAL_URL") or 
+            os.environ.get("PORTAL_URL") or
+            os.environ.get("WEB_URL") or
+            os.environ.get("PUBLIC_URL") or
+            os.environ.get("APP_URL") or
+            os.environ.get("SPACE_HOST") or
+            os.environ.get("RENDER_EXTERNAL_URL") or
             os.environ.get("KOYEB_PUBLIC_DOMAIN") or
             os.environ.get("RAILWAY_STATIC_URL")
         )
