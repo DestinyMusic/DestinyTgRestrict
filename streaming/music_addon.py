@@ -3809,8 +3809,7 @@ async def _music_m3u_handler(request):
         dur = int(t.get("duration") or -1)
         grp = f"{t.get('_webdav_source') or 'Library'} / {t.get('_webdav_quality') or 'Audio'}"
         lines.append(f'#EXTINF:{dur} group-title="{grp}",{t.get("artist", "Unknown Artist")} - {t.get("title", "Untitled")}')
-        track_url = _music_direct_worker_url(t, count_dispatch=False) or f"{base}/audio/{t['id']}"
-        lines.append(track_url)
+        lines.append(f"{base}/audio/{t['id']}")
     return web.Response(
         text="\n".join(lines),
         content_type="audio/x-mpegurl",
