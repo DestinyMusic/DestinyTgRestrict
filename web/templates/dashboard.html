@@ -3664,6 +3664,10 @@
                                     <label>HTTP Range Window (MB per Worker request)</label>
                                     <input type="number" id="wp-chunk-mb" value="16" min="1" max="64">
                                 </div>
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>Portal Origin URL (Worker HTTPS Proxy — optional, reads config.env PORTAL_URL if blank)</label>
+                                    <input type="url" id="wp-portal-url" data-no-i18n="1" placeholder="http://your-vps-ip:8080 (stored privately in MongoDB + Worker SQLite)">
+                                </div>
                             </div>
 
                             <div class="srv-toggle-list" style="margin-bottom: 12px;">
@@ -12126,6 +12130,13 @@
             if (modeSel && document.activeElement !== modeSel) modeSel.value = pool.stream_mode || 'both';
             const chunkIn = document.getElementById('wp-chunk-mb');
             if (chunkIn && document.activeElement !== chunkIn) chunkIn.value = pool.chunk_window_mb || 16;
+            const portalIn = document.getElementById('wp-portal-url');
+            if (portalIn && document.activeElement !== portalIn) {
+                portalIn.value = pool.portal_url || '';
+                if (!pool.portal_url && pool.fallback_url) {
+                    portalIn.placeholder = `Auto from config.env: ${pool.fallback_url}`;
+                }
+            }
             const splitCb = document.getElementById('wp-allow-split');
             if (splitCb) splitCb.checked = pool.allow_split_stitch !== false;
             const feat = pool.features || {};
@@ -12157,9 +12168,10 @@
                 else if (w.state === 'degraded') { dotCls = 'off'; stateTxt = 'Degraded'; }
 
                 const parTag = w.parallel_bots > 1 ? ` • ${w.parallel_bots}x parallel` : '';
-                const mtprotoChip = w.has_mtproto
+                const proxyTag = w.has_portal_proxy ? ` <span class="srv-chip ok">🌐 HTTPS Proxy</span>` : '';
+                const mtprotoChip = (w.has_mtproto
                     ? `<span class="srv-chip ok">⚡ MTProto v${w.version || 2} (${w.bot_slots || 0} bots${parTag})</span>`
-                    : (w.has_mtproto === false ? `<span class="srv-chip warn">⚠️ No MTProto Bots</span>` : '');
+                    : (w.has_mtproto === false ? `<span class="srv-chip warn">⚠️ No MTProto Bots</span>` : '')) + proxyTag;
                 const latChip = w.latency_ms != null ? `<span class="srv-chip info">⏱ ${w.latency_ms}ms</span>` : '';
                 const pinChip = w.is_pinned ? `<span class="srv-chip purple">📌 PINNED ACTIVE</span>` : '';
                 const modeChip = `<span class="srv-chip">${w.quota_mode === 'exact' ? '📊 Exact CF Quota' : '📈 Est. Quota'}</span>`;
@@ -12442,6 +12454,7 @@
                 user_id: currentUser,
                 strategy: document.getElementById('wp-strategy')?.value || 'least_used',
                 stream_mode: document.getElementById('wp-stream-mode')?.value || 'both',
+                portal_url: (document.getElementById('wp-portal-url')?.value || '').trim(),
                 chunk_window_mb: Number(document.getElementById('wp-chunk-mb')?.value || 16),
                 allow_split_stitch: Boolean(document.getElementById('wp-allow-split')?.checked),
                 features: {
