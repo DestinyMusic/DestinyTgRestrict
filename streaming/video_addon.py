@@ -3212,6 +3212,10 @@ async def _v_stream_handler(request):
         )
         direct_worker_url = _v_direct_worker_url(c, count_dispatch=False)
 
+        is_web_ready = fname.lower().endswith((".mp4", ".webm")) and not any(
+            t in str(c.get("audio") or "").lower() for t in ("ac3", "dd+", "dts", "truehd", "atmos")
+        )
+
         if direct_worker_url:
             cf_name = s_name if worker_only_mode else f"⚡ {s_name}"
             cf_desc = desc if worker_only_mode else f"☁️ Direct CF Worker Edge (0 Server Bandwidth)\n{desc}"
@@ -3224,7 +3228,7 @@ async def _v_stream_handler(request):
                     "bingeGroup": f"destiny-cf-{base_id}-{res}",
                     "filename": fname,
                     "videoSize": sz_bytes,
-                    "notWebReady": False,
+                    "notWebReady": not is_web_ready,
                 },
             })
 
@@ -3238,7 +3242,7 @@ async def _v_stream_handler(request):
                     "bingeGroup": f"destiny-{base_id}-{res}",
                     "filename": fname,
                     "videoSize": sz_bytes,
-                    "notWebReady": False,
+                    "notWebReady": not is_web_ready,
                 },
             })
 
@@ -3489,7 +3493,8 @@ async def _v_m3u_handler(request):
         label = f"{v.get('title') or v.get('clean_title')}{ep_tag} [{v.get('resolution') or 'HD'}]"
         safe_fn = quote(v.get("fileName") or f"{v['id']}.mkv", safe="-_.~(),'!+;=@")
         lines.append(f'#EXTINF:-1{logo} group-title="{grp}",{label}')
-        lines.append(f"{base}/video/{v['id']}/{safe_fn}")
+        vid_url = _v_direct_worker_url(v, count_dispatch=False) or f"{base}/video/{v['id']}/{safe_fn}"
+        lines.append(vid_url)
     return web.Response(
         text="\n".join(lines),
         content_type="audio/x-mpegurl",
