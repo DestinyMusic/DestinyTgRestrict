@@ -981,8 +981,10 @@ export default {
       if (kind === "tg") return await handleTgMtproto(request, payload, env, ctx);
       return new Response("Not found.", { status: 404, headers: corsHeaders() });
     } catch (err: any) {
-      return new Response(err?.msg || "Worker error.", {
-        status: Number(err?.status) || 500,
+      const msg = err?.msg || err?.message || "Worker error.";
+      const status = Number(err?.status) || (String(msg).includes("DO slot") ? 502 : 500);
+      return new Response(msg, {
+        status,
         headers: corsHeaders(),
       });
     }
