@@ -12217,6 +12217,7 @@
                             <button type="button" class="srv-refresh-btn" onclick="toggleWorkerEditPanel('${wid}')">✏️ Change URL / Edit</button>
                             <button type="button" class="srv-refresh-btn" onclick="copyWorkerSecret('${wid}')">🔑 Copy Secret</button>
                             <button type="button" class="srv-refresh-btn" onclick="adminWorkerSync('${wid}')">🔁 Sync Bots</button>
+                            ${w.bot_tokens_count > 0 ? `<button type="button" class="srv-refresh-btn" onclick="adminWorkersClearBots('${wid}')">🤖 Use Stream Bots (${w.bot_tokens_count})</button>` : ''}
                             <button type="button" class="srv-refresh-btn" onclick="adminWorkersRefresh('${wid}')">🔄 Test</button>
                             <button type="button" class="srv-icon-btn del" style="margin-left: auto;" title="Remove Worker" onclick="adminWorkerRemove('${wid}')">🗑️</button>
                         </div>
@@ -12446,6 +12447,21 @@
                 showToast(d.message || 'Worker synced.', d.status === 'success' ? 'success' : 'error');
             } catch (_) {
                 showToast('Failed to sync Worker.', 'error');
+            }
+        }
+
+        async function adminWorkersClearBots(workerId) {
+            try {
+                const res = await fetch('/api/admin/workers/update', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ user_id: currentUser, worker_id: workerId, clear_bot_tokens: true })
+                });
+                const d = await res.json();
+                if (d.pool) _renderWorkerPoolState(d.pool);
+                showToast(d.message || 'Cleared worker bot override.', d.status === 'success' ? 'success' : 'error');
+            } catch (_) {
+                showToast('Failed to clear bot override.', 'error');
             }
         }
 
