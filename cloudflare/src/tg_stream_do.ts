@@ -7,11 +7,11 @@ export interface Env {
   TG_API_ID?: string;
   TG_API_HASH?: string;
   TG_BOT_TOKENS?: string; // Optional fallback if not synced via Admin Panel
-  PORTAL_URL?: string; // Optional: enables auto-pull from /api/cf/config
+  PORTAL_URL?: string; // Optional private secret fallback (never put in wrangler.toml)
   MAX_WINDOW_MB?: string;
   DO_LOCATION_HINT?: string; // "apac" (DC5 India/SG) or "weur" (DC2/DC4 EU)
-  TG_CHUNK_KB?: string; // "1024" (default) or "512"
-  PARALLEL_BOTS?: string; // "1" to "4" (default "4")
+  TG_CHUNK_KB?: string; // "512" (recommended default) or "1024"
+  PARALLEL_BOTS?: string; // "1" (Free-plan zero-CPU pass-through) or "2"-"4" (Paid)
 }
 
 export type TgPartTuple = [number, number]; // [messageId, partSizeBytes]
@@ -20,6 +20,7 @@ export interface SyncedBotConfig {
   apiId: number;
   apiHash: string;
   bots: string[];
+  portalUrl?: string;
   updatedAt: number;
 }
 
@@ -64,6 +65,7 @@ export class TgStreamDO extends DurableObject<Env> {
   private botToken: string = "";
   private connecting: Promise<Client> | null = null;
   private fileCache = new Map<string, CachedMedia>();
+  private persistedChats = new Set<string>();
   private sqlReady = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -111,8 +113,15 @@ export class TgStreamDO extends DurableObject<Env> {
   }
 
   private getChunkSize(): number {
-    const kb = Number(this.env.TG_CHUNK_KB || 1024);
-    return kb === 512 ? 512 * 1024 : 1024 * 1024;
+    const kb = Number(this.env.TG_CHUNK_KB || 512);
+    return kb === 1024 ? 1024 * 1024 : 512 * 1024;
+  }
+
+  private normalizeChatId(chatId: string | number): string | number {
+    if (typeof chatId === "string" && /^-?\d+$/.test(chatId.trim())) {
+      return Number(chatId.trim());
+    }
+    return chatId;
   }
 
   private resolveCredentials(body: StreamRequestBody): { apiId: number; apiHash: string; token: string } {
@@ -180,16 +189,18 @@ export class TgStreamDO extends DurableObject<Env> {
     } catch {}
   }
 
-  private async savePeerSnapshot(client: Client, token: string): Promise<void> {
+  private async savePeerSnapshotOnce(client: Client, token: string, chatKey: string): Promise<void> {
+    if (this.persistedChats.has(chatKey)) return;
+    this.persistedChats.add(chatKey);
     const storage: any = (client as any).storage;
     if (!storage || typeof storage.getMany !== "function") return;
     try {
       const entries: Array<[any, any]> = [];
       for await (const [k, v] of storage.getMany({ prefix: [] })) {
         const head = String(Array.isArray(k) ? k[0] : "");
-        if (head.includes("auth") || head.includes("dc")) continue;
+        if (head.includes("auth") || head.includes("dc") || head.includes("message")) continue;
         entries.push([k, v]);
-        if (entries.length >= 600) break;
+        if (entries.length >= 400) break;
       }
       if (entries.length > 0) {
         this.kvSet(this.peerSnapshotKey(token), this.encodeValue(entries));
@@ -202,6 +213,7 @@ export class TgStreamDO extends DurableObject<Env> {
     const prevTok = this.botToken;
     this.client = null;
     this.fileCache.clear();
+    this.persistedChats.clear();
     if (dropAuth && prevTok) {
       this.kvDel(this.tokenFingerprint(prevTok));
     }
@@ -270,11 +282,13 @@ export class TgStreamDO extends DurableObject<Env> {
 
   private async resolveMedia(
     client: Client,
-    chatId: string | number,
+    rawChatId: string | number,
     messageId: number,
     forceRefresh = false
   ): Promise<CachedMedia> {
-    const key = `${this.botToken.split(":")[0]}:${chatId}:${messageId}`;
+    const chatId = this.normalizeChatId(rawChatId);
+    const botId = this.botToken.split(":")[0] || "0";
+    const key = `${botId}:${chatId}:${messageId}`;
     const now = Date.now();
 
     if (!forceRefresh) {
@@ -306,7 +320,7 @@ export class TgStreamDO extends DurableObject<Env> {
     if (!msg) {
       throw new Error(`Telegram message ${chatId}/${messageId} not found.`);
     }
-    this.savePeerSnapshot(client, this.botToken).catch(() => {});
+    this.savePeerSnapshotOnce(client, this.botToken, `${botId}:${chatId}`).catch(() => {});
 
     const media: any =
       (msg as any).video ||
@@ -378,15 +392,17 @@ export class TgStreamDO extends DurableObject<Env> {
     if (partNeed <= 0 || signal.aborted) return;
 
     const media = await this.resolveMedia(client, chatId, msgId, forceRefresh);
-    const alignedOffset = Math.floor(partStart / chunkSize) * chunkSize;
-    let toSkip = partStart - alignedOffset;
+    // CRITICAL: MTKruto download({ offset }) takes CHUNK INDEX (chunks to skip), NOT raw bytes
+    const chunkIndex = Math.floor(partStart / chunkSize);
+    const alignedByteOffset = chunkIndex * chunkSize;
+    let toSkip = partStart - alignedByteOffset;
     let remaining = partNeed;
     let emittedAny = false;
 
     try {
       for await (const chunk of client.download(media.fileId, {
         chunkSize,
-        offset: alignedOffset,
+        offset: chunkIndex,
         signal,
       })) {
         if (signal.aborted || remaining <= 0) break;
@@ -415,7 +431,7 @@ export class TgStreamDO extends DurableObject<Env> {
     } catch (err: any) {
       const msg = String(err?.message || err || "").toUpperCase();
       if (!emittedAny && !signal.aborted) {
-        if (!forceRefresh && msg.includes("FILE_REFERENCE")) {
+        if (!forceRefresh && (msg.includes("FILE_REFERENCE") || msg.includes("LOCATION_INVALID"))) {
           yield* this.iterateSegmentSlice(client, chatId, msgId, partStart, partNeed, signal, chunkSize, true);
           return;
         }
@@ -490,24 +506,26 @@ export class TgStreamDO extends DurableObject<Env> {
 
     if (url.pathname === "/config/set" && request.method === "POST") {
       try {
-        const body = (await request.json()) as Partial<SyncedBotConfig>;
+        const body = (await request.json()) as Partial<SyncedBotConfig> & { portal_url?: string };
+        const rawPortal = String(body.portalUrl ?? body.portal_url ?? "").trim().replace(/\/+$/, "");
         const cfg: SyncedBotConfig = {
           apiId: Number(body.apiId || 0),
           apiHash: String(body.apiHash || "").trim(),
           bots: Array.isArray(body.bots)
             ? Array.from(new Set(body.bots.map((t) => String(t || "").trim()).filter((t) => t.includes(":"))))
             : [],
+          portalUrl: rawPortal.startsWith("http://") || rawPortal.startsWith("https://") ? rawPortal : "",
           updatedAt: Date.now(),
         };
-        if (cfg.bots.length === 0) {
+        if (cfg.bots.length === 0 && !cfg.portalUrl) {
           this.kvDel("synced_bot_config");
         } else {
           this.kvSet("synced_bot_config", JSON.stringify(cfg));
         }
-        return new Response(JSON.stringify({ ok: true, bot_slots: cfg.bots.length }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return new Response(
+          JSON.stringify({ ok: true, bot_slots: cfg.bots.length, has_portal_proxy: Boolean(cfg.portalUrl) }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
       } catch (err: any) {
         return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), {
           status: 400,
@@ -535,7 +553,6 @@ export class TgStreamDO extends DurableObject<Env> {
       const compMethod = Number(body.compMethod || 0);
       const compSize = Math.max(0, Math.floor(Number(body.compSize || 0)));
 
-      // Skip Part-1 resolveMedia() when totalSize is already supplied in the signed token
       let fileSize = Number(body.totalSize || 0);
       let fallbackMime = body.mime || "application/octet-stream";
       if (fileSize <= 0) {
@@ -565,7 +582,22 @@ export class TgStreamDO extends DurableObject<Env> {
           compSize,
           abortCtrl.signal
         );
-        const rawCompressed = this.generatorToPullStream(compGen, abortCtrl);
+        // Prime compressed stream chunk #1 before HTTP 200/206 so bot failover triggers cleanly
+        const firstComp = await compGen.next();
+        if (firstComp.done || !firstComp.value) {
+          throw new Error("Telegram returned empty stream on initial DEFLATE chunk.");
+        }
+        let pendingFirstComp: Uint8Array | null = firstComp.value;
+        const primedCompGen = (async function* () {
+          if (pendingFirstComp) {
+            const c = pendingFirstComp;
+            pendingFirstComp = null;
+            yield c;
+          }
+          yield* compGen;
+        })();
+
+        const rawCompressed = this.generatorToPullStream(primedCompGen, abortCtrl);
         const inflated = rawCompressed.pipeThrough(
           new DecompressionStream("deflate-raw" as any) as any
         ) as ReadableStream<Uint8Array>;
@@ -629,7 +661,7 @@ export class TgStreamDO extends DurableObject<Env> {
           expectedLen,
           abortCtrl.signal
         );
-        // Prime chunk #1 BEFORE sending HTTP 206 so Telegram errors return 502 and trigger bot failover
+        // Prime chunk #1 BEFORE sending HTTP 200/206 so Telegram errors return 502 and trigger bot failover
         const first = await physGen.next();
         if (first.done || !first.value) {
           throw new Error("Telegram returned empty stream on initial chunk.");
