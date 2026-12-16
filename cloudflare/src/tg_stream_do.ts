@@ -392,9 +392,7 @@ export class TgStreamDO extends DurableObject<Env> {
     if (partNeed <= 0 || signal.aborted) return;
 
     const media = await this.resolveMedia(client, chatId, msgId, forceRefresh);
-    // CRITICAL: MTKruto download({ offset }) takes CHUNK INDEX (chunks to skip), NOT raw bytes
-    const chunkIndex = Math.floor(partStart / chunkSize);
-    const alignedByteOffset = chunkIndex * chunkSize;
+    const alignedByteOffset = Math.floor(partStart / chunkSize) * chunkSize;
     let toSkip = partStart - alignedByteOffset;
     let remaining = partNeed;
     let emittedAny = false;
@@ -402,7 +400,7 @@ export class TgStreamDO extends DurableObject<Env> {
     try {
       for await (const chunk of client.download(media.fileId, {
         chunkSize,
-        offset: chunkIndex,
+        offset: alignedByteOffset,
         signal,
       })) {
         if (signal.aborted || remaining <= 0) break;
