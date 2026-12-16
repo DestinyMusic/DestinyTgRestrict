@@ -1,14 +1,28 @@
-import { TgStreamDO, Env, TgPartTuple } from "./tg_stream_do";
+import { TgStreamDO, Env, TgPartTuple, SyncedBotConfig } from "./tg_stream_do";
 
 export { TgStreamDO };
 
-const WORKER_VERSION = 3;
-const DEFAULT_WINDOW_BYTES = 4 * 1024 * 1024; // 4 MB
+const WORKER_VERSION = 4;
+const DEFAULT_WINDOW_BYTES = 16 * 1024 * 1024; // 16 MB default Range window
+const EDGE_CACHE_MAX_BYTES = 1024 * 1024; // Edge-cache <= 1 MB header/tail probes
+const MAX_PARALLEL_RANGE_BYTES = 500 * 1024 * 1024; // Parallelize up to 500 MB (<= 125 DO subrequests)
+const MIN_SLICE_BYTES = 1 * 1024 * 1024; // 1 MB aligned with Telegram chunk size
+const MAX_SLICE_BYTES = 4 * 1024 * 1024; // Caps prefetch RAM at <= 12 MB (3 x 4 MB)
+const SYNC_MAX_AGE_SEC = 300;
+const CFG_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min isolate RAM cache for synced bot config
 
 let _isolateUtcDay = "";
 let _isolateReqCount = 0;
 let _cachedSecret = "";
 let _cachedHmacKey: CryptoKey | null = null;
+let _cachedBotCfg: { cfg: ResolvedBotConfig; expiresAt: number } | null = null;
+
+interface ResolvedBotConfig {
+  apiId: number;
+  apiHash: string;
+  bots: string[];
+  source: "synced" | "env" | "none";
+}
 
 function utcDayNow(): string {
   return new Date().toISOString().slice(0, 10);
@@ -29,7 +43,7 @@ function corsHeaders(extra: Record<string, string> = {}): Record<string, string>
     "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
     "Access-Control-Allow-Headers": "Range, If-Range, Content-Type, Accept, Origin",
     "Access-Control-Expose-Headers":
-      "Content-Range, Content-Length, Accept-Ranges, Content-Type, Content-Disposition, X-Destiny-Worker",
+      "Content-Range, Content-Length, Accept-Ranges, Content-Type, Content-Disposition, X-Destiny-Worker, X-Destiny-Parallel, X-Destiny-Cache",
     "Access-Control-Max-Age": "86400",
     "X-Destiny-Worker": `v${WORKER_VERSION}-mtproto-do`,
     ...extra,
@@ -43,13 +57,27 @@ function contentDispositionHeader(filename: string): string | null {
   return `inline; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(clean)}`;
 }
 
-function b64urlToBytes(b64u: string): Uint8Array {
+function b64urlToBytes(b64u: string): Uint8Array<ArrayBuffer> {
   const pad = "=".repeat((4 - (b64u.length % 4)) % 4);
   const b64 = b64u.replace(/-/g, "+").replace(/_/g, "/") + pad;
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
+}
+
+function hexToBytes(hex: string): Uint8Array<ArrayBuffer> | null {
+  const clean = String(hex || "").trim().toLowerCase();
+  if (!clean || clean.length % 2 !== 0 || !/^[0-9a-f]+$/.test(clean)) return null;
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function bytesToHex(buf: ArrayBuffer): string {
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 async function getHmacKey(secret: string): Promise<CryptoKey> {
@@ -60,7 +88,7 @@ async function getHmacKey(secret: string): Promise<CryptoKey> {
     new TextEncoder().encode(secret),
     { name: "HMAC", hash: "SHA-256" },
     false,
-    ["verify"]
+    ["verify", "sign"]
   );
   return _cachedHmacKey;
 }
@@ -84,12 +112,177 @@ async function verifyToken(token: string, secret: string, expectedKind: string):
   return payload;
 }
 
+async function verifySignedSyncRequest(
+  secret: string,
+  method: string,
+  path: string,
+  bodyStr: string,
+  ts: string,
+  sigHex: string
+): Promise<boolean> {
+  if (!secret || !ts || !sigHex) return false;
+  const tsNum = Number(ts);
+  if (!Number.isFinite(tsNum) || Math.abs(Math.floor(Date.now() / 1000) - tsNum) > SYNC_MAX_AGE_SEC) {
+    return false;
+  }
+  const sigBytes = hexToBytes(sigHex);
+  if (!sigBytes) return false;
+  const key = await getHmacKey(secret);
+  const msg = `${ts}\n${method.toUpperCase()} ${path}\n${bodyStr}`;
+  return await crypto.subtle.verify("HMAC", key, sigBytes, new TextEncoder().encode(msg));
+}
+
+function getLocationHint(env: Env): DurableObjectLocationHint {
+  return ((env.DO_LOCATION_HINT || "apac").trim() || "apac") as DurableObjectLocationHint;
+}
+
+function getConfigHubStub(env: Env): DurableObjectStub<TgStreamDO> {
+  const id = env.TG_STREAM_DO.idFromName("tg-config-hub");
+  return env.TG_STREAM_DO.get(id, { locationHint: getLocationHint(env) });
+}
+
+function envFallbackBotConfig(env: Env): ResolvedBotConfig {
+  const apiId = Number(env.TG_API_ID || 0);
+  const apiHash = String(env.TG_API_HASH || "").trim();
+  const bots = String(env.TG_BOT_TOKENS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((t) => t.includes(":"));
+  return {
+    apiId,
+    apiHash,
+    bots,
+    source: apiId && apiHash && bots.length > 0 ? "env" : "none",
+  };
+}
+
+async function resolveBotConfig(env: Env, forceRefresh = false): Promise<ResolvedBotConfig> {
+  const now = Date.now();
+  if (!forceRefresh && _cachedBotCfg && now < _cachedBotCfg.expiresAt) {
+    return _cachedBotCfg.cfg;
+  }
+
+  const fallback = envFallbackBotConfig(env);
+  try {
+    const hub = getConfigHubStub(env);
+    const resp = await hub.fetch("https://do.internal/config/get");
+    if (resp.ok) {
+      const synced = (await resp.json()) as SyncedBotConfig | null;
+      if (synced && Array.isArray(synced.bots) && synced.bots.length > 0) {
+        const apiId = Number(synced.apiId || fallback.apiId || 0);
+        const apiHash = String(synced.apiHash || fallback.apiHash || "").trim();
+        if (apiId && apiHash) {
+          const cfg: ResolvedBotConfig = { apiId, apiHash, bots: synced.bots, source: "synced" };
+          _cachedBotCfg = { cfg, expiresAt: now + CFG_CACHE_TTL_MS };
+          return cfg;
+        }
+      }
+    }
+  } catch {}
+
+  // Optional auto-pull from portal /api/cf/config if PORTAL_URL is set and no bots are loaded yet
+  const portalUrl = String(env.PORTAL_URL || "").trim().replace(/\/+$/, "");
+  if (fallback.source === "none" && portalUrl && env.STREAM_SECRET) {
+    try {
+      const ts = String(Math.floor(now / 1000));
+      const key = await getHmacKey(env.STREAM_SECRET);
+      const sigBuf = await crypto.subtle.sign(
+        "HMAC",
+        key,
+        new TextEncoder().encode(`${ts}\nGET /api/cf/config\n`)
+      );
+      const r = await fetch(`${portalUrl}/api/cf/config`, {
+        headers: { "X-CF-Time": ts, "X-CF-Sig": bytesToHex(sigBuf) },
+      });
+      if (r.ok) {
+        const data = (await r.json()) as any;
+        const bots = Array.isArray(data?.bots)
+          ? data.bots.map((t: any) => String(t || "").trim()).filter((t: string) => t.includes(":"))
+          : [];
+        const apiId = Number(data?.api_id || fallback.apiId || 0);
+        const apiHash = String(data?.api_hash || fallback.apiHash || "").trim();
+        if (apiId && apiHash && bots.length > 0) {
+          const hub = getConfigHubStub(env);
+          await hub.fetch("https://do.internal/config/set", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ apiId, apiHash, bots }),
+          });
+          const cfg: ResolvedBotConfig = { apiId, apiHash, bots, source: "synced" };
+          _cachedBotCfg = { cfg, expiresAt: now + CFG_CACHE_TTL_MS };
+          return cfg;
+        }
+      }
+    } catch {}
+  }
+
+  _cachedBotCfg = { cfg: fallback, expiresAt: now + CFG_CACHE_TTL_MS };
+  return fallback;
+}
+
+async function handleApiSync(request: Request, env: Env): Promise<Response> {
+  const secret = String(env.STREAM_SECRET || "");
+  if (!secret) {
+    return new Response(JSON.stringify({ ok: false, error: "STREAM_SECRET missing" }), {
+      status: 500,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  const bodyStr = await request.text();
+  const ts = request.headers.get("X-CF-Time") || "";
+  const sig = request.headers.get("X-CF-Sig") || "";
+  const valid = await verifySignedSyncRequest(secret, "POST", "/api/sync", bodyStr, ts, sig);
+  if (!valid) {
+    return new Response(JSON.stringify({ ok: false, error: "Invalid signature" }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  try {
+    const parsed = JSON.parse(bodyStr || "{}");
+    const apiId = Number(parsed.api_id || env.TG_API_ID || 0);
+    const apiHash = String(parsed.api_hash || env.TG_API_HASH || "").trim();
+    const bots = Array.isArray(parsed.bots)
+      ? Array.from(new Set(parsed.bots.map((t: any) => String(t || "").trim()).filter((t: string) => t.includes(":"))))
+      : [];
+
+    const hub = getConfigHubStub(env);
+    const saveResp = await hub.fetch("https://do.internal/config/set", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ apiId, apiHash, bots }),
+    });
+    if (!saveResp.ok) {
+      return new Response(await saveResp.text(), { status: 500 });
+    }
+
+    _cachedBotCfg = null;
+    const active = await resolveBotConfig(env, true);
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        source: active.source,
+        bot_slots: active.bots.length,
+        has_mtproto: Boolean(active.apiId && active.apiHash && active.bots.length > 0),
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  } catch (err: any) {
+    return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+}
+
 function clampWindowBytes(requested: any, env: Env): number {
-  const maxMb = Math.max(1, Math.min(16, Number(env.MAX_WINDOW_MB || 4)));
+  const maxMb = Math.max(1, Math.min(64, Number(env.MAX_WINDOW_MB || 16)));
   const maxBytes = maxMb * 1024 * 1024;
   const req = Number(requested || DEFAULT_WINDOW_BYTES);
-  if (!Number.isFinite(req) || req <= 0) return DEFAULT_WINDOW_BYTES;
-  return Math.max(512 * 1024, Math.min(maxBytes, Math.floor(req)));
+  if (!Number.isFinite(req) || req <= 0) return maxBytes;
+  return Math.max(1024 * 1024, Math.min(maxBytes, Math.floor(req)));
 }
 
 function parseRange(rangeHeader: string, totalSize: number, windowBytes: number) {
@@ -149,7 +342,212 @@ function parseTgParts(rawParts: any): TgPartTuple[] | undefined {
   return out;
 }
 
-async function handleTgMtproto(request: Request, payload: any, env: Env): Promise<Response> {
+async function fetchDoSliceWithFailover(
+  env: Env,
+  botCfg: ResolvedBotConfig,
+  baseBody: Record<string, any>,
+  sliceStart: number,
+  sliceEnd: number,
+  primaryBotIdx: number,
+  locationHint: DurableObjectLocationHint,
+  signal: AbortSignal
+): Promise<Response> {
+  const slotCount = botCfg.bots.length;
+  const attempts = Math.min(2, slotCount);
+  let lastErr: any = null;
+
+  for (let a = 0; a < attempts; a++) {
+    const botIndex = (primaryBotIdx + a) % slotCount;
+    const doId = env.TG_STREAM_DO.idFromName(`tg-bot-v2-${botIndex}`);
+    const stub = env.TG_STREAM_DO.get(doId, { locationHint });
+
+    try {
+      const resp = await stub.fetch("https://do.internal/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal,
+        body: JSON.stringify({
+          ...baseBody,
+          botIndex,
+          apiId: botCfg.apiId,
+          apiHash: botCfg.apiHash,
+          botToken: botCfg.bots[botIndex],
+          start: sliceStart,
+          end: sliceEnd,
+          status: 206,
+        }),
+      });
+      if (resp.status === 200 || resp.status === 206) {
+        return resp;
+      }
+      const errTxt = await resp.text().catch(() => "");
+      lastErr = new Error(`DO slot ${botIndex} HTTP ${resp.status}: ${errTxt.slice(0, 120)}`);
+    } catch (err) {
+      if (signal.aborted) throw err;
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error("All parallel bot DO slots failed.");
+}
+
+function buildParallelTgResponse(
+  env: Env,
+  botCfg: ResolvedBotConfig,
+  baseBody: Record<string, any>,
+  start: number,
+  end: number,
+  totalSize: number,
+  locationHint: DurableObjectLocationHint,
+  status: 200 | 206,
+  windowIdx: number
+): Response {
+  const slotCount = botCfg.bots.length;
+  const expectedLen = end - start + 1;
+  const maxBots = Math.max(1, Math.min(4, Number(env.PARALLEL_BOTS || 4)));
+  const concurrency = Math.min(maxBots, slotCount);
+
+  const rawSlice = Math.ceil(expectedLen / concurrency);
+  const alignedSlice = Math.ceil(rawSlice / MIN_SLICE_BYTES) * MIN_SLICE_BYTES;
+  const sliceBytes = Math.max(MIN_SLICE_BYTES, Math.min(MAX_SLICE_BYTES, alignedSlice));
+
+  const slices: Array<{ start: number; end: number; expected: number }> = [];
+  for (let pos = start; pos <= end; pos += sliceBytes) {
+    const sEnd = Math.min(end, pos + sliceBytes - 1);
+    slices.push({ start: pos, end: sEnd, expected: sEnd - pos + 1 });
+  }
+
+  const abortCtrl = new AbortController();
+  const baseBotOffset = (Math.abs(Number(baseBody.messageId || 0)) + windowIdx * concurrency) % slotCount;
+
+  const inFlight = new Map<number, Promise<Response | Uint8Array>>();
+  let nextToLaunch = 0;
+  let currentIdx = 0;
+  let currentReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+
+  const launchAhead = () => {
+    while (
+      !abortCtrl.signal.aborted &&
+      nextToLaunch < slices.length &&
+      nextToLaunch < currentIdx + concurrency
+    ) {
+      const idx = nextToLaunch++;
+      const sl = slices[idx];
+      const botIdx = (baseBotOffset + idx) % slotCount;
+
+      const p: Promise<Response | Uint8Array> = (async () => {
+        const resp = await fetchDoSliceWithFailover(
+          env,
+          botCfg,
+          baseBody,
+          sl.start,
+          sl.end,
+          botIdx,
+          locationHint,
+          abortCtrl.signal
+        );
+        if (idx === 0) return resp;
+        const buf = new Uint8Array(await resp.arrayBuffer());
+        if (buf.byteLength !== sl.expected) {
+          throw new Error(`Short slice ${idx}: got ${buf.byteLength}, expected ${sl.expected}`);
+        }
+        return buf;
+      })();
+
+      p.catch(() => {});
+      inFlight.set(idx, p);
+    }
+  };
+
+  const bodyStream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        launchAhead();
+
+        while (!abortCtrl.signal.aborted) {
+          if (currentReader) {
+            const { done, value } = await currentReader.read();
+            if (!done && value) {
+              controller.enqueue(value);
+              return;
+            }
+            currentReader.releaseLock();
+            currentReader = null;
+            inFlight.delete(currentIdx);
+            currentIdx += 1;
+            launchAhead();
+            continue;
+          }
+
+          if (currentIdx >= slices.length) {
+            controller.close();
+            return;
+          }
+
+          const ready = await inFlight.get(currentIdx)!;
+          if (abortCtrl.signal.aborted) {
+            if (ready instanceof Response) ready.body?.cancel().catch(() => {});
+            controller.close();
+            return;
+          }
+
+          if (ready instanceof Response) {
+            if (!ready.body) throw new Error("Empty DO stream body.");
+            currentReader = ready.body.getReader();
+            continue;
+          }
+
+          inFlight.delete(currentIdx);
+          currentIdx += 1;
+          launchAhead();
+          controller.enqueue(ready);
+          return;
+        }
+      } catch (err) {
+        abortCtrl.abort();
+        if (currentReader) {
+          currentReader.cancel().catch(() => {});
+          currentReader = null;
+        }
+        controller.error(err);
+      }
+    },
+    cancel() {
+      abortCtrl.abort();
+      if (currentReader) {
+        currentReader.cancel().catch(() => {});
+        currentReader = null;
+      }
+      for (const p of inFlight.values()) {
+        p.then((r) => {
+          if (r instanceof Response) r.body?.cancel().catch(() => {});
+        }).catch(() => {});
+      }
+      inFlight.clear();
+    },
+  });
+
+  const headers: Record<string, string> = {
+    "Content-Type": baseBody.mime || "application/octet-stream",
+    "Accept-Ranges": "bytes",
+    "Content-Length": String(expectedLen),
+    "Cache-Control": "private, max-age=3600",
+    "X-Destiny-Parallel": `${concurrency}x${Math.round(sliceBytes / (1024 * 1024))}MB`,
+  };
+  if (status === 206) {
+    headers["Content-Range"] = `bytes ${start}-${end}/${totalSize}`;
+  }
+  const cd = contentDispositionHeader(baseBody.filename || "");
+  if (cd) headers["Content-Disposition"] = cd;
+
+  return new Response(bodyStream, { status, headers: corsHeaders(headers) });
+}
+
+async function handleTgMtproto(
+  request: Request,
+  payload: any,
+  env: Env,
+  ctx: ExecutionContext
+): Promise<Response> {
   const chatId = payload.cid;
   const messageId = Number(payload.mid || 0);
   const totalSize = Number(payload.s || 0);
@@ -171,21 +569,20 @@ async function handleTgMtproto(request: Request, payload: any, env: Env): Promis
     return new Response("Missing compressed size for DEFLATE entry.", { status: 400, headers: corsHeaders() });
   }
 
-  // For DEFLATE (method 8), do NOT clamp open-ended Range requests to 4 MB so players inflate once
   const windowBytes = compMethod === 8 ? 0 : clampWindowBytes(payload.w, env);
   const rangeHdr = request.headers.get("Range") || "";
   const parsed = rangeHdr ? parseRange(rangeHdr, totalSize, windowBytes) : null;
 
-  // Non-Range GET streams the complete file (0..totalSize-1) so downloads/audio players never truncate
   const start = parsed ? parsed.start : 0;
   const end = parsed ? parsed.end : totalSize - 1;
+  const expectedLen = end - start + 1;
   const status: 200 | 206 = parsed ? 206 : 200;
 
   if (request.method === "HEAD") {
     const h: Record<string, string> = {
       "Content-Type": payload.m || "application/octet-stream",
       "Accept-Ranges": "bytes",
-      "Content-Length": String(parsed ? parsed.length : totalSize),
+      "Content-Length": String(expectedLen),
     };
     if (parsed) h["Content-Range"] = `bytes ${parsed.start}-${parsed.end}/${totalSize}`;
     const cd = contentDispositionHeader(payload.n || "");
@@ -193,18 +590,76 @@ async function handleTgMtproto(request: Request, payload: any, env: Env): Promis
     return new Response(null, { status, headers: corsHeaders(h) });
   }
 
-  // Pin each file's requests to a consistent bot Durable Object slot
-  const botTokens = String(env.TG_BOT_TOKENS || "").split(",").map((s) => s.trim()).filter(Boolean);
-  const slotCount = Math.max(1, botTokens.length);
-  const botIndex = Math.abs(messageId) % slotCount;
-  const doId = env.TG_STREAM_DO.idFromName(`tg-bot-slot-${botIndex}`);
-  const stub = env.TG_STREAM_DO.get(doId);
+  // 1. Cloudflare Edge Cache for small probes (MKV header / MP4 moov / tail Cues <= 1 MB)
+  const isCacheableProbe = compMethod === 0 && expectedLen <= EDGE_CACHE_MAX_BYTES;
+  const cache = (caches as any).default as Cache | undefined;
+  let cacheKey: Request | null = null;
+  if (isCacheableProbe && cache) {
+    const keyUrl = `https://edge-cache.destiny.internal/tg/${encodeURIComponent(String(chatId))}/${messageId}/${innerOffset}/${start}-${end}`;
+    cacheKey = new Request(keyUrl, { method: "GET" });
+    const hit = await cache.match(cacheKey);
+    if (hit) {
+      const hitHeaders = new Headers(hit.headers);
+      hitHeaders.set("X-Destiny-Cache", "HIT");
+      return new Response(hit.body, { status, headers: hitHeaders });
+    }
+  }
 
-  return await stub.fetch("https://do.internal/stream", {
+  const botCfg = await resolveBotConfig(env);
+  if (!botCfg.apiId || !botCfg.apiHash || botCfg.bots.length === 0) {
+    return new Response("Worker MTProto bots not configured (set secrets or click Sync Bots).", {
+      status: 503,
+      headers: corsHeaders(),
+    });
+  }
+
+  const slotCount = botCfg.bots.length;
+  const windowIdx = windowBytes > 0 ? Math.floor(start / windowBytes) : 0;
+  const locationHint = getLocationHint(env);
+
+  // 2. Parallel multi-bot streaming (raw / splits / STORED ZIPs between 2 MB and 500 MB)
+  if (
+    compMethod === 0 &&
+    slotCount > 1 &&
+    expectedLen >= 2 * 1024 * 1024 &&
+    expectedLen <= MAX_PARALLEL_RANGE_BYTES
+  ) {
+    return buildParallelTgResponse(
+      env,
+      botCfg,
+      {
+        chatId,
+        messageId,
+        totalSize,
+        innerOffset,
+        parts,
+        compMethod,
+        compSize,
+        mime: payload.m || "",
+        filename: payload.n || "",
+      },
+      start,
+      end,
+      totalSize,
+      locationHint,
+      status,
+      windowIdx
+    );
+  }
+
+  // 3. Single-DO path (small probes, DEFLATE ZIPs, >500 MB non-Range downloads, or 1-bot setups)
+  const botIndex = (Math.abs(messageId) + windowIdx) % slotCount;
+  const doId = env.TG_STREAM_DO.idFromName(`tg-bot-v2-${botIndex}`);
+  const stub = env.TG_STREAM_DO.get(doId, { locationHint });
+
+  const doResp = await stub.fetch("https://do.internal/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       botIndex,
+      apiId: botCfg.apiId,
+      apiHash: botCfg.apiHash,
+      botToken: botCfg.bots[botIndex],
       chatId,
       messageId,
       start,
@@ -219,6 +674,20 @@ async function handleTgMtproto(request: Request, payload: any, env: Env): Promis
       status,
     }),
   });
+
+  if (isCacheableProbe && cache && cacheKey && (doResp.status === 200 || doResp.status === 206)) {
+    const [forClient, forCache] = doResp.body ? doResp.body.tee() : [null, null];
+    if (forCache) {
+      const cacheHeaders = new Headers(doResp.headers);
+      cacheHeaders.set("Cache-Control", "public, max-age=86400");
+      ctx.waitUntil(cache.put(cacheKey, new Response(forCache, { status: 200, headers: cacheHeaders })));
+    }
+    const clientHeaders = new Headers(doResp.headers);
+    clientHeaders.set("X-Destiny-Cache", "MISS");
+    return new Response(forClient, { status: doResp.status, headers: clientHeaders });
+  }
+
+  return doResp;
 }
 
 async function handleImg(request: Request, payload: any, _ctx: ExecutionContext): Promise<Response> {
@@ -354,15 +823,21 @@ async function handleVmap(request: Request, payload: any, env: Env): Promise<Res
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: corsHeaders() });
     }
+
+    // Signed Admin Panel bot sync endpoint (matches worker_pool.py sync_workers)
+    if (path === "/api/sync" && request.method === "POST") {
+      return await handleApiSync(request, env);
+    }
+
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response("Method not allowed.", { status: 405, headers: corsHeaders() });
     }
-
-    const url = new URL(request.url);
-    const path = url.pathname.replace(/\/+$/, "") || "/";
 
     if (path === "/" || path === "/health") {
       const today = utcDayNow();
@@ -370,18 +845,23 @@ export default {
         _isolateUtcDay = today;
         _isolateReqCount = 0;
       }
-      const botCount = String(env.TG_BOT_TOKENS || "").split(",").filter((s) => s.trim()).length;
+      const botCfg = await resolveBotConfig(env);
+      const botCount = botCfg.bots.length;
+      const maxParallel = Math.max(1, Math.min(4, Number(env.PARALLEL_BOTS || 4)));
       return new Response(
         JSON.stringify({
           ok: true,
           service: "destiny-edge-worker",
           mode: "mtproto-sqlite-do",
           version: WORKER_VERSION,
+          config_source: botCfg.source,
           supports_zip_split: true,
+          parallel_bots: botCount > 0 ? Math.min(maxParallel, botCount) : 0,
+          max_window_mb: Math.max(1, Math.min(64, Number(env.MAX_WINDOW_MB || 16))),
           utc_day: today,
           requests: _isolateReqCount,
           has_secret: Boolean(env.STREAM_SECRET),
-          has_mtproto: Boolean(env.TG_API_ID && env.TG_API_HASH && botCount > 0),
+          has_mtproto: Boolean(botCfg.apiId && botCfg.apiHash && botCount > 0),
           bot_slots: botCount,
           quota_exceeded: false,
         }),
@@ -405,7 +885,7 @@ export default {
       if (kind === "img") return await handleImg(request, payload, ctx);
       if (kind === "http") return await handleHttp(request, payload, env);
       if (kind === "vmap") return await handleVmap(request, payload, env);
-      if (kind === "tg") return await handleTgMtproto(request, payload, env);
+      if (kind === "tg") return await handleTgMtproto(request, payload, env, ctx);
       return new Response("Not found.", { status: 404, headers: corsHeaders() });
     } catch (err: any) {
       return new Response(err?.msg || "Worker error.", {
