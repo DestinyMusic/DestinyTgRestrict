@@ -458,15 +458,31 @@ class WorkerPoolManager:
                 return w
         return None
 
+    async def resolve_worker_bots(self, worker: dict) -> list[str]:
+        bots = _clean_bot_tokens(worker.get("bot_tokens") or [])
+        if bots or self._db is None:
+            return bots
+        cursor = self._db.col.find({"$or": [
+            {"stream_tokens": {"$exists": True, "$ne": []}},
+            {"bot_tokens": {"$exists": True, "$ne": []}},
+        ]})
+        collected = []
+        async for doc in cursor:
+            collected.extend(doc.get("stream_tokens") or doc.get("bot_tokens") or [])
+        return _clean_bot_tokens(collected)
+
     async def sync_workers(self, worker_id: Optional[str] = None) -> tuple[int, list[str], dict]:
-        """Pushes signed api_id, api_hash, and dedicated bot_tokens to Worker(s) via POST /api/sync."""
+        """Pushes signed api_id, api_hash, and bot_tokens (or stream_tokens fallback) via POST /api/sync."""
         api_id, api_hash = 0, ""
-        try:
-            import config as _cfg_mod
-            api_id = int(getattr(_cfg_mod, "API_ID", 0) or 0)
-            api_hash = str(getattr(_cfg_mod, "API_HASH", "") or "").strip()
-        except Exception:
-            pass
+        for mod_name in ("config", "core.config"):
+            if api_id and api_hash:
+                break
+            try:
+                _cfg_mod = __import__(mod_name, fromlist=["API_ID", "API_HASH"])
+                api_id = api_id or int(getattr(_cfg_mod, "API_ID", 0) or 0)
+                api_hash = api_hash or str(getattr(_cfg_mod, "API_HASH", "") or "").strip()
+            except Exception:
+                pass
         api_id = api_id or int(os.environ.get("API_ID") or 0)
         api_hash = api_hash or str(os.environ.get("API_HASH") or "").strip()
 
@@ -481,7 +497,7 @@ class WorkerPoolManager:
             for w in targets:
                 if not w.get("enabled") and not worker_id:
                     continue
-                bots = _clean_bot_tokens(w.get("bot_tokens") or [])
+                bots = await self.resolve_worker_bots(w)
                 body_str = json.dumps(
                     {"api_id": api_id, "api_hash": api_hash, "bots": bots},
                     separators=(",", ":"),
