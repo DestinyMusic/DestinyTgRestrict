@@ -14,6 +14,6 @@ new_sqlite_classes = ["TgStreamDO"]
 
 [vars]
 MAX_WINDOW_MB = "16"
-TG_CHUNK_KB = "512"
+TG_CHUNK_KB = "1024"
 DO_LOCATION_HINT = "apac"
 PARALLEL_BOTS = "1"
