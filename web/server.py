@@ -27,6 +27,7 @@ PUBLIC_AUTH_PATHS = {
     "/api/auth/forgot",
     "/api/auth/reset",
     "/api/i18n/translate",
+    "/api/cf/config",
 }
 API_SUCCESS_LOG_PATHS = {
     "/api/auth/login", "/api/auth/reset", "/api/auth/logout", "/api/auth/password",
@@ -39,13 +40,10 @@ API_SUCCESS_LOG_PATHS = {
     "/api/admin/users/add", "/api/admin/users/remove",
     "/api/admin/update", "/api/admin/update/config", "/api/admin/restart",
     "/api/cookies/upload", "/api/cookies/delete", "/api/topics", "/api/chats",
-    "/api/admin/tunnel/toggle", "/api/admin/tunnel/config",
-    "/api/admin/tunnel/url", "/api/admin/tunnel/restart",
-    "/api/admin/tunnel/install",
     "/api/admin/workers/toggle", "/api/admin/workers/config",
     "/api/admin/workers/add", "/api/admin/workers/update",
     "/api/admin/workers/remove", "/api/admin/workers/refresh",
-    "/api/admin/workers/select",
+    "/api/admin/workers/select", "/api/admin/workers/sync",
 }
 
 # 🟢 CRITICAL IMPORTS ADDED HERE TO PREVENT CRASHES
@@ -4435,9 +4433,6 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
                 await stop_music_scan(preserve_resume=True)
             if "stop_video_scan" in globals() and VIDEO_STATE.get("scanning"):
                 await stop_video_scan(preserve_resume=True)
-            tm = getattr(builtins, "TUNNEL_MANAGER", None)
-            if tm is not None:
-                await asyncio.wait_for(tm.stop(), timeout=6.0)
             wp = getattr(builtins, "WORKER_POOL", None)
             if wp is not None:
                 await asyncio.wait_for(wp.stop(), timeout=3.0)
@@ -4535,105 +4530,6 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
     app_web.router.add_post("/api/admin/update/config", _api_admin_update_config)
     app_web.router.add_post("/api/admin/update", _api_admin_update_run)
     app_web.router.add_post("/api/admin/restart", _api_admin_restart)
-
-    # ==========================================================================
-    # --- HTTPS TUNNEL & MULTI-PROXY MANAGER API (ADMIN ONLY) ---
-    # ==========================================================================
-    from tunnel_manager import TUNNEL_MANAGER
-
-    async def _api_admin_tunnel_status(request):
-        uid = request["authenticated_user_id"]
-        if not await db.is_user_admin(uid):
-            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
-        return web.json_response({"status": "success", "tunnel": TUNNEL_MANAGER.get_status(request=request)})
-
-    async def _api_admin_tunnel_toggle(request):
-        uid = request["authenticated_user_id"]
-        if not await db.is_user_admin(uid):
-            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
-        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
-        try:
-            state = await TUNNEL_MANAGER.set_enabled(
-                enabled=bool(data.get("enabled")),
-                provider=data.get("provider"),
-            )
-            msg = f"Tunnel ON ({state['provider']})" if state["enabled"] else "Tunnel OFF — reverted to server URL."
-            if state["status"] == "error" and state.get("last_error"):
-                return web.json_response({"status": "error", "message": state["last_error"], "tunnel": state}, status=400)
-            return web.json_response({"status": "success", "message": msg, "tunnel": state})
-        except ValueError as exc:
-            return web.json_response({"status": "error", "message": str(exc)}, status=400)
-        except Exception as exc:
-            return web.json_response({"status": "error", "message": str(exc)}, status=500)
-
-    async def _api_admin_tunnel_config(request):
-        uid = request["authenticated_user_id"]
-        if not await db.is_user_admin(uid):
-            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
-        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
-        try:
-            state = await TUNNEL_MANAGER.update_config(data)
-            if state["enabled"] and state["status"] == "error" and state.get("last_error"):
-                return web.json_response({"status": "error", "message": state["last_error"], "tunnel": state}, status=400)
-            return web.json_response({"status": "success", "message": "Tunnel settings saved & applied.", "tunnel": state})
-        except ValueError as exc:
-            return web.json_response({"status": "error", "message": str(exc)}, status=400)
-        except Exception as exc:
-            return web.json_response({"status": "error", "message": str(exc)}, status=500)
-
-    async def _api_admin_tunnel_change_url(request):
-        uid = request["authenticated_user_id"]
-        if not await db.is_user_admin(uid):
-            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
-        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
-        try:
-            state = await TUNNEL_MANAGER.change_url(
-                provider=data.get("provider"),
-                raw_url=str(data.get("url") or ""),
-            )
-            return web.json_response({"status": "success", "message": "Tunnel URL updated.", "tunnel": state})
-        except ValueError as exc:
-            return web.json_response({"status": "error", "message": str(exc)}, status=400)
-        except Exception as exc:
-            return web.json_response({"status": "error", "message": str(exc)}, status=500)
-
-    async def _api_admin_tunnel_restart(request):
-        uid = request["authenticated_user_id"]
-        if not await db.is_user_admin(uid):
-            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
-        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
-        try:
-            state = await TUNNEL_MANAGER.restart(clear_override=bool(data.get("clear_override", False)))
-            if state["status"] == "error" and state.get("last_error"):
-                return web.json_response({"status": "error", "message": state["last_error"], "tunnel": state}, status=400)
-            return web.json_response({"status": "success", "message": "Tunnel restarted with fresh URL.", "tunnel": state})
-        except Exception as exc:
-            return web.json_response({"status": "error", "message": str(exc)}, status=500)
-
-    async def _api_admin_tunnel_install(request):
-        uid = request["authenticated_user_id"]
-        if not await db.is_user_admin(uid):
-            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
-        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
-        tool = str(data.get("tool") or "").strip().lower()
-        if tool not in ("cloudflared", "ngrok"):
-            return web.json_response({"status": "error", "message": "Tool must be cloudflared or ngrok."}, status=400)
-        try:
-            bin_path = await TUNNEL_MANAGER.ensure_binary(tool)
-            return web.json_response({
-                "status": "success",
-                "message": f"Installed {tool} at {bin_path}",
-                "tunnel": TUNNEL_MANAGER.get_status(request=request),
-            })
-        except Exception as exc:
-            return web.json_response({"status": "error", "message": str(exc)}, status=400)
-
-    app_web.router.add_get("/api/admin/tunnel/status", _api_admin_tunnel_status)
-    app_web.router.add_post("/api/admin/tunnel/toggle", _api_admin_tunnel_toggle)
-    app_web.router.add_post("/api/admin/tunnel/config", _api_admin_tunnel_config)
-    app_web.router.add_post("/api/admin/tunnel/url", _api_admin_tunnel_change_url)
-    app_web.router.add_post("/api/admin/tunnel/restart", _api_admin_tunnel_restart)
-    app_web.router.add_post("/api/admin/tunnel/install", _api_admin_tunnel_install)
 
     # ==========================================================================
     # --- MULTI-WORKER POOL & LIVE QUOTA API (ADMIN ONLY) ---
@@ -4763,9 +4659,41 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
         except Exception as exc:
             return web.json_response({"status": "error", "message": str(exc)}, status=500)
 
+    async def _api_admin_workers_sync(request):
+        uid = request["authenticated_user_id"]
+        if not await db.is_user_admin(uid):
+            return web.json_response({"status": "error", "message": "Unauthorized"}, status=403)
+        data = request.get("json_payload") or (await request.json() if request.body_exists else {})
+        worker_id = str(data.get("worker_id") or "").strip() or None
+        try:
+            synced, errors, pool = await WORKER_POOL.sync_workers(worker_id=worker_id)
+            if errors and not synced:
+                return web.json_response({"status": "error", "message": "; ".join(errors), "pool": pool}, status=400)
+            msg = f"Synced bot config to {synced} worker(s)." + (f" Warnings: {'; '.join(errors)}" if errors else "")
+            return web.json_response({"status": "success", "message": msg, "pool": pool})
+        except Exception as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=500)
+
+    async def _api_cf_worker_config(request):
+        """HMAC-verified endpoint (like Telegram-Stremio /api/cf/config) so Workers pull dedicated bot tokens."""
+        body = await request.read()
+        ts = request.headers.get("X-CF-Time", "")
+        sig = request.headers.get("X-CF-Sig", "")
+        worker = WORKER_POOL.verify_worker_callback(request.method, request.path, body, ts, sig)
+        if not worker:
+            return web.json_response({"error": "Invalid signature"}, status=401)
+        bots = [t.strip() for t in (worker.get("bot_tokens") or []) if ":" in str(t)]
+        return web.json_response({
+            "api_id": int(API_ID),
+            "api_hash": str(API_HASH),
+            "bots": list(dict.fromkeys(bots)),
+        })
+
     app_web.router.add_post("/api/admin/workers/remove", _api_admin_workers_remove)
     app_web.router.add_post("/api/admin/workers/refresh", _api_admin_workers_refresh)
     app_web.router.add_post("/api/admin/workers/select", _api_admin_workers_select)
+    app_web.router.add_post("/api/admin/workers/sync", _api_admin_workers_sync)
+    app_web.router.add_get("/api/cf/config", _api_cf_worker_config)
 
     # Stop Media Task API
     async def _api_kill_stream(request):
@@ -4807,12 +4735,8 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
     await site.start()
     logger.info(f"🌐 Full-Stack Destiny TG Portal started on port {PORT}...")
 
-    # Auto-restore saved HTTPS tunnel & Multi-Worker pool in background (never blocks web boot)
+    # Auto-restore saved Multi-Worker pool in background (never blocks web boot)
     async def _boot_saved_network_managers():
-        try:
-            await TUNNEL_MANAGER.init_and_boot(db=db, port=PORT)
-        except Exception as exc:
-            logger.warning(f"[Tunnel] Boot warning: {exc}")
         try:
             await WORKER_POOL.init_and_boot(db=db)
         except Exception as exc:
