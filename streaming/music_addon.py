@@ -2032,6 +2032,38 @@ def _music_search_tracks(q, prefers_atmos=False, target_dur=None):
     return [t for _, t in scored], scored
 
 
+def _music_direct_worker_url(track, count_dispatch: bool = False, ttl: int = 172800):
+    if not track or int(track.get("sizeBytes") or 0) <= 0:
+        return None
+    wp = globals().get("WORKER_POOL") or getattr(__import__("builtins"), "WORKER_POOL", None)
+    if wp is None:
+        return None
+    try:
+        tid = str(track["id"])
+        is_atmos = bool(track.get("isAtmos")) or track.get("format") == "eac3-joc"
+        content_type = (
+            "audio/mp4"
+            if is_atmos
+            else (track.get("mimeType") or ("audio/flac" if track.get("format") == "flac" else "application/octet-stream"))
+        )
+        return wp.build_tg_stream_url(
+            chat_id=int(track["chat_id"]),
+            message_id=int(track["msg_id"]),
+            file_size=int(track["sizeBytes"]),
+            filename=track.get("fileName") or f"{tid}.flac",
+            mime=content_type,
+            feature="music",
+            ttl=ttl,
+            count_dispatch=count_dispatch,
+            parts=track.get("zip_parts"),
+            inner_offset=int(track.get("zip_data_offset") or 0),
+            compression_method=int(track.get("zip_method") or 0),
+            comp_size=int(track.get("zip_comp_size") or 0),
+        )
+    except Exception:
+        return None
+
+
 def _music_format_track_for_client(t, base_url):
     is_atmos = bool(t.get("isAtmos"))
     fmt = (t.get("format") or "").lower()
@@ -2043,6 +2075,7 @@ def _music_format_track_for_client(t, base_url):
     )
     tier = "DOLBY_ATMOS" if is_atmos else ("HI_RES" if is_hires else ("LOSSLESS" if is_lossless else "HIGH"))
     tid = str(t["id"])
+    direct_audio = _music_direct_worker_url(t, count_dispatch=False) or f"{base_url}/audio/{tid}"
     payload = {
         "id": tid,
         "title": t.get("title") or "Untitled",
@@ -2056,10 +2089,10 @@ def _music_format_track_for_client(t, base_url):
         "sampleRate": t.get("sampleRate") or (96000 if is_hires else 44100),
         "audioModes": ["DOLBY_ATMOS"] if is_atmos else ["STEREO"],
         "stream": f"{base_url}/stream/{tid}",
-        "streamURL": f"{base_url}/audio/{tid}",
-        "streamUrl": f"{base_url}/audio/{tid}",
-        "audio": f"{base_url}/audio/{tid}",
-        "audioUrl": f"{base_url}/audio/{tid}",
+        "streamURL": direct_audio,
+        "streamUrl": direct_audio,
+        "audio": direct_audio,
+        "audioUrl": direct_audio,
     }
     if t.get("duration"):
         payload["duration"] = round(t["duration"])
@@ -3343,12 +3376,6 @@ def _music_check_subsonic_auth(request, params=None) -> bool:
 
 
 def _music_root_url(request):
-    import builtins
-    tm = getattr(builtins, "TUNNEL_MANAGER", None)
-    if tm is not None and tm._cfg.get("enabled") and tm._cfg.get("auto_sync_media", True):
-        tunnel_url = (tm.get_effective_url(request=request) or "").strip().rstrip("/")
-        if tunnel_url:
-            return f"{tunnel_url}/music"
     cfg = MUSIC_STATE.get("config") or {}
     pub = (cfg.get("public_url") or os.environ.get("MUSIC_PUBLIC_URL") or "").strip().rstrip("/")
     if not pub:
@@ -3496,7 +3523,9 @@ async def _music_stream_meta_handler(request):
     if not track:
         return web.json_response({"error": "Track not found"}, status=404, headers=_music_cors_headers())
 
-    asyncio.create_task(_music_prewarm_preamble(tid))
+    direct_worker_url = _music_direct_worker_url(track, count_dispatch=True)
+    if not direct_worker_url:
+        asyncio.create_task(_music_prewarm_preamble(tid))
     base = _music_base_url(request)
     is_atmos = bool(track.get("isAtmos"))
     fmt = (track.get("format") or "flac").lower()
@@ -3509,7 +3538,7 @@ async def _music_stream_meta_handler(request):
     tier = "DOLBY_ATMOS" if is_atmos else ("HI_RES" if is_hires else ("LOSSLESS" if is_lossless else "HIGH"))
     return web.json_response(
         {
-            "url": f"{base}/audio/{tid}",
+            "url": direct_worker_url or f"{base}/audio/{tid}",
             "format": "eac3-joc" if is_atmos else fmt,
             "codec": "eac3-joc" if is_atmos else fmt,
             "container": "mp4" if is_atmos else fmt,
@@ -3660,32 +3689,7 @@ async def _music_stream_audio(track_id, request):
     if request.method == "HEAD":
         return web.Response(status=206 if is_range else 200, headers=resp_headers)
 
-    # Offload Telegram audio (single, .001 splits, STORED & DEFLATE .zip/.zip.001) to Cloudflare MTProto
-    if request.query.get("no_worker") != "1":
-        wp = globals().get("WORKER_POOL") or getattr(__import__("builtins"), "WORKER_POOL", None)
-        if wp is not None:
-            try:
-                worker_url = wp.build_tg_stream_url(
-                    chat_id=chat_id,
-                    message_id=msg_id,
-                    file_size=total_size,
-                    filename=track.get("fileName") or f"{tid}.flac",
-                    mime=content_type,
-                    feature="music",
-                    count_dispatch=(not is_range or start == 0),
-                    parts=track.get("zip_parts"),
-                    inner_offset=zip_offset,
-                    compression_method=int(track.get("zip_method") or 0),
-                    comp_size=int(track.get("zip_comp_size") or 0),
-                )
-                if worker_url:
-                    return web.Response(
-                        status=302,
-                        headers=_music_cors_headers({"Location": worker_url, "Cache-Control": "no-store"}),
-                    )
-            except Exception as exc:
-                logger.debug(f"[MusicAddon] Worker offload fallback for {tid}: {exc}")
-
+    # 1. Instant RAM cache hits FIRST (avoids cold Worker handshakes on tag/tail probes)
     tag_buf = MUSIC_TAG_SLICE_CACHE.get(tid)
     if tag_buf and start + bytes_needed <= len(tag_buf):
         return web.Response(status=206 if is_range else 200, body=tag_buf[start:start + bytes_needed], headers=resp_headers)
@@ -3700,6 +3704,15 @@ async def _music_stream_audio(track_id, request):
     preamble = MUSIC_FAST_START_CACHE.get(tid)
     if preamble and start < len(preamble) and (start + bytes_needed) <= len(preamble):
         return web.Response(status=206 if is_range else 200, body=preamble[start:start + bytes_needed], headers=resp_headers)
+
+    # 2. Offload Telegram audio (single, .001 splits, STORED & DEFLATE .zip/.zip.001) to Cloudflare MTProto
+    if request.query.get("no_worker") != "1":
+        worker_url = _music_direct_worker_url(track, count_dispatch=(not is_range or start == 0))
+        if worker_url:
+            return web.Response(
+                status=302,
+                headers=_music_cors_headers({"Location": worker_url, "Cache-Control": "no-store"}),
+            )
 
     # Only cancel background prewarm when the real playback stream takes over the front of the file
     if start < MUSIC_FAST_START_BYTES and bytes_needed > MUSIC_TAG_SLICE_BYTES:
