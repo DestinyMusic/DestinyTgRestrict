@@ -390,7 +390,11 @@ class WorkerPoolManager:
         except Exception as exc:
             logger.debug(f"[WorkerPool] CF GraphQL sync warning for {wid}: {exc}")
 
-    async def refresh_all_telemetry(self, worker_id: Optional[str] = None) -> dict:
+    async def refresh_all_telemetry(
+        self,
+        worker_id: Optional[str] = None,
+        _allow_auto_sync: bool = True,
+    ) -> dict:
         workers = list(self._cfg.get("workers") or [])
         if worker_id:
             workers = [w for w in workers if w["id"] == worker_id]
@@ -409,6 +413,24 @@ class WorkerPoolManager:
                     tasks.append(self._fetch_cf_graphql_usage(session, w))
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
+
+        if _allow_auto_sync:
+            to_sync = []
+            for w in workers:
+                if not w.get("enabled"):
+                    continue
+                rt = self._get_rt(w["id"])
+                if not rt.get("healthy"):
+                    continue
+                expected_bots = await self.resolve_worker_bots(w)
+                if expected_bots and (
+                    int(rt.get("bot_slots") or 0) != len(expected_bots)
+                    or not rt.get("has_mtproto")
+                ):
+                    to_sync.append(w["id"])
+            for wid in to_sync:
+                await self.sync_workers(worker_id=wid)
+
         return self.get_status()
 
     # ------------------------------------------------------------------
@@ -544,7 +566,7 @@ class WorkerPoolManager:
                 except Exception as exc:
                     errors.append(f"{w['name']}: {self._scrub(str(exc))}")
 
-        pool = await self.refresh_all_telemetry(worker_id=worker_id)
+        pool = await self.refresh_all_telemetry(worker_id=worker_id, _allow_auto_sync=False)
         return synced, errors, pool
 
     def pick_worker(
