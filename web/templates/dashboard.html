@@ -1628,7 +1628,7 @@
         html[dir="rtl"] .time-badge,
         html[dir="rtl"] #log-terminal { direction: ltr; unicode-bidi: embed; }
 
-        /* Phase 4B: Tunnel & Multi-Worker Pool Quota Bars */
+        /* Phase 4B: Multi-Worker Pool Quota Bars */
         .wp-bar-track {
             width: 100%; height: 9px; border-radius: 999px; overflow: hidden;
             background: rgba(148, 163, 184, 0.18); margin: 8px 0 6px;
@@ -3534,127 +3534,6 @@
             <div id="view-admin" class="view-section">
                 <div class="section-title">👑 Admin Control Panel</div>
 
-                <!-- 🌐 HTTPS TUNNEL & MULTI-PROXY MANAGER CARD -->
-                <div class="card" style="margin-bottom: 20px; border-color: rgba(16, 185, 129, 0.45);">
-                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px;">
-                        <div>
-                            <h3 style="margin: 0; font-size: 16px; color: var(--text);">🌐 HTTPS Tunnel & Public URL Manager</h3>
-                            <div style="font-size: 11.5px; color: var(--subtext); margin-top: 2px;">Expose your portal via HTTPS, switch tunnel providers, or rotate/override your public URL anytime.</div>
-                        </div>
-                        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                            <div class="srv-status-pill" id="tun-status-pill"><span class="live-dot idle"></span>OFF</div>
-                            <button type="button" class="srv-refresh-btn" onclick="loadAdminTunnelStatus()">🔄 Refresh</button>
-                        </div>
-                    </div>
-
-                    <div class="srv-toggle-list" style="margin-bottom: 14px;">
-                        <label class="srv-toggle-row master">
-                            <div class="srv-toggle-meta">
-                                <div class="srv-toggle-title">Enable HTTPS Tunnel</div>
-                                <div class="srv-toggle-desc" id="tun-mode-desc">Turn ON to route public links through the selected tunnel; turn OFF to revert to your direct server URL.</div>
-                            </div>
-                            <span class="srv-switch"><input type="checkbox" id="tun-enabled-toggle" onchange="adminTunnelToggle(this.checked)"><span class="srv-slider"></span></span>
-                        </label>
-                    </div>
-
-                    <!-- Active Public URL + Change URL / New URL Controls -->
-                    <div class="srv-url-box" style="margin-bottom: 14px;">
-                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 6px;">
-                            <span class="srv-url-label" style="margin: 0;">🔗 Active Public Base URL</span>
-                            <span id="tun-url-source-badge" class="srv-chip info">Direct Server</span>
-                        </div>
-                        <div class="srv-inline-row" style="flex-wrap: wrap;">
-                            <input type="text" id="tun-effective-url" readonly data-no-i18n="1" placeholder="Loading...">
-                            <button type="button" class="primary-btn srv-inline-btn" onclick="copyNetField('tun-effective-url')">📋 Copy</button>
-                            <button type="button" class="srv-cmd-btn accent srv-inline-btn" onclick="adminTunnelRestart(true)" title="Restart tunnel and generate a brand-new URL">🔄 New URL</button>
-                        </div>
-                        <div class="srv-inline-row" style="margin-top: 8px; flex-wrap: wrap;">
-                            <input type="url" id="tun-override-input" data-no-i18n="1" placeholder="Change URL override for selected provider (e.g. https://portal.mydomain.com)">
-                            <button type="button" class="primary-btn srv-inline-btn" style="background: linear-gradient(135deg, #10b981, #059669);" onclick="adminTunnelChangeUrl(false)">✏️ Change URL</button>
-                            <button type="button" class="task-kill srv-inline-btn" onclick="adminTunnelChangeUrl(true)">Clear</button>
-                        </div>
-                    </div>
-
-                    <!-- Provider Selector & Provider-Specific Options -->
-                    <div class="srv-form-grid">
-                        <div class="input-group" style="margin-bottom: 0;">
-                            <label>Tunnel Provider</label>
-                            <select id="tun-provider" onchange="onTunnelProviderChange()">
-                                <option value="cloudflare_quick">☁️ Cloudflare Quick Tunnel (Free, Auto URL)</option>
-                                <option value="cloudflare_named">🔐 Cloudflare Named Tunnel (Custom Domain)</option>
-                                <option value="ngrok">🚇 ngrok (Free/Paid HTTPS)</option>
-                                <option value="tailscale_funnel">🕸️ Tailscale Funnel (*.ts.net)</option>
-                                <option value="custom">🌐 Custom Domain / Reverse Proxy</option>
-                            </select>
-                        </div>
-                        <div class="input-group" id="tun-cf-proto-wrap" style="margin-bottom: 0;">
-                            <label>Cloudflare Protocol</label>
-                            <select id="tun-cf-proto">
-                                <option value="auto">Auto (Recommended)</option>
-                                <option value="http2">HTTP/2 (Firewall Friendly)</option>
-                                <option value="quic">QUIC / UDP (Fastest)</option>
-                            </select>
-                        </div>
-                        <div class="input-group" id="tun-ts-port-wrap" style="display: none; margin-bottom: 0;">
-                            <label>Tailscale Funnel Port</label>
-                            <select id="tun-ts-port">
-                                <option value="443">443 (Default HTTPS)</option>
-                                <option value="8443">8443</option>
-                                <option value="10000">10000</option>
-                            </select>
-                        </div>
-                    </div>
-
-                    <div id="tun-cf-token-wrap" class="input-group" style="display: none; margin-top: 12px; margin-bottom: 0;">
-                        <label>Cloudflare Named Tunnel Token <span id="tun-cf-token-badge" style="color: var(--subtext);"></span></label>
-                        <div class="srv-inline-row">
-                            <input type="password" id="tun-cf-token" data-no-i18n="1" placeholder="eyJhIjoi... (leave blank to keep saved)">
-                            <button type="button" class="task-kill srv-inline-btn" onclick="adminTunnelSaveConfig({ clear_cf_token: true })">🗑️ Clear</button>
-                        </div>
-                    </div>
-
-                    <div id="tun-ngrok-token-wrap" class="input-group" style="display: none; margin-top: 12px; margin-bottom: 0;">
-                        <label>ngrok Authtoken <span id="tun-ngrok-token-badge" style="color: var(--subtext);"></span></label>
-                        <div class="srv-inline-row">
-                            <input type="password" id="tun-ngrok-token" data-no-i18n="1" placeholder="Paste ngrok authtoken (leave blank to keep saved)">
-                            <button type="button" class="task-kill srv-inline-btn" onclick="adminTunnelSaveConfig({ clear_ngrok_token: true })">🗑️ Clear</button>
-                        </div>
-                    </div>
-
-                    <div class="srv-form-grid" style="margin-top: 12px;">
-                        <div class="input-group" style="margin-bottom: 0;">
-                            <label>Fallback Server URL (When Tunnel is OFF)</label>
-                            <input type="url" id="tun-fallback-input" data-no-i18n="1" placeholder="Auto-detected if blank">
-                        </div>
-                        <label class="srv-toggle-row" style="margin: 0; align-self: end;">
-                            <div class="srv-toggle-meta">
-                                <div class="srv-toggle-title" style="font-size: 12.5px;">Auto-Sync Music & Stremio URLs</div>
-                                <div class="srv-toggle-desc">Updates manifests, WebDAV & M3U links live</div>
-                            </div>
-                            <span class="srv-switch"><input type="checkbox" id="tun-auto-sync" checked><span class="srv-slider"></span></span>
-                        </label>
-                    </div>
-
-                    <!-- Binary Status & Action Buttons -->
-                    <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 12px;">
-                        <div class="srv-chips" id="tun-binaries-chips" style="margin-top: 0;"></div>
-                        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-                            <button type="button" class="srv-refresh-btn" id="tun-install-cf-btn" style="display: none;" onclick="adminTunnelInstall('cloudflared')">⬇️ Install cloudflared</button>
-                            <button type="button" class="srv-refresh-btn" id="tun-install-ngrok-btn" style="display: none;" onclick="adminTunnelInstall('ngrok')">⬇️ Install ngrok</button>
-                            <button type="button" class="primary-btn srv-inline-btn" style="padding: 9px 16px !important;" onclick="adminTunnelSaveConfig()">💾 Save & Apply Tunnel</button>
-                        </div>
-                    </div>
-
-                    <div id="tun-error-banner" style="display: none; margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.4); color: #fca5a5; font-size: 12px; font-family: 'JetBrains Mono', monospace;"></div>
-
-                    <details class="modern-drawer" style="margin-top: 12px;">
-                        <summary>📜 Live Tunnel Logs (<span id="tun-log-count">0</span>)</summary>
-                        <div class="modern-drawer-body" style="padding-top: 10px;">
-                            <div id="tunnel-logs-box" data-no-i18n="1" class="log-terminal-box" style="height: 170px; font-size: 11px;">No tunnel logs yet.</div>
-                        </div>
-                    </details>
-                </div>
-
                 <!-- ⚡ MULTI-WORKER POOL & LIVE QUOTA ROUTER CARD -->
                 <div class="card" style="margin-bottom: 20px; border-color: rgba(139, 92, 246, 0.45);">
                     <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px;">
@@ -3672,7 +3551,7 @@
                         <label class="srv-toggle-row master">
                             <div class="srv-toggle-meta">
                                 <div class="srv-toggle-title">Enable Multi-Worker Bandwidth Offload</div>
-                                <div class="srv-toggle-desc" id="wp-fallback-desc">Turn ON to stream via Cloudflare Workers; turn OFF (or when quota caps) to stream directly via your server/tunnel.</div>
+                                <div class="srv-toggle-desc" id="wp-fallback-desc">Turn ON to stream via Cloudflare Workers; turn OFF (or when quota caps) to stream directly via your server.</div>
                             </div>
                             <span class="srv-switch"><input type="checkbox" id="wp-enabled-toggle" onchange="adminWorkerTogglePool(this.checked)"><span class="srv-slider"></span></span>
                         </label>
@@ -3753,6 +3632,10 @@
                                     <input type="password" id="wp-add-cf-tok" data-no-i18n="1" placeholder="Cloudflare API Token">
                                 </div>
                             </div>
+                            <div class="input-group" style="margin-top: 10px; margin-bottom: 0;">
+                                <label>Dedicated Worker Bot Tokens (Optional — One per line, 4+ recommended; never reuse server bots)</label>
+                                <textarea id="wp-add-bots" rows="3" data-no-i18n="1" placeholder="123456:ABC... (Auto-synced via /api/cf/config, or leave blank to use Cloudflare TG_BOT_TOKENS secret)" style="font-family: 'JetBrains Mono', monospace; font-size: 11.5px;"></textarea>
+                            </div>
                             <button type="button" class="primary-btn" style="margin-top: 12px; background: linear-gradient(135deg, #8b5cf6, #6366f1);" onclick="adminWorkerAdd()">➕ Add Worker & Probe /health</button>
                         </div>
                     </details>
@@ -3771,8 +3654,15 @@
                                     </select>
                                 </div>
                                 <div class="input-group" style="margin-bottom: 0;">
+                                    <label>Stremio / Nuvio Delivery Mode</label>
+                                    <select id="wp-stream-mode">
+                                        <option value="both">⚡ CF Worker + Server Fallback (Recommended)</option>
+                                        <option value="worker_only">☁️ CF Worker Only (0 Server Bandwidth)</option>
+                                    </select>
+                                </div>
+                                <div class="input-group" style="margin-bottom: 0;">
                                     <label>HTTP Range Window (MB per Worker request)</label>
-                                    <input type="number" id="wp-chunk-mb" value="4" min="1" max="16">
+                                    <input type="number" id="wp-chunk-mb" value="16" min="1" max="64">
                                 </div>
                             </div>
 
@@ -3780,14 +3670,14 @@
                                 <label class="srv-toggle-row">
                                     <div class="srv-toggle-meta">
                                         <div class="srv-toggle-title">🎵 Offload Music Server (BitChord, Subsonic, WebDAV, M3U)</div>
-                                        <div class="srv-toggle-desc">Routes single Telegram audio files through Cloudflare MTProto</div>
+                                        <div class="srv-toggle-desc">Routes Telegram audio, .001 splits, STORED & DEFLATE .zip through Cloudflare MTProto</div>
                                     </div>
                                     <span class="srv-switch"><input type="checkbox" id="wp-feat-music" checked><span class="srv-slider"></span></span>
                                 </label>
                                 <label class="srv-toggle-row">
                                     <div class="srv-toggle-meta">
                                         <div class="srv-toggle-title">🎬 Offload Stremio Server & Media Theater TG Streams</div>
-                                        <div class="srv-toggle-desc">Routes single Telegram movies/episodes through Cloudflare MTProto</div>
+                                        <div class="srv-toggle-desc">Routes Telegram videos, .001 splits & STORED .zip/.zip.001 through Cloudflare MTProto</div>
                                     </div>
                                     <span class="srv-switch"><input type="checkbox" id="wp-feat-stremio" checked><span class="srv-slider"></span></span>
                                 </label>
@@ -4934,7 +4824,6 @@
             if (viewId === 'admin') {
                 loadAdminUsers();
                 loadUpdateStatus();
-                loadAdminTunnelStatus();
                 loadAdminWorkersStatus();
             }
             if (typeof syncGlobeLifecycle === 'function') syncGlobeLifecycle(viewId === 'globe');
@@ -12177,19 +12066,9 @@
 
     <script>
         // ======================================================================
-        // 🌐 HTTPS TUNNEL & ⚡ MULTI-WORKER POOL ADMIN CONTROLLERS (PHASE 4B)
+        // ⚡ MULTI-WORKER POOL ADMIN CONTROLLER (PHASE 4B)
         // ======================================================================
-        let _tunState = null;
-        let _tunPollTimer = null;
         let _wpWorkersById = {};
-
-        function copyNetField(inputId) {
-            const val = (document.getElementById(inputId)?.value || '').trim();
-            if (!val) return showToast('Nothing to copy yet.', 'error');
-            navigator.clipboard.writeText(val)
-                .then(() => showToast('Copied to clipboard!', 'success'))
-                .catch(() => showToast('Copy failed — copy manually.', 'error'));
-        }
 
         function generateWorkerSecretField(inputId) {
             const bytes = new Uint8Array(24);
@@ -12197,255 +12076,6 @@
             const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
             const el = document.getElementById(inputId);
             if (el) el.value = hex;
-        }
-
-        function onTunnelProviderChange() {
-            const prov = document.getElementById('tun-provider')?.value || 'cloudflare_quick';
-            const show = (id, cond) => {
-                const el = document.getElementById(id);
-                if (el) el.style.display = cond ? '' : 'none';
-            };
-            show('tun-cf-proto-wrap', prov === 'cloudflare_quick' || prov === 'cloudflare_named');
-            show('tun-cf-token-wrap', prov === 'cloudflare_named');
-            show('tun-ngrok-token-wrap', prov === 'ngrok');
-            show('tun-ts-port-wrap', prov === 'tailscale_funnel');
-
-            if (_tunState && _tunState.url_overrides) {
-                const ovInput = document.getElementById('tun-override-input');
-                if (ovInput && document.activeElement !== ovInput) {
-                    ovInput.value = _tunState.url_overrides[prov] || '';
-                }
-            }
-        }
-
-        function _renderTunnelState(t) {
-            if (!t) return;
-            _tunState = t;
-
-            const toggle = document.getElementById('tun-enabled-toggle');
-            if (toggle) toggle.checked = Boolean(t.enabled);
-
-            const provSel = document.getElementById('tun-provider');
-            if (provSel && document.activeElement !== provSel) provSel.value = t.provider || 'cloudflare_quick';
-
-            const protoSel = document.getElementById('tun-cf-proto');
-            if (protoSel && document.activeElement !== protoSel) protoSel.value = t.cf_protocol || 'auto';
-
-            const tsSel = document.getElementById('tun-ts-port');
-            if (tsSel && document.activeElement !== tsSel) tsSel.value = String(t.tailscale_port || 443);
-
-            const autoSync = document.getElementById('tun-auto-sync');
-            if (autoSync) autoSync.checked = t.auto_sync_media !== false;
-
-            const fbIn = document.getElementById('tun-fallback-input');
-            if (fbIn && document.activeElement !== fbIn) fbIn.value = t.fallback_server_url_saved || '';
-
-            const effIn = document.getElementById('tun-effective-url');
-            if (effIn) effIn.value = t.effective_url || t.fallback_url || '';
-
-            onTunnelProviderChange();
-
-            const cfTokB = document.getElementById('tun-cf-token-badge');
-            if (cfTokB) {
-                cfTokB.innerText = t.cf_token_set ? '✅ Saved' : '(Required)';
-                cfTokB.style.color = t.cf_token_set ? '#10b981' : '#fbbf24';
-            }
-            const ngTokB = document.getElementById('tun-ngrok-token-badge');
-            if (ngTokB) {
-                ngTokB.innerText = t.ngrok_token_set ? '✅ Saved' : '(Required)';
-                ngTokB.style.color = t.ngrok_token_set ? '#10b981' : '#fbbf24';
-            }
-
-            // Status Pill
-            const pill = document.getElementById('tun-status-pill');
-            const st = String(t.status || 'off');
-            if (pill) {
-                if (st === 'running') {
-                    pill.innerHTML = `<span class="live-dot on"></span><span style="color:#10b981;">ON • ${_escHtml(t.provider)}</span>`;
-                } else if (st === 'starting' || st === 'installing' || st === 'reconnecting') {
-                    pill.innerHTML = `<span class="live-dot scan"></span><span style="color:#f59e0b;">${_escHtml(st.toUpperCase())}...</span>`;
-                } else if (st === 'error') {
-                    pill.innerHTML = `<span class="live-dot off"></span><span style="color:#fb7185;">ERROR</span>`;
-                } else {
-                    pill.innerHTML = `<span class="live-dot idle"></span><span>OFF (Fallback)</span>`;
-                }
-            }
-
-            // URL source badge
-            const srcBadge = document.getElementById('tun-url-source-badge');
-            if (srcBadge) {
-                if (!t.enabled) {
-                    srcBadge.className = 'srv-chip';
-                    srcBadge.innerText = 'Direct Server Fallback';
-                } else if (t.override_url) {
-                    srcBadge.className = 'srv-chip purple';
-                    srcBadge.innerText = 'Custom URL Override';
-                } else if (t.live_url) {
-                    srcBadge.className = 'srv-chip ok';
-                    srcBadge.innerText = `Live ${t.provider}`;
-                } else {
-                    srcBadge.className = 'srv-chip warn';
-                    srcBadge.innerText = 'Waiting for URL...';
-                }
-            }
-
-            // Binaries chips
-            const bin = t.binaries || {};
-            const chips = document.getElementById('tun-binaries-chips');
-            if (chips) {
-                chips.innerHTML = [
-                    `<span class="srv-chip ${bin.cloudflared ? 'ok' : 'warn'}">cloudflared: ${bin.cloudflared ? 'Ready' : 'Missing'}</span>`,
-                    `<span class="srv-chip ${bin.ngrok ? 'ok' : 'warn'}">ngrok: ${bin.ngrok ? 'Ready' : 'Missing'}</span>`,
-                    `<span class="srv-chip ${bin.tailscale ? 'ok' : ''}">tailscale: ${bin.tailscale ? 'Ready' : 'Host OS'}</span>`,
-                ].join('');
-            }
-            const cfInstBtn = document.getElementById('tun-install-cf-btn');
-            const ngInstBtn = document.getElementById('tun-install-ngrok-btn');
-            if (cfInstBtn) cfInstBtn.style.display = bin.cloudflared ? 'none' : 'inline-block';
-            if (ngInstBtn) ngInstBtn.style.display = bin.ngrok ? 'none' : 'inline-block';
-
-            // Error banner & logs
-            const errBox = document.getElementById('tun-error-banner');
-            if (errBox) {
-                if (t.last_error) {
-                    errBox.style.display = 'block';
-                    errBox.innerText = `⚠️ ${t.last_error}`;
-                } else {
-                    errBox.style.display = 'none';
-                }
-            }
-            const logs = t.logs || [];
-            const logCnt = document.getElementById('tun-log-count');
-            const logBox = document.getElementById('tunnel-logs-box');
-            if (logCnt) logCnt.innerText = logs.length;
-            if (logBox) {
-                logBox.textContent = logs.length ? logs.join('\n') : 'No tunnel logs yet.';
-                logBox.scrollTop = logBox.scrollHeight;
-            }
-
-            // Auto-poll while starting/installing/reconnecting
-            if (['starting', 'installing', 'reconnecting'].includes(st)) {
-                if (!_tunPollTimer && document.getElementById('view-admin')?.classList.contains('active')) {
-                    _tunPollTimer = setInterval(() => {
-                        if (document.getElementById('view-admin')?.classList.contains('active')) {
-                            loadAdminTunnelStatus();
-                        } else {
-                            clearInterval(_tunPollTimer);
-                            _tunPollTimer = null;
-                        }
-                    }, 3000);
-                }
-            } else if (_tunPollTimer) {
-                clearInterval(_tunPollTimer);
-                _tunPollTimer = null;
-            }
-        }
-
-        async function loadAdminTunnelStatus() {
-            if (!currentUser || !isAdminGlobal) return;
-            try {
-                const res = await fetch(`/api/admin/tunnel/status?user_id=${encodeURIComponent(currentUser)}`, { cache: 'no-store' });
-                const d = await res.json();
-                if (d.status === 'success' && d.tunnel) _renderTunnelState(d.tunnel);
-            } catch (_) {}
-        }
-
-        async function adminTunnelToggle(enabled) {
-            const provider = document.getElementById('tun-provider')?.value || 'cloudflare_quick';
-            showToast(enabled ? `Starting ${provider} tunnel...` : 'Stopping tunnel...', 'info');
-            try {
-                const res = await fetch('/api/admin/tunnel/toggle', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ user_id: currentUser, enabled: Boolean(enabled), provider })
-                });
-                const d = await res.json();
-                if (d.tunnel) _renderTunnelState(d.tunnel);
-                showToast(d.message || (enabled ? 'Tunnel updated' : 'Tunnel stopped'), d.status === 'success' ? 'success' : 'error');
-            } catch (_) {
-                showToast('Network error toggling tunnel.', 'error');
-                loadAdminTunnelStatus();
-            }
-        }
-
-        async function adminTunnelSaveConfig(extra = {}) {
-            const payload = {
-                user_id: currentUser,
-                enabled: Boolean(document.getElementById('tun-enabled-toggle')?.checked),
-                provider: document.getElementById('tun-provider')?.value || 'cloudflare_quick',
-                cf_protocol: document.getElementById('tun-cf-proto')?.value || 'auto',
-                tailscale_port: Number(document.getElementById('tun-ts-port')?.value || 443),
-                auto_sync_media: Boolean(document.getElementById('tun-auto-sync')?.checked),
-                fallback_server_url: (document.getElementById('tun-fallback-input')?.value || '').trim(),
-                cf_tunnel_token: (document.getElementById('tun-cf-token')?.value || '').trim(),
-                ngrok_authtoken: (document.getElementById('tun-ngrok-token')?.value || '').trim(),
-                apply_now: true,
-                ...extra
-            };
-            try {
-                const res = await fetch('/api/admin/tunnel/config', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
-                });
-                const d = await res.json();
-                if (document.getElementById('tun-cf-token')) document.getElementById('tun-cf-token').value = '';
-                if (document.getElementById('tun-ngrok-token')) document.getElementById('tun-ngrok-token').value = '';
-                if (d.tunnel) _renderTunnelState(d.tunnel);
-                showToast(d.message || 'Tunnel settings saved.', d.status === 'success' ? 'success' : 'error');
-            } catch (_) {
-                showToast('Failed to save tunnel config.', 'error');
-            }
-        }
-
-        async function adminTunnelChangeUrl(clearOnly = false) {
-            const provider = document.getElementById('tun-provider')?.value || 'cloudflare_quick';
-            const url = clearOnly ? '' : (document.getElementById('tun-override-input')?.value || '').trim();
-            if (!clearOnly && !url) return showToast('Enter a URL first or click Clear.', 'error');
-            try {
-                const res = await fetch('/api/admin/tunnel/url', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ user_id: currentUser, provider, url })
-                });
-                const d = await res.json();
-                if (d.tunnel) _renderTunnelState(d.tunnel);
-                showToast(d.message || 'URL updated.', d.status === 'success' ? 'success' : 'error');
-            } catch (_) {
-                showToast('Failed to update tunnel URL.', 'error');
-            }
-        }
-
-        async function adminTunnelRestart(clearOverride = true) {
-            showToast('Restarting tunnel to generate a fresh URL...', 'info');
-            try {
-                const res = await fetch('/api/admin/tunnel/restart', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ user_id: currentUser, clear_override: Boolean(clearOverride) })
-                });
-                const d = await res.json();
-                if (d.tunnel) _renderTunnelState(d.tunnel);
-                showToast(d.message || 'Tunnel restarted.', d.status === 'success' ? 'success' : 'error');
-            } catch (_) {
-                showToast('Failed to restart tunnel.', 'error');
-            }
-        }
-
-        async function adminTunnelInstall(tool) {
-            showToast(`Installing ${tool}...`, 'info');
-            try {
-                const res = await fetch('/api/admin/tunnel/install', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ user_id: currentUser, tool })
-                });
-                const d = await res.json();
-                if (d.tunnel) _renderTunnelState(d.tunnel);
-                showToast(d.message || `${tool} installed.`, d.status === 'success' ? 'success' : 'error');
-            } catch (_) {
-                showToast(`Failed to install ${tool}.`, 'error');
-            }
         }
 
         // -------------------- MULTI-WORKER POOL CONTROLLER --------------------
@@ -12492,8 +12122,10 @@
             // Sync settings fields
             const stratSel = document.getElementById('wp-strategy');
             if (stratSel && document.activeElement !== stratSel) stratSel.value = pool.strategy || 'least_used';
+            const modeSel = document.getElementById('wp-stream-mode');
+            if (modeSel && document.activeElement !== modeSel) modeSel.value = pool.stream_mode || 'both';
             const chunkIn = document.getElementById('wp-chunk-mb');
-            if (chunkIn && document.activeElement !== chunkIn) chunkIn.value = pool.chunk_window_mb || 4;
+            if (chunkIn && document.activeElement !== chunkIn) chunkIn.value = pool.chunk_window_mb || 16;
             const splitCb = document.getElementById('wp-allow-split');
             if (splitCb) splitCb.checked = pool.allow_split_stitch !== false;
             const feat = pool.features || {};
@@ -12524,9 +12156,10 @@
                 else if (w.state === 'quota_capped') { dotCls = 'scan'; stateTxt = 'Quota Capped'; }
                 else if (w.state === 'degraded') { dotCls = 'off'; stateTxt = 'Degraded'; }
 
+                const parTag = w.parallel_bots > 1 ? ` • ${w.parallel_bots}x parallel` : '';
                 const mtprotoChip = w.has_mtproto
-                    ? `<span class="srv-chip ok">⚡ MTProto v${w.version || 2} (${w.bot_slots || 0} bots)</span>`
-                    : (w.has_mtproto === false ? `<span class="srv-chip warn">⚠️ No MTProto Secrets</span>` : '');
+                    ? `<span class="srv-chip ok">⚡ MTProto v${w.version || 2} (${w.bot_slots || 0} bots${parTag})</span>`
+                    : (w.has_mtproto === false ? `<span class="srv-chip warn">⚠️ No MTProto Bots</span>` : '');
                 const latChip = w.latency_ms != null ? `<span class="srv-chip info">⏱ ${w.latency_ms}ms</span>` : '';
                 const pinChip = w.is_pinned ? `<span class="srv-chip purple">📌 PINNED ACTIVE</span>` : '';
                 const modeChip = `<span class="srv-chip">${w.quota_mode === 'exact' ? '📊 Exact CF Quota' : '📈 Est. Quota'}</span>`;
@@ -12571,6 +12204,7 @@
                             <button type="button" class="srv-refresh-btn" onclick="adminWorkerSelect('${w.is_pinned ? '' : wid}', false)">${w.is_pinned ? '♻️ Unpin' : '📌 Use This URL'}</button>
                             <button type="button" class="srv-refresh-btn" onclick="toggleWorkerEditPanel('${wid}')">✏️ Change URL / Edit</button>
                             <button type="button" class="srv-refresh-btn" onclick="copyWorkerSecret('${wid}')">🔑 Copy Secret</button>
+                            <button type="button" class="srv-refresh-btn" onclick="adminWorkerSync('${wid}')">🔁 Sync Bots</button>
                             <button type="button" class="srv-refresh-btn" onclick="adminWorkersRefresh('${wid}')">🔄 Test</button>
                             <button type="button" class="srv-icon-btn del" style="margin-left: auto;" title="Remove Worker" onclick="adminWorkerRemove('${wid}')">🗑️</button>
                         </div>
@@ -12605,6 +12239,10 @@
                                     <label>CF API Token ${w.cf_api_token_set ? '✅ Saved' : '(Optional)'}</label>
                                     <input type="password" id="wp-ed-cftok-${wid}" data-no-i18n="1" placeholder="Leave blank to keep saved">
                                 </div>
+                            </div>
+                            <div class="input-group" style="margin-top: 10px; margin-bottom: 0;">
+                                <label>Dedicated Worker Bot Tokens ${w.bot_tokens_count ? `✅ ${w.bot_tokens_count} Saved` : '(Optional — leave blank to keep saved)'}</label>
+                                <textarea id="wp-ed-bots-${wid}" rows="2" data-no-i18n="1" placeholder="Paste new tokens (one per line) to replace saved Worker bots" style="font-family: 'JetBrains Mono', monospace; font-size: 11.5px;"></textarea>
                             </div>
                             <div style="display: flex; gap: 8px; margin-top: 10px;">
                                 <button type="button" class="primary-btn" style="flex: 2; padding: 10px;" onclick="adminWorkerSaveEdit('${wid}')">💾 Save Changes</button>
@@ -12696,6 +12334,7 @@
                 safety_limit: Number(document.getElementById('wp-add-safety')?.value || 90000),
                 cf_account_id: (document.getElementById('wp-add-cf-acc')?.value || '').trim(),
                 cf_api_token: (document.getElementById('wp-add-cf-tok')?.value || '').trim(),
+                bot_tokens: (document.getElementById('wp-add-bots')?.value || '').split(/[\n,]+/).map(t => t.trim()).filter(t => t.includes(':')),
             };
             showToast('Adding Worker & probing /health...', 'info');
             try {
@@ -12707,7 +12346,7 @@
                 const d = await res.json();
                 if (d.pool) _renderWorkerPoolState(d.pool);
                 if (d.status === 'success') {
-                    ['wp-add-name', 'wp-add-url', 'wp-add-secret', 'wp-add-cf-acc', 'wp-add-cf-tok'].forEach(id => {
+                    ['wp-add-name', 'wp-add-url', 'wp-add-secret', 'wp-add-cf-acc', 'wp-add-cf-tok', 'wp-add-bots'].forEach(id => {
                         const el = document.getElementById(id);
                         if (el) el.value = '';
                     });
@@ -12731,6 +12370,10 @@
                 cf_account_id: (document.getElementById(`wp-ed-cfacc-${wid}`)?.value || '').trim(),
                 cf_api_token: (document.getElementById(`wp-ed-cftok-${wid}`)?.value || '').trim(),
             };
+            const rawBots = (document.getElementById(`wp-ed-bots-${wid}`)?.value || '').trim();
+            if (rawBots) {
+                payload.bot_tokens = rawBots.split(/[\n,]+/).map(t => t.trim()).filter(t => t.includes(':'));
+            }
             try {
                 const res = await fetch('/api/admin/workers/update', {
                     method: 'POST',
@@ -12778,11 +12421,28 @@
             }
         }
 
+        async function adminWorkerSync(workerId = '') {
+            showToast('Syncing bot tokens to Cloudflare Worker...', 'info');
+            try {
+                const res = await fetch('/api/admin/workers/sync', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ user_id: currentUser, worker_id: workerId || '' })
+                });
+                const d = await res.json();
+                if (d.pool) _renderWorkerPoolState(d.pool);
+                showToast(d.message || 'Worker synced.', d.status === 'success' ? 'success' : 'error');
+            } catch (_) {
+                showToast('Failed to sync Worker.', 'error');
+            }
+        }
+
         async function adminWorkersSaveConfig() {
             const payload = {
                 user_id: currentUser,
                 strategy: document.getElementById('wp-strategy')?.value || 'least_used',
-                chunk_window_mb: Number(document.getElementById('wp-chunk-mb')?.value || 4),
+                stream_mode: document.getElementById('wp-stream-mode')?.value || 'both',
+                chunk_window_mb: Number(document.getElementById('wp-chunk-mb')?.value || 16),
                 allow_split_stitch: Boolean(document.getElementById('wp-allow-split')?.checked),
                 features: {
                     music: Boolean(document.getElementById('wp-feat-music')?.checked),
