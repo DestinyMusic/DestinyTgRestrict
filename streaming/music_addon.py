@@ -3809,7 +3809,8 @@ async def _music_m3u_handler(request):
         dur = int(t.get("duration") or -1)
         grp = f"{t.get('_webdav_source') or 'Library'} / {t.get('_webdav_quality') or 'Audio'}"
         lines.append(f'#EXTINF:{dur} group-title="{grp}",{t.get("artist", "Unknown Artist")} - {t.get("title", "Untitled")}')
-        lines.append(f"{base}/audio/{t['id']}")
+        track_url = _music_direct_worker_url(t, count_dispatch=False) or f"{base}/audio/{t['id']}"
+        lines.append(track_url)
     return web.Response(
         text="\n".join(lines),
         content_type="audio/x-mpegurl",
@@ -3894,61 +3895,67 @@ async def _music_webdav_handler(request):
     depth = request.headers.get("Depth", "1")
 
     if method == "PROPFIND":
-        is_inf = depth.lower() == "infinity"
-        parts = ['<?xml version="1.0" encoding="utf-8" ?>\n<D:multistatus xmlns:D="DAV:">\n']
+        def _build_dav_xml():
+            is_inf = depth.lower() == "infinity"
+            parts = ['<?xml version="1.0" encoding="utf-8" ?>\n<D:multistatus xmlns:D="DAV:">\n']
 
-        def _append_album_files(s_dir, q_dir, a_dir):
-            for t in MUSIC_WEBDAV_TREE.get(s_dir, {}).get(q_dir, {}).get(a_dir, []):
-                fn = t.get("_webdav_filename") or f"{t['id']}.{_music_webdav_ext(t)}"
-                parts.append(_music_dav_file_xml(_music_dav_href(base_prefix, s_dir, q_dir, a_dir, fn), fn, t))
+            def _append_album_files(s_dir, q_dir, a_dir):
+                for t in MUSIC_WEBDAV_TREE.get(s_dir, {}).get(q_dir, {}).get(a_dir, []):
+                    fn = t.get("_webdav_filename") or f"{t['id']}.{_music_webdav_ext(t)}"
+                    parts.append(_music_dav_file_xml(_music_dav_href(base_prefix, s_dir, q_dir, a_dir, fn), fn, t))
 
-        def _append_quality_children(s_dir, q_dir, recursive):
-            for a_dir in sorted(MUSIC_WEBDAV_TREE.get(s_dir, {}).get(q_dir, {}).keys(), key=str.lower):
-                parts.append(_music_dav_collection_xml(_music_dav_href(base_prefix, s_dir, q_dir, a_dir, is_dir=True), a_dir))
-                if recursive:
-                    _append_album_files(s_dir, q_dir, a_dir)
+            def _append_quality_children(s_dir, q_dir, recursive):
+                for a_dir in sorted(MUSIC_WEBDAV_TREE.get(s_dir, {}).get(q_dir, {}).keys(), key=str.lower):
+                    parts.append(_music_dav_collection_xml(_music_dav_href(base_prefix, s_dir, q_dir, a_dir, is_dir=True), a_dir))
+                    if recursive:
+                        _append_album_files(s_dir, q_dir, a_dir)
 
-        def _append_source_children(s_dir, recursive):
-            for q_dir in sorted(MUSIC_WEBDAV_TREE.get(s_dir, {}).keys()):
-                parts.append(_music_dav_collection_xml(_music_dav_href(base_prefix, s_dir, q_dir, is_dir=True), q_dir))
-                if recursive:
-                    _append_quality_children(s_dir, q_dir, True)
+            def _append_source_children(s_dir, recursive):
+                for q_dir in sorted(MUSIC_WEBDAV_TREE.get(s_dir, {}).keys()):
+                    parts.append(_music_dav_collection_xml(_music_dav_href(base_prefix, s_dir, q_dir, is_dir=True), q_dir))
+                    if recursive:
+                        _append_quality_children(s_dir, q_dir, True)
 
-        if not subpath:
-            parts.append(_music_dav_collection_xml(f"{base_prefix}/", "DestinyMusic Library"))
-            if depth != "0":
-                for s_dir in sorted(MUSIC_WEBDAV_TREE.keys(), key=str.lower):
-                    parts.append(_music_dav_collection_xml(_music_dav_href(base_prefix, s_dir, is_dir=True), s_dir))
-                    if is_inf:
-                        _append_source_children(s_dir, True)
+            if not subpath:
+                parts.append(_music_dav_collection_xml(f"{base_prefix}/", "DestinyMusic Library"))
+                if depth != "0":
+                    for s_dir in sorted(MUSIC_WEBDAV_TREE.keys(), key=str.lower):
+                        parts.append(_music_dav_collection_xml(_music_dav_href(base_prefix, s_dir, is_dir=True), s_dir))
+                        if is_inf:
+                            _append_source_children(s_dir, True)
+                parts.append("</D:multistatus>")
+                return 207, "".join(parts)
+
+            norm_sub = "/".join(s.strip().lower() for s in subpath.split("/") if s)
+            dir_tuple = MUSIC_WEBDAV_DIR_LOOKUP.get(norm_sub)
+            if dir_tuple:
+                parts.append(_music_dav_collection_xml(_music_dav_href(base_prefix, *dir_tuple, is_dir=True), dir_tuple[-1]))
+                if depth != "0":
+                    if len(dir_tuple) == 1:
+                        _append_source_children(dir_tuple[0], is_inf)
+                    elif len(dir_tuple) == 2:
+                        _append_quality_children(dir_tuple[0], dir_tuple[1], is_inf)
+                    elif len(dir_tuple) == 3:
+                        _append_album_files(dir_tuple[0], dir_tuple[1], dir_tuple[2])
+                parts.append("</D:multistatus>")
+                return 207, "".join(parts)
+
+            tid = _music_dav_track_id_from_path(subpath)
+            track = MUSIC_TRACK_BY_ID.get(tid) if tid else None
+            if not track:
+                return 404, "Not found"
+            s_dir = track.get("_webdav_source") or "Music Library"
+            q_dir = track.get("_webdav_quality") or _music_classify_quality_folder(track)
+            a_dir = _music_webdav_album(track)
+            fname = track.get("_webdav_filename") or f"{track['id']}.{_music_webdav_ext(track)}"
+            parts.append(_music_dav_file_xml(_music_dav_href(base_prefix, s_dir, q_dir, a_dir, fname), fname, track))
             parts.append("</D:multistatus>")
-            return web.Response(status=207, text="".join(parts), content_type="application/xml", charset="utf-8", headers=_music_cors_headers({"DAV": "1, 2"}))
+            return 207, "".join(parts)
 
-        norm_sub = "/".join(s.strip().lower() for s in subpath.split("/") if s)
-        dir_tuple = MUSIC_WEBDAV_DIR_LOOKUP.get(norm_sub)
-        if dir_tuple:
-            parts.append(_music_dav_collection_xml(_music_dav_href(base_prefix, *dir_tuple, is_dir=True), dir_tuple[-1]))
-            if depth != "0":
-                if len(dir_tuple) == 1:
-                    _append_source_children(dir_tuple[0], is_inf)
-                elif len(dir_tuple) == 2:
-                    _append_quality_children(dir_tuple[0], dir_tuple[1], is_inf)
-                elif len(dir_tuple) == 3:
-                    _append_album_files(dir_tuple[0], dir_tuple[1], dir_tuple[2])
-            parts.append("</D:multistatus>")
-            return web.Response(status=207, text="".join(parts), content_type="application/xml", charset="utf-8", headers=_music_cors_headers({"DAV": "1, 2"}))
-
-        tid = _music_dav_track_id_from_path(subpath)
-        track = MUSIC_TRACK_BY_ID.get(tid) if tid else None
-        if not track:
-            return web.Response(status=404, text="Not found", headers=_music_cors_headers())
-        s_dir = track.get("_webdav_source") or "Music Library"
-        q_dir = track.get("_webdav_quality") or _music_classify_quality_folder(track)
-        a_dir = _music_webdav_album(track)
-        fname = track.get("_webdav_filename") or f"{track['id']}.{_music_webdav_ext(track)}"
-        parts.append(_music_dav_file_xml(_music_dav_href(base_prefix, s_dir, q_dir, a_dir, fname), fname, track))
-        parts.append("</D:multistatus>")
-        return web.Response(status=207, text="".join(parts), content_type="application/xml", charset="utf-8", headers=_music_cors_headers({"DAV": "1, 2"}))
+        status_code, xml_body = await asyncio.to_thread(_build_dav_xml)
+        if status_code == 404:
+            return web.Response(status=404, text=xml_body, headers=_music_cors_headers())
+        return web.Response(status=207, text=xml_body, content_type="application/xml", charset="utf-8", headers=_music_cors_headers({"DAV": "1, 2"}))
 
     if method in ("GET", "HEAD"):
         if not subpath:
