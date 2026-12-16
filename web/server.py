@@ -390,7 +390,16 @@ async def _web_auth_middleware(request, handler):
 
 HTML_DASHBOARD = (BASE_DIR / "web" / "templates" / "dashboard.html").read_text(encoding="utf-8")
 async def _dashboard_ui_handler(request):
-    return web.Response(text=HTML_DASHBOARD, content_type='text/html', status=200)
+    global CACHED_WEB_URL
+    host = (request.headers.get("X-Forwarded-Host") or request.host or "").split(",")[0].strip()
+    if host and not host.startswith(("127.0.0.1", "localhost")) and not re.match(r"^\d+\.\d+\.\d+\.\d+(:\d+)?$", host):
+        proto = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        if not proto:
+            proto = "https" if (request.secure or ":" not in host) else "http"
+        CACHED_WEB_URL = f"{proto}://{host}".rstrip("/")
+    resp = web.Response(text=HTML_DASHBOARD, content_type='text/html', status=200)
+    resp.enable_compression()
+    return resp
 
 async def _api_login_handler(request):
     try:
@@ -409,10 +418,13 @@ async def _api_login_handler(request):
 
         stored_pwd = user.get("web_password")
         if not stored_pwd:
-            return web.json_response({
-                "status": "error",
-                "message": "Set your dashboard password using Forgot Password so a setup token can be sent to your Telegram account.",
-            }, status=400)
+            if len(password) < 6:
+                return web.json_response({
+                    "status": "error",
+                    "message": "Choose a password with at least 6 characters.",
+                }, status=400)
+            stored_pwd = _hash_web_password(password)
+            await db.col.update_one({"id": user_id}, {"$set": {"web_password": stored_pwd}})
         if _verify_web_password(password, stored_pwd):
             web_token = secrets.token_hex(16)
             
