@@ -124,6 +124,7 @@ class WorkerPoolManager:
             "enabled": False,
             "strategy": "least_used",
             "stream_mode": "both",
+            "portal_url": "",
             "pinned_worker_id": "",
             "allow_split_stitch": True,
             "chunk_window_mb": 16,
@@ -148,6 +149,7 @@ class WorkerPoolManager:
             "bot_slots": 0,
             "parallel_bots": 1,
             "max_window_mb": 16,
+            "has_portal_proxy": False,
             "cf_used_today": None,
             "cf_errors_today": 0,
             "cf_subrequests_today": 0,
@@ -203,6 +205,7 @@ class WorkerPoolManager:
             self._cfg["strategy"] = strat if strat in VALID_STRATEGIES else "least_used"
             smode = str(doc.get("stream_mode") or "both").strip().lower()
             self._cfg["stream_mode"] = smode if smode in VALID_STREAM_MODES else "both"
+            self._cfg["portal_url"] = str(doc.get("portal_url") or "").strip().rstrip("/")
             self._cfg["pinned_worker_id"] = str(doc.get("pinned_worker_id") or "").strip()
             self._cfg["allow_split_stitch"] = bool(doc.get("allow_split_stitch", True))
             self._cfg["chunk_window_mb"] = max(1, min(64, int(doc.get("chunk_window_mb") or 16)))
@@ -318,6 +321,8 @@ class WorkerPoolManager:
                                 rt["parallel_bots"] = max(1, int(body["parallel_bots"]))
                             if isinstance(body.get("max_window_mb"), int):
                                 rt["max_window_mb"] = max(1, int(body["max_window_mb"]))
+                            if "has_portal_proxy" in body:
+                                rt["has_portal_proxy"] = bool(body["has_portal_proxy"])
                             if body.get("has_secret") is False:
                                 rt["last_error"] = "Worker STREAM_SECRET is missing."
                             if body.get("quota_exceeded"):
@@ -439,6 +444,21 @@ class WorkerPoolManager:
         mode = str(self._cfg.get("stream_mode") or "both").strip().lower()
         return mode if mode in VALID_STREAM_MODES else "both"
 
+    def get_portal_url(self) -> str:
+        """Dashboard portal_url (MongoDB) first, then config.env (PORTAL_URL / PUBLIC_URL / etc.)."""
+        saved = str(self._cfg.get("portal_url") or "").strip().rstrip("/")
+        if saved.startswith(("http://", "https://")):
+            return saved
+        for env_key in ("PORTAL_URL", "RENDER_EXTERNAL_URL", "PUBLIC_URL", "BASE_URL", "WEB_URL"):
+            v = (os.environ.get(env_key) or "").strip().rstrip("/")
+            if v.startswith(("http://", "https://")):
+                return v
+        for dom_key in ("KOYEB_PUBLIC_DOMAIN", "RAILWAY_PUBLIC_DOMAIN", "SPACE_HOST"):
+            d = (os.environ.get(dom_key) or "").strip().rstrip("/")
+            if d:
+                return d if d.startswith(("http://", "https://")) else f"https://{d}"
+        return ""
+
     def verify_worker_callback(self, method: str, path: str, body: bytes, ts: str, sig: str) -> Optional[dict]:
         """Verifies HMAC(signing_secret, '{ts}\\n{METHOD} {path}\\n{body}') from a Cloudflare Worker."""
         if not ts or not sig:
@@ -499,7 +519,12 @@ class WorkerPoolManager:
                     continue
                 bots = await self.resolve_worker_bots(w)
                 body_str = json.dumps(
-                    {"api_id": api_id, "api_hash": api_hash, "bots": bots},
+                    {
+                        "api_id": api_id,
+                        "api_hash": api_hash,
+                        "bots": bots,
+                        "portal_url": self.get_portal_url(),
+                    },
                     separators=(",", ":"),
                 )
                 ts = str(int(time.time()))
@@ -846,11 +871,19 @@ class WorkerPoolManager:
                 if strat not in VALID_STRATEGIES:
                     raise ValueError(f"Strategy must be one of: {', '.join(VALID_STRATEGIES)}")
                 self._cfg["strategy"] = strat
+            portal_changed = False
             if "stream_mode" in payload and payload["stream_mode"]:
                 smode = str(payload["stream_mode"]).strip().lower()
                 if smode not in VALID_STREAM_MODES:
                     raise ValueError(f"stream_mode must be one of: {', '.join(VALID_STREAM_MODES)}")
                 self._cfg["stream_mode"] = smode
+            if "portal_url" in payload:
+                raw_pu = str(payload.get("portal_url") or "").strip().rstrip("/")
+                if raw_pu and not raw_pu.startswith(("http://", "https://")):
+                    raise ValueError("Portal Origin URL must start with http:// or https://")
+                if raw_pu != str(self._cfg.get("portal_url") or ""):
+                    self._cfg["portal_url"] = raw_pu
+                    portal_changed = True
             if "allow_split_stitch" in payload:
                 self._cfg["allow_split_stitch"] = bool(payload["allow_split_stitch"])
             if "chunk_window_mb" in payload and payload["chunk_window_mb"] is not None:
@@ -862,7 +895,11 @@ class WorkerPoolManager:
                         feat_map[f] = bool(payload["features"][f])
                 self._cfg["features"] = feat_map
             await self.save_config()
-            return self.get_status()
+
+        if portal_changed and self._cfg.get("workers"):
+            _, _, pool = await self.sync_workers()
+            return pool
+        return self.get_status()
 
     async def add_worker(self, payload: dict) -> tuple[dict, dict]:
         async with self._lock:
@@ -1025,6 +1062,7 @@ class WorkerPoolManager:
                 "bot_slots": int(rt.get("bot_slots") or 0),
                 "parallel_bots": int(rt.get("parallel_bots") or 1),
                 "max_window_mb": int(rt.get("max_window_mb") or 16),
+                "has_portal_proxy": bool(rt.get("has_portal_proxy")),
                 "bot_tokens_count": len(w.get("bot_tokens") or []),
                 "priority": int(w.get("priority") or 1),
                 "signing_secret": w["signing_secret"],
@@ -1052,23 +1090,13 @@ class WorkerPoolManager:
         total_used_pct = round(min(100.0, (total_used / max(1, total_limit)) * 100.0), 1) if total_limit else 0.0
         total_left_pct = round(max(0.0, 100.0 - total_used_pct), 1) if total_limit else 0.0
 
-        fallback_url = ""
-        for env_key in ("RENDER_EXTERNAL_URL", "PUBLIC_URL", "BASE_URL", "WEB_URL"):
-            v = (os.environ.get(env_key) or "").strip().rstrip("/")
-            if v.startswith(("http://", "https://")):
-                fallback_url = v
-                break
-        if not fallback_url:
-            for dom_key in ("KOYEB_PUBLIC_DOMAIN", "RAILWAY_PUBLIC_DOMAIN", "SPACE_HOST"):
-                d = (os.environ.get(dom_key) or "").strip().rstrip("/")
-                if d:
-                    fallback_url = d if d.startswith(("http://", "https://")) else f"https://{d}"
-                    break
+        fallback_url = self.get_portal_url()
 
         return {
             "enabled": bool(self._cfg.get("enabled")),
             "strategy": self._cfg.get("strategy", "least_used"),
             "stream_mode": self.get_stream_mode(),
+            "portal_url": str(self._cfg.get("portal_url") or ""),
             "pinned_worker_id": str(self._cfg.get("pinned_worker_id") or ""),
             "strategies": list(VALID_STRATEGIES),
             "allow_split_stitch": bool(self._cfg.get("allow_split_stitch", True)),
