@@ -11,11 +11,16 @@ const MAX_SLICE_BYTES = 4 * 1024 * 1024; // Caps prefetch RAM at <= 12 MB (3 x 4
 const SYNC_MAX_AGE_SEC = 300;
 const CFG_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min isolate RAM cache for synced bot config
 
+const DO_ATTEMPT_TIMEOUT_MS = 8000;
+const SLOT_FAIL_COOLDOWN_MS = 25_000;
+
 let _isolateUtcDay = "";
 let _isolateReqCount = 0;
 let _cachedSecret = "";
 let _cachedHmacKey: CryptoKey | null = null;
 let _cachedBotCfg: { cfg: ResolvedBotConfig; expiresAt: number } | null = null;
+const _slotCooldownUntil = new Map<number, number>();
+let _rrSlotCursor = 0;
 
 interface ResolvedBotConfig {
   apiId: number;
@@ -366,19 +371,44 @@ async function fetchDoSliceWithFailover(
   responseStatus: 200 | 206 = 206
 ): Promise<Response> {
   const slotCount = botCfg.bots.length;
-  const attempts = Math.min(6, slotCount);
+  const now = Date.now();
+
+  // Order slots: healthy (non-cooled-down) starting from primaryBotIdx first, then cooled-down by earliest expiry
+  const healthy: number[] = [];
+  const cooled: Array<{ idx: number; until: number }> = [];
+  for (let a = 0; a < slotCount; a++) {
+    const idx = (primaryBotIdx + a) % slotCount;
+    const until = _slotCooldownUntil.get(idx) || 0;
+    if (until <= now) {
+      healthy.push(idx);
+    } else {
+      cooled.push({ idx, until });
+    }
+  }
+  cooled.sort((a, b) => a.until - b.until);
+  const order = [...healthy, ...cooled.map((c) => c.idx)].slice(0, Math.min(6, slotCount));
+
   let lastErr: any = null;
 
-  for (let a = 0; a < attempts; a++) {
-    const botIndex = (primaryBotIdx + a) % slotCount;
+  for (const botIndex of order) {
+    if (signal?.aborted) throw new Error("Client disconnected.");
     const doId = env.TG_STREAM_DO.idFromName(`tg-bot-v2-${botIndex}`);
     const stub = env.TG_STREAM_DO.get(doId, { locationHint });
+
+    const attemptCtrl = new AbortController();
+    const onClientAbort = () => attemptCtrl.abort();
+    if (signal) signal.addEventListener("abort", onClientAbort, { once: true });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      attemptCtrl.abort();
+    }, DO_ATTEMPT_TIMEOUT_MS);
 
     try {
       const resp = await stub.fetch("https://do.internal/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        signal,
+        signal: attemptCtrl.signal,
         body: JSON.stringify({
           ...baseBody,
           botIndex,
@@ -390,14 +420,29 @@ async function fetchDoSliceWithFailover(
           status: responseStatus,
         }),
       });
+      clearTimeout(timer);
+
       if (resp.status === 200 || resp.status === 206) {
+        _slotCooldownUntil.delete(botIndex);
         return resp;
+      }
+
+      if (signal) signal.removeEventListener("abort", onClientAbort);
+      const retryAfter = Number(resp.headers.get("Retry-After") || 0);
+      if (resp.status === 429) {
+        const cdMs = Math.max(15, Math.min(3600, retryAfter || 60)) * 1000;
+        _slotCooldownUntil.set(botIndex, Date.now() + cdMs);
+      } else {
+        _slotCooldownUntil.set(botIndex, Date.now() + SLOT_FAIL_COOLDOWN_MS);
       }
       const errTxt = await resp.text().catch(() => "");
       lastErr = new Error(`DO slot ${botIndex} HTTP ${resp.status}: ${errTxt.slice(0, 120)}`);
     } catch (err) {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener("abort", onClientAbort);
       if (signal?.aborted) throw err;
-      lastErr = err;
+      _slotCooldownUntil.set(botIndex, Date.now() + SLOT_FAIL_COOLDOWN_MS);
+      lastErr = timedOut ? new Error(`DO slot ${botIndex} timed out (${DO_ATTEMPT_TIMEOUT_MS}ms)`) : err;
     }
   }
   throw lastErr || new Error("All parallel bot DO slots failed.");
@@ -663,8 +708,10 @@ async function handleTgMtproto(
     );
   }
 
-  // 3. Single-DO pass-through with automatic bot failover (1 DO call per Range, 0 slice buffering)
-  const botIndex = (Math.abs(messageId) + windowIdx) % slotCount;
+  // 3. Single-DO pass-through with healthy-first failover (keep probes sticky for DO RAM cache hits, rotate large windows)
+  const botIndex = isCacheableProbe
+    ? Math.abs(messageId) % slotCount
+    : (Math.abs(messageId) + windowIdx + (_rrSlotCursor++)) % slotCount;
   const doResp = await fetchDoSliceWithFailover(
     env,
     botCfg,
