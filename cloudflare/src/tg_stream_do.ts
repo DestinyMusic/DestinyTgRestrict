@@ -65,6 +65,7 @@ const PROBE_CACHE_TTL_MS = 15 * 60 * 1000;
 const CONNECT_TIMEOUT_MS = 12000;
 const FIRST_CHUNK_TIMEOUT_MS = 11000;
 const PREFETCH_CHUNKS = 2;
+const IDLE_DISCONNECT_MS = 20_000; // Disconnect idle Telegram WebSocket after 20s so DO stops billing GB-s
 
 export class TgStreamDO extends DurableObject<Env> {
   private client: Client | null = null;
@@ -76,7 +77,31 @@ export class TgStreamDO extends DurableObject<Env> {
   private floodUntilByKey = new Map<string, number>();
   private mediaSnapSaved = false;
   private lastSnapCount = 0;
+  private activeStreams = 0;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private sqlReady = false;
+
+  private touchStreamStart() {
+    this.activeStreams += 1;
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  private touchStreamEnd() {
+    this.activeStreams = Math.max(0, this.activeStreams - 1);
+    if (this.activeStreams === 0 && this.client) {
+      if (this.idleTimer !== null) clearTimeout(this.idleTimer);
+      this.idleTimer = setTimeout(() => {
+        this.idleTimer = null;
+        if (this.activeStreams === 0 && this.client) {
+          // Close only the WebSocket; keep SQLite auth + Media-DC snapshot intact
+          this.client.disconnect().catch(() => {});
+        }
+      }, IDLE_DISCONNECT_MS);
+    }
+  }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -623,6 +648,14 @@ export class TgStreamDO extends DurableObject<Env> {
     }
 
     let activeToken = "";
+    let streamReleased = false;
+    this.touchStreamStart();
+    const releaseStream = () => {
+      if (!streamReleased) {
+        streamReleased = true;
+        this.touchStreamEnd();
+      }
+    };
     try {
       const body = (await request.json()) as StreamRequestBody;
       const creds = this.resolveCredentials(body);
@@ -631,6 +664,7 @@ export class TgStreamDO extends DurableObject<Env> {
       // 1. Instant fast-fail if this bot slot is in FloodWait cooldown (0ms wait)
       const floodLeft = this.getFloodRemainingSec(activeToken);
       if (floodLeft > 0) {
+        releaseStream();
         return new Response(`Bot slot ${body.botIndex} in FLOOD_WAIT (${floodLeft}s)`, {
           status: 429,
           headers: {
@@ -675,6 +709,7 @@ export class TgStreamDO extends DurableObject<Env> {
             const ascii = clean.replace(/[^\x20-\x7E]/g, "_");
             hitHdrs.set("Content-Disposition", `inline; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(clean)}`);
           }
+          releaseStream();
           return new Response(new Uint8Array(hit.data), { status: body.status, headers: hitHdrs });
         }
       }
@@ -697,6 +732,7 @@ export class TgStreamDO extends DurableObject<Env> {
         fallbackMime = body.mime || anchorMedia.mimeType || fallbackMime;
       }
       if (fileSize <= 0) {
+        releaseStream();
         return new Response("Unable to determine media file size.", { status: 400 });
       }
 
@@ -763,6 +799,7 @@ export class TgStreamDO extends DurableObject<Env> {
           if (oldest) this.probeCache.delete(oldest);
         }
         this.probeCache.set(probeKey, { data: out, mime: fallbackMime, cachedAt: Date.now() });
+        releaseStream();
         return new Response(out, { status: body.status, headers });
       }
 
@@ -810,6 +847,7 @@ export class TgStreamDO extends DurableObject<Env> {
               while (remaining > 0 && !abortCtrl.signal.aborted) {
                 const { done, value } = await reader.read();
                 if (done || !value) {
+                  releaseStream();
                   controller.close();
                   return;
                 }
@@ -827,6 +865,7 @@ export class TgStreamDO extends DurableObject<Env> {
                   remaining = 0;
                   abortCtrl.abort();
                   reader.cancel().catch(() => {});
+                  releaseStream();
                   controller.close();
                   return;
                 }
@@ -835,18 +874,22 @@ export class TgStreamDO extends DurableObject<Env> {
                 if (remaining <= 0) {
                   abortCtrl.abort();
                   reader.cancel().catch(() => {});
+                  releaseStream();
                   controller.close();
                   return;
                 }
                 return;
               }
+              releaseStream();
               controller.close();
             } catch (err) {
+              releaseStream();
               if (!abortCtrl.signal.aborted) controller.error(err);
             }
           },
           cancel() {
             abortCtrl.abort();
+            releaseStream();
             reader.cancel().catch(() => {});
           },
         });
@@ -918,6 +961,7 @@ export class TgStreamDO extends DurableObject<Env> {
               controller.enqueue(chunk);
               return;
             }
+            releaseStream();
             if (pumpError && !abortCtrl.signal.aborted) {
               controller.error(pumpError);
               return;
@@ -929,6 +973,7 @@ export class TgStreamDO extends DurableObject<Env> {
             queue.length = 0;
             wakePump();
             wakePull();
+            releaseStream();
             physGen.return(undefined).catch(() => {});
           },
         });
@@ -936,6 +981,7 @@ export class TgStreamDO extends DurableObject<Env> {
 
       return new Response(outputStream, { status: body.status, headers });
     } catch (err: any) {
+      releaseStream();
       const msg = String(err?.message || err || "");
       const upper = msg.toUpperCase();
       const fwSec = this.parseFloodWaitSeconds(err);
