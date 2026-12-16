@@ -4690,6 +4690,7 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
             "api_id": int(API_ID),
             "api_hash": str(API_HASH),
             "bots": bots,
+            "portal_url": WORKER_POOL.get_portal_url(),
         })
 
     app_web.router.add_post("/api/admin/workers/remove", _api_admin_workers_remove)
