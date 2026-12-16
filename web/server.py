@@ -2478,6 +2478,9 @@ async def _api_save_worker_tokens(request):
         upsert=True
     )
     asyncio.create_task(init_worker_bots(uid))
+    wp = getattr(builtins, "WORKER_POOL", None)
+    if wp is not None and getattr(wp, "_cfg", {}).get("workers"):
+        asyncio.create_task(wp.sync_workers())
     
     # Clear access cache so the new bots are used immediately
     TG_ACCESS_CACHE.clear()
