@@ -59,13 +59,21 @@ interface PartSegment {
 
 const FILE_CACHE_TTL_MS = 20 * 60 * 1000; // 20 min
 const FILE_CACHE_MAX = 400;
+const PROBE_CACHE_MAX_BYTES = 512 * 1024; // 512 KB fast RAM cache inside DO (works on workers.dev)
+const PROBE_CACHE_MAX_ENTRIES = 16;
+const PROBE_CACHE_TTL_MS = 15 * 60 * 1000;
+const CONNECT_TIMEOUT_MS = 6500;
+const FIRST_CHUNK_TIMEOUT_MS = 6500;
+const PREFETCH_CHUNKS = 2;
 
 export class TgStreamDO extends DurableObject<Env> {
   private client: Client | null = null;
   private botToken: string = "";
   private connecting: Promise<Client> | null = null;
   private fileCache = new Map<string, CachedMedia>();
+  private probeCache = new Map<string, { data: Uint8Array; mime: string; cachedAt: number }>();
   private persistedChats = new Set<string>();
+  private floodUntilByKey = new Map<string, number>();
   private sqlReady = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -110,6 +118,54 @@ export class TgStreamDO extends DurableObject<Env> {
   private kvDel(key: string) {
     this.ensureSql();
     this.ctx.storage.sql.exec("DELETE FROM kv WHERE k = ?1", key);
+  }
+
+  private withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} (${ms}ms)`)), ms);
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
+  }
+
+  private parseFloodWaitSeconds(err: any): number {
+    if (!err) return 0;
+    const direct = Number(err.seconds ?? err.value ?? 0);
+    if (Number.isFinite(direct) && direct > 0 && String(err?.message || err?.name || "").toUpperCase().includes("FLOOD")) {
+      return Math.ceil(direct);
+    }
+    const msg = String(err?.message || err || "");
+    const m = msg.match(/(?:FLOOD(?:_PREMIUM)?|SLOWMODE)_WAIT[_ ](\d+)/i) || msg.match(/wait of (\d+) seconds/i);
+    return m ? Math.max(1, Number(m[1])) : 0;
+  }
+
+  private getFloodRemainingSec(token: string): number {
+    const key = `flood_${this.tokenFingerprint(token)}`;
+    const now = Date.now();
+    let until = this.floodUntilByKey.get(key) || 0;
+    if (!until) {
+      const saved = Number(this.kvGet(key) || 0);
+      if (saved > now) {
+        until = saved;
+        this.floodUntilByKey.set(key, until);
+      }
+    }
+    if (until > now) return Math.ceil((until - now) / 1000);
+    if (until > 0) {
+      this.floodUntilByKey.delete(key);
+      this.kvDel(key);
+    }
+    return 0;
+  }
+
+  private markFloodWait(token: string, seconds: number) {
+    const waitSec = Math.max(5, Math.min(3600, Math.ceil(seconds) + 3));
+    const until = Date.now() + waitSec * 1000;
+    const key = `flood_${this.tokenFingerprint(token)}`;
+    this.floodUntilByKey.set(key, until);
+    this.kvSet(key, String(until));
   }
 
   private getChunkSize(): number {
@@ -543,18 +599,73 @@ export class TgStreamDO extends DurableObject<Env> {
       return new Response("Not found", { status: 404 });
     }
 
+    let activeToken = "";
     try {
       const body = (await request.json()) as StreamRequestBody;
-      const client = await this.getClient(body);
+      const creds = this.resolveCredentials(body);
+      activeToken = creds.token;
+
+      // 1. Instant fast-fail if this bot slot is in FloodWait cooldown (0ms wait)
+      const floodLeft = this.getFloodRemainingSec(activeToken);
+      if (floodLeft > 0) {
+        return new Response(`Bot slot ${body.botIndex} in FLOOD_WAIT (${floodLeft}s)`, {
+          status: 429,
+          headers: {
+            "Retry-After": String(floodLeft),
+            "Access-Control-Allow-Origin": "*",
+          },
+        });
+      }
 
       const innerOffset = Math.max(0, Math.floor(Number(body.innerOffset || 0)));
       const compMethod = Number(body.compMethod || 0);
       const compSize = Math.max(0, Math.floor(Number(body.compSize || 0)));
 
-      let fileSize = Number(body.totalSize || 0);
+      // 2. Fast in-DO RAM probe cache hit (works on *.workers.dev without Cache API)
+      const knownFileSize = Number(body.totalSize || 0);
+      const reqStart = Math.max(0, body.start);
+      const reqEnd = knownFileSize > 0 ? Math.min(knownFileSize - 1, body.end) : body.end;
+      const reqLen = reqEnd - reqStart + 1;
+      const isSmallProbe = compMethod === 0 && knownFileSize > 0 && reqLen > 0 && reqLen <= PROBE_CACHE_MAX_BYTES;
+      const probeKey = isSmallProbe ? `${body.chatId}:${body.messageId}:${innerOffset}:${reqStart}-${reqEnd}` : "";
+
+      if (probeKey) {
+        const hit = this.probeCache.get(probeKey);
+        if (hit && Date.now() - hit.cachedAt < PROBE_CACHE_TTL_MS) {
+          const hitHdrs = new Headers({
+            "Content-Type": body.mime || hit.mime || "application/octet-stream",
+            "Accept-Ranges": "bytes",
+            "Content-Length": String(hit.data.byteLength),
+            "Cache-Control": "public, max-age=3600",
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Expose-Headers":
+              "Content-Range, Content-Length, Accept-Ranges, Content-Type, Content-Disposition, X-Destiny-Worker, X-Destiny-Slot, X-Destiny-Cache",
+            "X-Destiny-Worker": "v4-mtproto-do",
+            "X-Destiny-Slot": String(body.botIndex),
+            "X-Destiny-Cache": "DO-HIT",
+          });
+          if (body.status === 206) {
+            hitHdrs.set("Content-Range", `bytes ${reqStart}-${reqEnd}/${knownFileSize}`);
+          }
+          if (body.filename) {
+            const clean = body.filename.replace(/[\r\n"]/g, "_").trim();
+            const ascii = clean.replace(/[^\x20-\x7E]/g, "_");
+            hitHdrs.set("Content-Disposition", `inline; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(clean)}`);
+          }
+          return new Response(new Uint8Array(hit.data), { status: body.status, headers: hitHdrs });
+        }
+      }
+
+      const client = await this.withTimeout(this.getClient(body), CONNECT_TIMEOUT_MS, "MTProto connect timeout");
+
+      let fileSize = knownFileSize;
       let fallbackMime = body.mime || "application/octet-stream";
       if (fileSize <= 0) {
-        const anchorMedia = await this.resolveMedia(client, body.chatId, body.messageId, false);
+        const anchorMedia = await this.withTimeout(
+          this.resolveMedia(client, body.chatId, body.messageId, false),
+          CONNECT_TIMEOUT_MS,
+          "MTProto resolveMedia timeout"
+        );
         fileSize = Number(anchorMedia.fileSize || 0);
         fallbackMime = body.mime || anchorMedia.mimeType || fallbackMime;
       }
@@ -568,7 +679,66 @@ export class TgStreamDO extends DurableObject<Env> {
       const physicalNeededEnd = compMethod === 8 ? compSize : end + 1;
       const segments = this.buildSegments(body, innerOffset, physicalNeededEnd);
 
+      const headers = new Headers({
+        "Content-Type": fallbackMime,
+        "Accept-Ranges": "bytes",
+        "Content-Length": String(expectedLen),
+        "Cache-Control": "public, max-age=3600",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Expose-Headers":
+          "Content-Range, Content-Length, Accept-Ranges, Content-Type, Content-Disposition, X-Destiny-Worker, X-Destiny-Slot, X-Destiny-Cache",
+        "X-Destiny-Worker": "v4-mtproto-do",
+        "X-Destiny-Slot": String(body.botIndex),
+        "X-Destiny-Cache": "MISS",
+      });
+      if (body.status === 206) {
+        headers.set("Content-Range", `bytes ${start}-${end}/${fileSize}`);
+      }
+      if (body.filename) {
+        const clean = body.filename.replace(/[\r\n"]/g, "_").trim();
+        const ascii = clean.replace(/[^\x20-\x7E]/g, "_");
+        headers.set(
+          "Content-Disposition",
+          `inline; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(clean)}`
+        );
+      }
+
       const abortCtrl = new AbortController();
+
+      // 3. Small probe fast path (caches in DO RAM for instant repeat reads)
+      if (probeKey) {
+        const physGen = this.iteratePhysicalRange(
+          client,
+          body.chatId,
+          segments,
+          innerOffset + start,
+          expectedLen,
+          abortCtrl.signal
+        );
+        const chunks: Uint8Array[] = [];
+        let collected = 0;
+        while (collected < expectedLen) {
+          const res = await this.withTimeout(physGen.next(), FIRST_CHUNK_TIMEOUT_MS, "MTProto probe timeout");
+          if (res.done || !res.value) break;
+          chunks.push(res.value);
+          collected += res.value.byteLength;
+        }
+        physGen.return(undefined).catch(() => {});
+        if (collected <= 0) throw new Error("Telegram returned empty probe.");
+        const out = new Uint8Array(collected);
+        let pos = 0;
+        for (const c of chunks) {
+          out.set(c, pos);
+          pos += c.byteLength;
+        }
+        if (this.probeCache.size >= PROBE_CACHE_MAX_ENTRIES) {
+          const oldest = this.probeCache.keys().next().value;
+          if (oldest) this.probeCache.delete(oldest);
+        }
+        this.probeCache.set(probeKey, { data: out, mime: fallbackMime, cachedAt: Date.now() });
+        return new Response(out, { status: body.status, headers });
+      }
+
       let outputStream: ReadableStream<Uint8Array>;
 
       if (compMethod === 8 && compSize > 0) {
@@ -580,8 +750,11 @@ export class TgStreamDO extends DurableObject<Env> {
           compSize,
           abortCtrl.signal
         );
-        // Prime compressed stream chunk #1 before HTTP 200/206 so bot failover triggers cleanly
-        const firstComp = await compGen.next();
+        const firstComp = await this.withTimeout(
+          compGen.next(),
+          FIRST_CHUNK_TIMEOUT_MS,
+          "MTProto DEFLATE first-chunk timeout"
+        );
         if (firstComp.done || !firstComp.value) {
           throw new Error("Telegram returned empty stream on initial DEFLATE chunk.");
         }
@@ -659,68 +832,87 @@ export class TgStreamDO extends DurableObject<Env> {
           expectedLen,
           abortCtrl.signal
         );
-        // Prime chunk #1 BEFORE sending HTTP 200/206 so Telegram errors return 502 and trigger bot failover
-        const first = await physGen.next();
+        // Prime chunk #1 with strict 6.5s timeout so stuck/flooded bots fail over fast
+        const first = await this.withTimeout(
+          physGen.next(),
+          FIRST_CHUNK_TIMEOUT_MS,
+          "MTProto first-chunk timeout"
+        );
         if (first.done || !first.value) {
           throw new Error("Telegram returned empty stream on initial chunk.");
         }
-        let firstChunk: Uint8Array | null = first.value;
+
+        // 2-chunk async read-ahead pipeline: keeps Telegram pipe saturated while client reads
+        const queue: Uint8Array[] = [first.value];
+        let pumpDone = false;
+        let pumpError: any = null;
+        let notifyPull: (() => void) | null = null;
+        let notifyPump: (() => void) | null = null;
+        const wakePull = () => { const fn = notifyPull; notifyPull = null; if (fn) fn(); };
+        const wakePump = () => { const fn = notifyPump; notifyPump = null; if (fn) fn(); };
+
+        (async () => {
+          try {
+            while (!abortCtrl.signal.aborted) {
+              while (queue.length >= PREFETCH_CHUNKS && !abortCtrl.signal.aborted) {
+                await new Promise<void>((r) => { notifyPump = r; });
+              }
+              if (abortCtrl.signal.aborted) break;
+              const { done, value } = await physGen.next();
+              if (done || !value) break;
+              queue.push(value);
+              wakePull();
+            }
+          } catch (err) {
+            pumpError = err;
+          } finally {
+            pumpDone = true;
+            wakePull();
+          }
+        })();
+
         outputStream = new ReadableStream<Uint8Array>({
           async pull(controller) {
-            try {
-              if (firstChunk) {
-                const chunk = firstChunk;
-                firstChunk = null;
-                controller.enqueue(chunk);
-                return;
-              }
-              if (abortCtrl.signal.aborted) {
-                controller.close();
-                return;
-              }
-              const { done, value } = await physGen.next();
-              if (done || !value) {
-                controller.close();
-                return;
-              }
-              controller.enqueue(value);
-            } catch (err) {
-              if (!abortCtrl.signal.aborted) controller.error(err);
+            while (queue.length === 0 && !pumpDone && !abortCtrl.signal.aborted) {
+              await new Promise<void>((r) => { notifyPull = r; });
             }
+            if (queue.length > 0) {
+              const chunk = queue.shift()!;
+              wakePump();
+              controller.enqueue(chunk);
+              return;
+            }
+            if (pumpError && !abortCtrl.signal.aborted) {
+              controller.error(pumpError);
+              return;
+            }
+            controller.close();
           },
           cancel() {
             abortCtrl.abort();
+            queue.length = 0;
+            wakePump();
+            wakePull();
             physGen.return(undefined).catch(() => {});
           },
         });
-      }
-
-      const headers = new Headers({
-        "Content-Type": fallbackMime,
-        "Accept-Ranges": "bytes",
-        "Content-Length": String(expectedLen),
-        "Cache-Control": "private, max-age=3600",
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Expose-Headers":
-          "Content-Range, Content-Length, Accept-Ranges, Content-Type, Content-Disposition",
-      });
-
-      if (body.status === 206) {
-        headers.set("Content-Range", `bytes ${start}-${end}/${fileSize}`);
-      }
-      if (body.filename) {
-        const clean = body.filename.replace(/[\r\n"]/g, "_").trim();
-        const ascii = clean.replace(/[^\x20-\x7E]/g, "_");
-        headers.set(
-          "Content-Disposition",
-          `inline; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(clean)}`
-        );
       }
 
       return new Response(outputStream, { status: body.status, headers });
     } catch (err: any) {
       const msg = String(err?.message || err || "");
       const upper = msg.toUpperCase();
+      const fwSec = this.parseFloodWaitSeconds(err);
+      if (fwSec > 0 && activeToken) {
+        this.markFloodWait(activeToken, fwSec);
+        return new Response(`FLOOD_WAIT_${fwSec}`, {
+          status: 429,
+          headers: {
+            "Retry-After": String(fwSec),
+            "Access-Control-Allow-Origin": "*",
+          },
+        });
+      }
       const isAuthErr = upper.includes("AUTH_KEY") || upper.includes("SESSION_REVOKED") || upper.includes("UNAUTHORIZED");
       const isTransportErr =
         isAuthErr ||
