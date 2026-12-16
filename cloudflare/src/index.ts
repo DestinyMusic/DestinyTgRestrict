@@ -21,6 +21,7 @@ interface ResolvedBotConfig {
   apiId: number;
   apiHash: string;
   bots: string[];
+  portalUrl: string;
   source: "synced" | "env" | "none";
 }
 
@@ -40,8 +41,8 @@ function bumpCounter() {
 function corsHeaders(extra: Record<string, string> = {}): Record<string, string> {
   return {
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-    "Access-Control-Allow-Headers": "Range, If-Range, Content-Type, Accept, Origin",
+    "Access-Control-Allow-Methods": "GET, HEAD, POST, PROPFIND, OPTIONS",
+    "Access-Control-Allow-Headers": "Range, If-Range, Authorization, Depth, Content-Type, Accept, Origin",
     "Access-Control-Expose-Headers":
       "Content-Range, Content-Length, Accept-Ranges, Content-Type, Content-Disposition, X-Destiny-Worker, X-Destiny-Parallel, X-Destiny-Cache",
     "Access-Control-Max-Age": "86400",
@@ -144,6 +145,7 @@ function getConfigHubStub(env: Env): DurableObjectStub<TgStreamDO> {
 function envFallbackBotConfig(env: Env): ResolvedBotConfig {
   const apiId = Number(env.TG_API_ID || 0);
   const apiHash = String(env.TG_API_HASH || "").trim();
+  const portalUrl = String(env.PORTAL_URL || "").trim().replace(/\/+$/, "");
   const bots = String(env.TG_BOT_TOKENS || "")
     .split(",")
     .map((s) => s.trim())
@@ -152,6 +154,7 @@ function envFallbackBotConfig(env: Env): ResolvedBotConfig {
     apiId,
     apiHash,
     bots,
+    portalUrl,
     source: apiId && apiHash && bots.length > 0 ? "env" : "none",
   };
 }
@@ -163,25 +166,31 @@ async function resolveBotConfig(env: Env, forceRefresh = false): Promise<Resolve
   }
 
   const fallback = envFallbackBotConfig(env);
+  let portalUrl = fallback.portalUrl;
+
   try {
     const hub = getConfigHubStub(env);
     const resp = await hub.fetch("https://do.internal/config/get");
     if (resp.ok) {
       const synced = (await resp.json()) as SyncedBotConfig | null;
-      if (synced && Array.isArray(synced.bots) && synced.bots.length > 0) {
-        const apiId = Number(synced.apiId || fallback.apiId || 0);
-        const apiHash = String(synced.apiHash || fallback.apiHash || "").trim();
-        if (apiId && apiHash) {
-          const cfg: ResolvedBotConfig = { apiId, apiHash, bots: synced.bots, source: "synced" };
-          _cachedBotCfg = { cfg, expiresAt: now + CFG_CACHE_TTL_MS };
-          return cfg;
+      if (synced) {
+        if (synced.portalUrl) {
+          portalUrl = String(synced.portalUrl).trim().replace(/\/+$/, "");
+        }
+        if (Array.isArray(synced.bots) && synced.bots.length > 0) {
+          const apiId = Number(synced.apiId || fallback.apiId || 0);
+          const apiHash = String(synced.apiHash || fallback.apiHash || "").trim();
+          if (apiId && apiHash) {
+            const cfg: ResolvedBotConfig = { apiId, apiHash, bots: synced.bots, portalUrl, source: "synced" };
+            _cachedBotCfg = { cfg, expiresAt: now + CFG_CACHE_TTL_MS };
+            return cfg;
+          }
         }
       }
     }
   } catch {}
 
-  // Optional auto-pull from portal /api/cf/config if PORTAL_URL is set and no bots are loaded yet
-  const portalUrl = String(env.PORTAL_URL || "").trim().replace(/\/+$/, "");
+  // Optional auto-pull from portal /api/cf/config if portalUrl is known and no bots are loaded yet
   if (fallback.source === "none" && portalUrl && env.STREAM_SECRET) {
     try {
       const ts = String(Math.floor(now / 1000));
@@ -206,9 +215,9 @@ async function resolveBotConfig(env: Env, forceRefresh = false): Promise<Resolve
           await hub.fetch("https://do.internal/config/set", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ apiId, apiHash, bots }),
+            body: JSON.stringify({ apiId, apiHash, bots, portalUrl }),
           });
-          const cfg: ResolvedBotConfig = { apiId, apiHash, bots, source: "synced" };
+          const cfg: ResolvedBotConfig = { apiId, apiHash, bots, portalUrl, source: "synced" };
           _cachedBotCfg = { cfg, expiresAt: now + CFG_CACHE_TTL_MS };
           return cfg;
         }
@@ -216,8 +225,9 @@ async function resolveBotConfig(env: Env, forceRefresh = false): Promise<Resolve
     } catch {}
   }
 
-  _cachedBotCfg = { cfg: fallback, expiresAt: now + CFG_CACHE_TTL_MS };
-  return fallback;
+  const resolvedFallback: ResolvedBotConfig = { ...fallback, portalUrl };
+  _cachedBotCfg = { cfg: resolvedFallback, expiresAt: now + CFG_CACHE_TTL_MS };
+  return resolvedFallback;
 }
 
 async function handleApiSync(request: Request, env: Env): Promise<Response> {
@@ -244,6 +254,7 @@ async function handleApiSync(request: Request, env: Env): Promise<Response> {
     const parsed = JSON.parse(bodyStr || "{}");
     const apiId = Number(parsed.api_id || env.TG_API_ID || 0);
     const apiHash = String(parsed.api_hash || env.TG_API_HASH || "").trim();
+    const portalUrl = String(parsed.portal_url ?? parsed.portalUrl ?? env.PORTAL_URL ?? "").trim().replace(/\/+$/, "");
     const bots = Array.isArray(parsed.bots)
       ? Array.from(new Set(parsed.bots.map((t: any) => String(t || "").trim()).filter((t: string) => t.includes(":"))))
       : [];
@@ -252,7 +263,7 @@ async function handleApiSync(request: Request, env: Env): Promise<Response> {
     const saveResp = await hub.fetch("https://do.internal/config/set", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ apiId, apiHash, bots }),
+      body: JSON.stringify({ apiId, apiHash, bots, portalUrl }),
     });
     if (!saveResp.ok) {
       return new Response(await saveResp.text(), { status: 500 });
@@ -266,6 +277,7 @@ async function handleApiSync(request: Request, env: Env): Promise<Response> {
         source: active.source,
         bot_slots: active.bots.length,
         has_mtproto: Boolean(active.apiId && active.apiHash && active.bots.length > 0),
+        has_portal_proxy: Boolean(active.portalUrl),
       }),
       { status: 200, headers: { "Content-Type": "application/json" } }
     );
@@ -354,7 +366,7 @@ async function fetchDoSliceWithFailover(
   responseStatus: 200 | 206 = 206
 ): Promise<Response> {
   const slotCount = botCfg.bots.length;
-  const attempts = Math.min(3, slotCount);
+  const attempts = Math.min(6, slotCount);
   let lastErr: any = null;
 
   for (let a = 0; a < attempts; a++) {
@@ -384,7 +396,7 @@ async function fetchDoSliceWithFailover(
       const errTxt = await resp.text().catch(() => "");
       lastErr = new Error(`DO slot ${botIndex} HTTP ${resp.status}: ${errTxt.slice(0, 120)}`);
     } catch (err) {
-      if (signal.aborted) throw err;
+      if (signal?.aborted) throw err;
       lastErr = err;
     }
   }
@@ -811,13 +823,18 @@ async function handleVmap(request: Request, payload: any, env: Env): Promise<Res
   return new Response(stream, { status, headers: outHeaders });
 }
 
-async function proxyPortalAddon(request: Request, env: Env): Promise<Response> {
-  const portalUrl = String(env.PORTAL_URL || "").trim().replace(/\/+$/, "");
-  if (!portalUrl) {
-    return new Response("PORTAL_URL not configured on Worker.", { status: 404, headers: corsHeaders() });
+async function proxyPortalAddon(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  portalUrl: string
+): Promise<Response> {
+  const cleanOrigin = String(portalUrl || "").trim().replace(/\/+$/, "");
+  if (!cleanOrigin) {
+    return new Response("Portal Origin URL not configured on Worker.", { status: 503, headers: corsHeaders() });
   }
   const inUrl = new URL(request.url);
-  const targetUrl = `${portalUrl}${inUrl.pathname}${inUrl.search}`;
+  const targetUrl = `${cleanOrigin}${inUrl.pathname}${inUrl.search}`;
   const fwdHeaders = new Headers(request.headers);
   fwdHeaders.set("X-Forwarded-Proto", inUrl.protocol.replace(":", ""));
   fwdHeaders.set("X-Forwarded-Host", inUrl.host);
@@ -826,12 +843,38 @@ async function proxyPortalAddon(request: Request, env: Env): Promise<Response> {
   const init: RequestInit = {
     method: request.method,
     headers: fwdHeaders,
-    redirect: "manual", // Keep 302 -> /tg?t=... so media streams direct from CF!
+    redirect: "manual",
   };
   if (request.method !== "GET" && request.method !== "HEAD") {
     init.body = request.body;
   }
   const up = await fetch(targetUrl, init);
+
+  // Zero-hop inline dispatch: intercept 302 -> this Worker's /tg|/http|/vmap|/img so
+  // WebDAV, OpenSubsonic, M3U & Stremio players get direct 200/206 HTTPS with 0 redirects & 0 VPS media egress
+  if (
+    (up.status === 301 || up.status === 302 || up.status === 307 || up.status === 308) &&
+    (request.method === "GET" || request.method === "HEAD")
+  ) {
+    const loc = up.headers.get("Location");
+    if (loc) {
+      try {
+        const locUrl = new URL(loc, inUrl.origin);
+        const locPath = locUrl.pathname.replace(/\/+$/, "") || "/";
+        const kindMap: Record<string, string> = { "/tg": "tg", "/http": "http", "/vmap": "vmap", "/img": "img" };
+        const kind = kindMap[locPath];
+        if (locUrl.origin === inUrl.origin && kind) {
+          const token = locUrl.searchParams.get("t") || "";
+          const payload = await verifyToken(token, String(env.STREAM_SECRET || ""), kind);
+          if (kind === "tg") return await handleTgMtproto(request, payload, env, ctx);
+          if (kind === "http") return await handleHttp(request, payload, env);
+          if (kind === "vmap") return await handleVmap(request, payload, env);
+          if (kind === "img") return await handleImg(request, payload, ctx);
+        }
+      } catch {}
+    }
+  }
+
   const outHeaders = new Headers(up.headers);
   outHeaders.set("Access-Control-Allow-Origin", "*");
   return new Response(request.method === "HEAD" ? null : up.body, {
@@ -852,10 +895,17 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders(extra) });
     }
 
-    // Optional HTTPS front-end proxy for /music/* and /stremio/* (Manifest, WebDAV, Subsonic, M3U)
-    if ((path.startsWith("/music/") || path === "/music" || path.startsWith("/stremio/") || path === "/stremio") && env.PORTAL_URL) {
+    // HTTPS front-end proxy for /music/* and /stremio/* (Manifest, WebDAV, Subsonic, M3U)
+    if (path.startsWith("/music/") || path === "/music" || path.startsWith("/stremio/") || path === "/stremio") {
       bumpCounter();
-      return await proxyPortalAddon(request, env);
+      const botCfg = await resolveBotConfig(env);
+      if (!botCfg.portalUrl) {
+        return new Response(
+          "Portal Origin URL is not synced yet. Set it in Admin Panel -> Multi-Worker Pool (or config.env PORTAL_URL) and click Sync Bots.",
+          { status: 503, headers: corsHeaders() }
+        );
+      }
+      return await proxyPortalAddon(request, env, ctx, botCfg.portalUrl);
     }
 
     // Signed Admin Panel bot sync endpoint (matches worker_pool.py sync_workers)
@@ -875,7 +925,7 @@ export default {
       }
       const botCfg = await resolveBotConfig(env);
       const botCount = botCfg.bots.length;
-      const maxParallel = Math.max(1, Math.min(4, Number(env.PARALLEL_BOTS || 4)));
+      const maxParallel = Math.max(1, Math.min(4, Number(env.PARALLEL_BOTS || 1)));
       return new Response(
         JSON.stringify({
           ok: true,
@@ -890,6 +940,7 @@ export default {
           requests: _isolateReqCount,
           has_secret: Boolean(env.STREAM_SECRET),
           has_mtproto: Boolean(botCfg.apiId && botCfg.apiHash && botCount > 0),
+          has_portal_proxy: Boolean(botCfg.portalUrl),
           bot_slots: botCount,
           quota_exceeded: false,
         }),
