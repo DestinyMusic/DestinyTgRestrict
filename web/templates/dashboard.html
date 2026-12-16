@@ -3949,7 +3949,7 @@
 
                             <!-- 📱 QR CODE METHOD -->
                             <div id="tg-login-qr-section" style="text-align: center; padding: 12px 0;">
-                                <script src="https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js"></script>
+                                <script defer src="https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js"></script>
 
                                 <div id="qr-loading-box" style="padding: 26px; font-size: 13px; color: var(--subtext);">
                                     <div style="font-size: 24px; margin-bottom: 8px;">⏳</div> Generating secure Telegram login token...
@@ -4550,6 +4550,8 @@
                 } else {
                     alert("Login Failed: " + data.message);
                 }
+            } catch (err) {
+                alert("Login Error: " + (err?.message || "Could not reach server."));
             } finally {
                 btn.innerText = originalText;
                 btn.style.opacity = "1";
