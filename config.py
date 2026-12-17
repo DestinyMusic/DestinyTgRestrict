@@ -105,7 +105,7 @@ if _total_ram_gb <= 0.8:
     DYNAMIC_CHUNK_SIZE = 1 * 1024 * 1024      # 1MB chunks for Micro VPS (<1GB RAM)
     DYNAMIC_GLOBAL_UPLOADS = 5                # Max 5 active TCP connections
     DYNAMIC_USER_UPLOADS = 2
-    DYNAMIC_CONCURRENCY = 2                   # Max 2 bots per stream
+    DYNAMIC_CONCURRENCY = 4                   # Max 4 bots per stream (~4-8MB in flight)
 elif _total_ram_gb <= 2.5:
     DYNAMIC_CHUNK_SIZE = 3 * 1024 * 1024      # 3MB chunks for Medium (1-2GB RAM)
     DYNAMIC_GLOBAL_UPLOADS = 15
@@ -117,7 +117,11 @@ else:
     DYNAMIC_USER_UPLOADS = 5
     DYNAMIC_CONCURRENCY = 8                   # Max 8 bots per stream
 
-logger.info(f"⚙️ Auto-Tuner: {_total_ram_gb:.1f}GB RAM | {_cpu_cores} CPUs ➔ Chunks: {DYNAMIC_CHUNK_SIZE//1024//1024}MB | Max Streams: {DYNAMIC_GLOBAL_UPLOADS}")
+_env_conc = os.environ.get("DYNAMIC_CONCURRENCY", "").strip()
+if _env_conc.isdigit() and int(_env_conc) > 0:
+    DYNAMIC_CONCURRENCY = int(_env_conc)
+
+logger.info(f"⚙️ Auto-Tuner: {_total_ram_gb:.1f}GB RAM | {_cpu_cores} CPUs ➔ Chunks: {DYNAMIC_CHUNK_SIZE//1024//1024}MB | Max Streams: {DYNAMIC_GLOBAL_UPLOADS} | Concurrency: {DYNAMIC_CONCURRENCY}")
 
 TASK_QUEUE = defaultdict(list)
 io_executor = ThreadPoolExecutor(max_workers=4 if _total_ram_gb <= 1.0 else min(16, _cpu_cores * 4))
