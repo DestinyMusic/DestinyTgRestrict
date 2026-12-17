@@ -58,9 +58,48 @@ SUDOS = [int(x) for x in str(os.environ.get("SUDOS", "")).split(",") if x.strip(
 # --------------------------------------------------------------------------
 # --- APPLICATION STATE & HARDWARE AUTO-TUNER ---
 # --------------------------------------------------------------------------
-# 🟢 FIX: Dynamically scan server hardware to set safe RAM/CPU limits!
-_total_ram_gb = psutil.virtual_memory().total / (1024**3)
-_cpu_cores = os.cpu_count() or 2
+# 🟢 FIX: Read Docker cgroup limits first (Orkestr/Render/Koyeb) before falling back to host RAM/CPU!
+def _detect_container_ram_gb():
+    if os.environ.get("LOW_RAM_MODE", "").lower() in {"1", "true", "yes"}:
+        return 0.5
+    host_bytes = psutil.virtual_memory().total
+    limit_bytes = host_bytes
+    for cg_path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            with open(cg_path, "r", encoding="utf-8") as f:
+                raw_val = f.read().strip()
+            if raw_val.isdigit():
+                val = int(raw_val)
+                if 0 < val < limit_bytes:
+                    limit_bytes = val
+                    break
+        except Exception:
+            pass
+    return limit_bytes / (1024**3)
+
+def _detect_container_cpus():
+    host_cpus = os.cpu_count() or 2
+    try:
+        with open("/sys/fs/cgroup/cpu.max", "r", encoding="utf-8") as f:
+            raw = f.read().strip().split()
+        if len(raw) == 2 and raw[0].isdigit() and raw[1].isdigit() and int(raw[1]) > 0:
+            quota, period = int(raw[0]), int(raw[1])
+            return min(host_cpus, max(1, (quota + period - 1) // period))
+    except Exception:
+        pass
+    try:
+        with open("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "r", encoding="utf-8") as f:
+            quota = int(f.read().strip())
+        with open("/sys/fs/cgroup/cpu/cpu.cfs_period_us", "r", encoding="utf-8") as f:
+            period = int(f.read().strip())
+        if quota > 0 and period > 0:
+            return min(host_cpus, max(1, (quota + period - 1) // period))
+    except Exception:
+        pass
+    return host_cpus
+
+_total_ram_gb = _detect_container_ram_gb()
+_cpu_cores = _detect_container_cpus()
 
 if _total_ram_gb <= 0.8:
     DYNAMIC_CHUNK_SIZE = 1 * 1024 * 1024      # 1MB chunks for Micro VPS (<1GB RAM)
@@ -80,8 +119,8 @@ else:
 
 logger.info(f"⚙️ Auto-Tuner: {_total_ram_gb:.1f}GB RAM | {_cpu_cores} CPUs ➔ Chunks: {DYNAMIC_CHUNK_SIZE//1024//1024}MB | Max Streams: {DYNAMIC_GLOBAL_UPLOADS}")
 
-TASK_QUEUE = defaultdict(list) 
-io_executor = ThreadPoolExecutor(max_workers=min(32, _cpu_cores * 4))
+TASK_QUEUE = defaultdict(list)
+io_executor = ThreadPoolExecutor(max_workers=4 if _total_ram_gb <= 1.0 else min(16, _cpu_cores * 4))
 
 HELP_TXT = """<b>📚 ULTIMATE BOT USAGE GUIDE</b>
 
