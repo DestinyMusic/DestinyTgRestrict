@@ -1021,8 +1021,7 @@ async def _api_add_watcher(request):
             if user_session:
                 u_api = await db.get_api_id(user_id) or API_ID
                 u_hash = await db.get_api_hash(user_id) or API_HASH
-                # 🟢 FIX: Increased workers to 100
-                new_client = Client(f"User_{user_id}", session_string=user_session, api_id=u_api, api_hash=u_hash, in_memory=True, workers=100, ipv6=False, **get_tg_client_meta())
+                new_client = Client(f"User_{user_id}", session_string=user_session, api_id=u_api, api_hash=u_hash, in_memory=True, workers=6, ipv6=False, **get_tg_client_meta())
                 new_client.add_handler(MessageHandler(user_watcher_handler, is_watched_chat))
                 await new_client.start()
                 USER_CLIENTS[user_id] = new_client
@@ -2079,7 +2078,7 @@ async def _api_topics_handler(request):
                 api_id=api_id,
                 api_hash=api_hash,
                 in_memory=True,
-                workers=100,
+                workers=6,
                 ipv6=False,
                 **get_tg_client_meta(),
             )
@@ -2144,7 +2143,7 @@ async def _api_chat_details_handler(request):
         try:
             api_id = await db.get_api_id(uid) or API_ID
             api_hash = await db.get_api_hash(uid) or API_HASH
-            uclient = Client(f"User_{uid}", session_string=session_str, api_id=api_id, api_hash=api_hash, in_memory=True, workers=100, ipv6=False, **get_tg_client_meta())
+            uclient = Client(f"User_{uid}", session_string=session_str, api_id=api_id, api_hash=api_hash, in_memory=True, workers=6, ipv6=False, **get_tg_client_meta())
             uclient.add_handler(MessageHandler(user_watcher_handler, is_watched_chat))
             await uclient.start()
             USER_CLIENTS[uid] = uclient
@@ -2247,7 +2246,7 @@ async def _api_mediainfo_web_handler(request):
                 try:
                     api_id = await db.get_api_id(uid) or API_ID
                     api_hash = await db.get_api_hash(uid) or API_HASH
-                    uclient = Client(f"User_{uid}", session_string=session_str, api_id=api_id, api_hash=api_hash, in_memory=True, workers=100, ipv6=False, **get_tg_client_meta())
+                    uclient = Client(f"User_{uid}", session_string=session_str, api_id=api_id, api_hash=api_hash, in_memory=True, workers=6, ipv6=False, **get_tg_client_meta())
                     uclient.add_handler(MessageHandler(user_watcher_handler, is_watched_chat))
                     await uclient.start()
                     USER_CLIENTS[uid] = uclient
@@ -2429,10 +2428,23 @@ async def init_worker_bots(user_id=None):
             
         task_tokens = user_doc.get("task_tokens", [])
         
+        low_ram = os.environ.get("LOW_RAM_MODE", "").lower() in {"1", "true", "yes"}
+        if not low_ram:
+            for cg_path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+                try:
+                    raw_lim = open(cg_path, "r", encoding="utf-8").read().strip()
+                    if raw_lim.isdigit() and 0 < int(raw_lim) <= 1024 * 1024 * 1024:
+                        low_ram = True
+                        break
+                except Exception:
+                    pass
+        if not low_ram and "_total_ram_gb" in globals() and _total_ram_gb < 1.0:
+            low_ram = True
+
         # 1. Initialize Stream Bots
+        s_workers = 6 if low_ram else 16
         for idx, token in enumerate(stream_tokens, start=1):
             try:
-                s_workers = 32 if ("_total_ram_gb" in globals() and _total_ram_gb < 1.0) else 64
                 bot_client = Client(
                     f"stream_bot_{uid}_{idx}",
                     api_id=API_ID,
@@ -2446,18 +2458,27 @@ async def init_worker_bots(user_id=None):
                 )
                 await bot_client.start()
                 USER_STREAM_BOTS[uid].append(bot_client)
-                logger.info(f"🚀 Stream Bot {idx} active for user {uid}")
+                logger.info(f"🚀 Stream Bot {idx} active for user {uid} (workers={s_workers})")
             except Exception as e:
                 logger.warning(f"Failed to load stream token {idx} for {uid}: {e}")
 
         # 2. Initialize Task Bots
+        t_workers = 4 if low_ram else 16
         for idx, token in enumerate(task_tokens, start=1):
             try:
-                # 🟢 FIX: Increased workers to 100 to stop queue drops
-                bot_client = Client(f"task_bot_{uid}_{idx}", api_id=API_ID, api_hash=API_HASH, bot_token=token.strip(), in_memory=True, workers=100, no_updates=True, ipv6=False)
+                bot_client = Client(
+                    f"task_bot_{uid}_{idx}",
+                    api_id=API_ID,
+                    api_hash=API_HASH,
+                    bot_token=token.strip(),
+                    in_memory=True,
+                    workers=t_workers,
+                    no_updates=True,
+                    ipv6=False,
+                )
                 await bot_client.start()
                 USER_TASK_BOTS[uid].append(bot_client)
-                logger.info(f"🚀 Task Bot {idx} active for user {uid}")
+                logger.info(f"🚀 Task Bot {idx} active for user {uid} (workers={t_workers})")
             except Exception as e:
                 logger.warning(f"Failed to load task token {idx} for {uid}: {e}")
 
@@ -3056,7 +3077,7 @@ async def _api_playlist_handler(request):
                 
             async def zip_read_tg(off, length):
                 buf = bytearray()
-                async for chunk in parallel_stream_generator(primary_client, chat_id, parts_map, off, length):
+                async for chunk in parallel_stream_generator(primary_client, chat_id, parts_map, off, length, valid_pool=pool):
                     buf.extend(chunk)
                     if len(buf) >= length: break
                 return bytes(buf[:length])
@@ -4762,5 +4783,43 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
             logger.warning(f"[WorkerPool] Boot warning: {exc}")
 
     asyncio.create_task(_boot_saved_network_managers())
+
+    # Universal Keep-Alive Self-Pinger (Orkestr 15m / Render 15m / Koyeb 60m)
+    async def _keep_alive_self_ping():
+        if os.environ.get("DISABLE_SELF_PING", "").lower() in {"1", "true", "yes"}:
+            return
+        import aiohttp
+        try:
+            interval = max(120, int(os.environ.get("PING_INTERVAL") or 480))
+        except ValueError:
+            interval = 480
+
+        while True:
+            await asyncio.sleep(interval)
+            raw_url = (
+                os.environ.get("PORTAL_URL")
+                or os.environ.get("WEB_URL")
+                or os.environ.get("PUBLIC_URL")
+                or os.environ.get("APP_URL")
+                or os.environ.get("RENDER_EXTERNAL_URL")
+                or os.environ.get("KOYEB_PUBLIC_DOMAIN")
+                or os.environ.get("SPACE_HOST")
+                or globals().get("CACHED_WEB_URL")
+                or ""
+            ).strip().rstrip("/")
+            if not raw_url or "127.0.0.1" in raw_url or "localhost" in raw_url:
+                continue
+            if not raw_url.startswith(("http://", "https://")):
+                raw_url = f"https://{raw_url}"
+            ping_url = f"{raw_url}/health"
+            try:
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+                    async with session.get(ping_url, allow_redirects=True) as resp:
+                        if resp.status >= 400:
+                            logger.warning(f"[KeepAlive] {ping_url} returned HTTP {resp.status}")
+            except Exception as exc:
+                logger.warning(f"[KeepAlive] Ping failed ({ping_url}): {exc}")
+
+    asyncio.create_task(_keep_alive_self_ping())
 
 # ==============================================================================
