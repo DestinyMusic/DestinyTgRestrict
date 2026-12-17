@@ -3,27 +3,21 @@ import wasmModule from "@mtcute/wasm/mtcute-simd.wasm";
 import { initSync, ige256Encrypt, ige256Decrypt, SIMD_AVAILABLE } from "@mtcute/wasm";
 
 let wasmReady = false;
-let wasmError: string | null = null;
 try {
   initSync(wasmModule);
   wasmReady = true;
+  console.log(
+    "[aes_ige] @mtcute/wasm initialized (mode: simd, SIMD_AVAILABLE:",
+    SIMD_AVAILABLE,
+    ")"
+  );
 } catch (err) {
-  wasmError = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
   console.error(
     "[aes_ige] SIMD WASM init failed (SIMD_AVAILABLE:",
     SIMD_AVAILABLE,
     "), falling back to JS:",
     err
   );
-}
-
-export function getAesEngineInfo() {
-  return {
-    engine: wasmReady ? "mtcute-wasm-simd" : "js-ttable-fallback",
-    wasm_ready: wasmReady,
-    simd_available: SIMD_AVAILABLE,
-    wasm_error: wasmError,
-  };
 }
 
 // Fast zero-allocation 32-bit T-table AES-256-IGE for MTProto 2.0
@@ -74,10 +68,7 @@ function gmul(a: number, b: number): number {
   return p;
 }
 
-let tablesReady = false;
-function ensureTables() {
-  if (tablesReady) return;
-  tablesReady = true;
+(function initTables() {
   for (let i = 0; i < 256; i++) {
     INV_SBOX[SBOX[i]] = i;
   }
@@ -103,10 +94,9 @@ function ensureTables() {
     TD2[i] = ((td >>> 16) | (td << 16)) >>> 0;
     TD3[i] = ((td >>> 24) | (td << 8)) >>> 0;
   }
-}
+})();
 
 function expandEncryptKey256(key: Uint8Array): Uint32Array {
-  ensureTables();
   const w = new Uint32Array(60);
   for (let i = 0; i < 8; i++) {
     const o = i * 4;
@@ -170,7 +160,7 @@ export function aes256IgeEncrypt(
     key.byteLength === 32 &&
     iv.byteLength === 32
   ) {
-    return ige256Encrypt(input, key, iv) as Uint8Array<ArrayBuffer>;
+    return new Uint8Array(ige256Encrypt(input, key, iv));
   }
   const len = input.byteLength;
   const out = new Uint8Array(len);
@@ -234,7 +224,7 @@ export function aes256IgeDecrypt(
     key.byteLength === 32 &&
     iv.byteLength === 32
   ) {
-    return ige256Decrypt(input, key, iv) as Uint8Array<ArrayBuffer>;
+    return new Uint8Array(ige256Decrypt(input, key, iv));
   }
   const len = input.byteLength;
   const out = input; // Safe in-place decrypt: input words are read before writing
