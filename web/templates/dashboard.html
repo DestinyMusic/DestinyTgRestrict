@@ -3633,8 +3633,8 @@
                                 </div>
                             </div>
                             <div class="input-group" style="margin-top: 10px; margin-bottom: 0;">
-                                <label>Dedicated Worker Bot Tokens (Optional — One per line, 4+ recommended; never reuse server bots)</label>
-                                <textarea id="wp-add-bots" rows="3" data-no-i18n="1" placeholder="123456:ABC... (Auto-synced via /api/cf/config, or leave blank to use Cloudflare TG_BOT_TOKENS secret)" style="font-family: 'JetBrains Mono', monospace; font-size: 11.5px;"></textarea>
+                                <label>Dedicated Worker Bot Tokens (Optional — Legacy DO Workers only; Stateless v5 auto-uses VPS Stream Bots)</label>
+                                <textarea id="wp-add-bots" rows="3" data-no-i18n="1" placeholder="Leave blank for Stateless v5 (resolves via VPS Stream Bots)" style="font-family: 'JetBrains Mono', monospace; font-size: 11.5px;"></textarea>
                             </div>
                             <button type="button" class="primary-btn" style="margin-top: 12px; background: linear-gradient(135deg, #8b5cf6, #6366f1);" onclick="adminWorkerAdd()">➕ Add Worker & Probe /health</button>
                         </div>
@@ -3661,12 +3661,12 @@
                                     </select>
                                 </div>
                                 <div class="input-group" style="margin-bottom: 0;">
-                                    <label>HTTP Range Window (MB per Worker request)</label>
-                                    <input type="number" id="wp-chunk-mb" value="16" min="1" max="64">
+                                    <label>HTTP Range Window (MB per Worker request — 4 MB for Stateless Free Tier)</label>
+                                    <input type="number" id="wp-chunk-mb" value="4" min="1" max="64">
                                 </div>
                                 <div class="input-group" style="margin-bottom: 0;">
-                                    <label>Portal Origin URL (Worker HTTPS Proxy — optional, reads config.env PORTAL_URL if blank)</label>
-                                    <input type="url" id="wp-portal-url" data-no-i18n="1" placeholder="http://your-vps-ip:8080 (stored privately in MongoDB + Worker SQLite)">
+                                    <label>Portal Origin URL (Set PORTAL_URL secret on Cloudflare for cold starts)</label>
+                                    <input type="url" id="wp-portal-url" data-no-i18n="1" placeholder="http://your-vps-ip:8080">
                                 </div>
                             </div>
 
@@ -3674,7 +3674,7 @@
                                 <label class="srv-toggle-row">
                                     <div class="srv-toggle-meta">
                                         <div class="srv-toggle-title">🎵 Offload Music Server (BitChord, Subsonic, WebDAV, M3U)</div>
-                                        <div class="srv-toggle-desc">Routes Telegram audio, .001 splits, STORED & DEFLATE .zip through Cloudflare MTProto</div>
+                                        <div class="srv-toggle-desc">Routes Telegram audio, .001 splits & STORED .zip via Cloudflare (DEFLATE .zip auto-falls back to VPS)</div>
                                     </div>
                                     <span class="srv-switch"><input type="checkbox" id="wp-feat-music" checked><span class="srv-slider"></span></span>
                                 </label>
@@ -11215,7 +11215,7 @@
                 const errEl = document.getElementById('music-error-summary');
                 errEl.innerText = errCount > 0 ? `❌ ${errCount} Scan Error(s)` : '✅ 0 Scan Errors';
                 errEl.style.color = errCount > 0 ? '#fb7185' : '#10b981';
-                document.getElementById('music-pool-count').innerText = `${d.stream_bots_count || 0} bots • ${d.faststart_cached || 0}/6`;
+                document.getElementById('music-pool-count').innerText = `${d.stream_bots_count || 0} bots • ${d.faststart_cached || 0} cached`;
 
                 const liveItem = document.getElementById('music-live-item');
                 if (d.scanning && d.current_item) {
@@ -12169,11 +12169,16 @@
                 else if (w.state === 'quota_capped') { dotCls = 'scan'; stateTxt = 'Quota Capped'; }
                 else if (w.state === 'degraded') { dotCls = 'off'; stateTxt = 'Degraded'; }
 
+                const isStateless = w.mode === 'mtproto-stateless';
                 const parTag = w.parallel_bots > 1 ? ` • ${w.parallel_bots}x parallel` : '';
                 const proxyTag = w.has_portal_proxy ? ` <span class="srv-chip ok">🌐 HTTPS Proxy</span>` : '';
-                const mtprotoChip = (w.has_mtproto
-                    ? `<span class="srv-chip ok">⚡ MTProto v${w.version || 2} (${w.bot_slots || 0} bots${parTag})</span>`
-                    : (w.has_mtproto === false ? `<span class="srv-chip warn">⚠️ No MTProto Bots</span>` : '')) + proxyTag;
+                const mtprotoChip = (isStateless
+                    ? (w.has_mtproto
+                        ? `<span class="srv-chip ok">⚡ Stateless v${w.version || 5} (0 DO • ${w.max_window_mb || 4}MB)</span>`
+                        : `<span class="srv-chip warn">⚠️ Set PORTAL_URL Secret</span>`)
+                    : (w.has_mtproto
+                        ? `<span class="srv-chip ok">⚡ MTProto v${w.version || 2} (${w.bot_slots || 0} bots${parTag})</span>`
+                        : (w.has_mtproto === false ? `<span class="srv-chip warn">⚠️ No MTProto Bots</span>` : ''))) + proxyTag;
                 const latChip = w.latency_ms != null ? `<span class="srv-chip info">⏱ ${w.latency_ms}ms</span>` : '';
                 const pinChip = w.is_pinned ? `<span class="srv-chip purple">📌 PINNED ACTIVE</span>` : '';
                 const modeChip = `<span class="srv-chip">${w.quota_mode === 'exact' ? '📊 Exact CF Quota' : '📈 Est. Quota'}</span>`;
