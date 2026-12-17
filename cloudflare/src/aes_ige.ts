@@ -1,4 +1,4 @@
-// High-speed signed Int32Array + unrolled 14-round AES-256-IGE for V8 / Cloudflare Workers
+// Fast zero-allocation 32-bit T-table AES-256-IGE for MTProto 2.0
 
 const SBOX = new Uint8Array([
   0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
@@ -20,14 +20,14 @@ const SBOX = new Uint8Array([
 ]);
 
 const INV_SBOX = new Uint8Array(256);
-const TE0 = new Int32Array(256);
-const TE1 = new Int32Array(256);
-const TE2 = new Int32Array(256);
-const TE3 = new Int32Array(256);
-const TD0 = new Int32Array(256);
-const TD1 = new Int32Array(256);
-const TD2 = new Int32Array(256);
-const TD3 = new Int32Array(256);
+const TE0 = new Uint32Array(256);
+const TE1 = new Uint32Array(256);
+const TE2 = new Uint32Array(256);
+const TE3 = new Uint32Array(256);
+const TD0 = new Uint32Array(256);
+const TD1 = new Uint32Array(256);
+const TD2 = new Uint32Array(256);
+const TD3 = new Uint32Array(256);
 const RCON = new Uint8Array([0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36]);
 
 function xtime(a: number): number {
@@ -47,74 +47,83 @@ function gmul(a: number, b: number): number {
 }
 
 (function initTables() {
-  for (let i = 0; i < 256; i++) INV_SBOX[SBOX[i]] = i;
+  for (let i = 0; i < 256; i++) {
+    INV_SBOX[SBOX[i]] = i;
+  }
   for (let i = 0; i < 256; i++) {
     const s = SBOX[i];
     const s2 = xtime(s);
     const s3 = s2 ^ s;
-    const te = (s2 << 24) | (s << 16) | (s << 8) | s3;
+    const te = ((s2 << 24) | (s << 16) | (s << 8) | s3) >>> 0;
     TE0[i] = te;
-    TE1[i] = (te >>> 8) | (te << 24);
-    TE2[i] = (te >>> 16) | (te << 16);
-    TE3[i] = (te >>> 24) | (te << 8);
+    TE1[i] = ((te >>> 8) | (te << 24)) >>> 0;
+    TE2[i] = ((te >>> 16) | (te << 16)) >>> 0;
+    TE3[i] = ((te >>> 24) | (te << 8)) >>> 0;
 
     const is = INV_SBOX[i];
-    const td = (gmul(is, 14) << 24) | (gmul(is, 9) << 16) | (gmul(is, 13) << 8) | gmul(is, 11);
+    const td = (
+      (gmul(is, 14) << 24) |
+      (gmul(is, 9) << 16) |
+      (gmul(is, 13) << 8) |
+      gmul(is, 11)
+    ) >>> 0;
     TD0[i] = td;
-    TD1[i] = (td >>> 8) | (td << 24);
-    TD2[i] = (td >>> 16) | (td << 16);
-    TD3[i] = (td >>> 24) | (td << 8);
+    TD1[i] = ((td >>> 8) | (td << 24)) >>> 0;
+    TD2[i] = ((td >>> 16) | (td << 16)) >>> 0;
+    TD3[i] = ((td >>> 24) | (td << 8)) >>> 0;
   }
 })();
 
-const _ek = new Int32Array(60);
-const _dk = new Int32Array(60);
-
-function expandEncryptKey256(key: Uint8Array): Int32Array {
+function expandEncryptKey256(key: Uint8Array): Uint32Array {
+  const w = new Uint32Array(60);
   for (let i = 0; i < 8; i++) {
     const o = i * 4;
-    _ek[i] = (key[o] << 24) | (key[o + 1] << 16) | (key[o + 2] << 8) | key[o + 3];
+    w[i] = ((key[o] << 24) | (key[o + 1] << 16) | (key[o + 2] << 8) | key[o + 3]) >>> 0;
   }
   for (let i = 8; i < 60; i++) {
-    let temp = _ek[i - 1];
+    let temp = w[i - 1];
     if ((i & 7) === 0) {
       temp = (
         (SBOX[(temp >>> 16) & 255] << 24) |
         (SBOX[(temp >>> 8) & 255] << 16) |
         (SBOX[temp & 255] << 8) |
-        SBOX[temp >>> 24]
-      ) ^ (RCON[i >>> 3] << 24);
+        SBOX[(temp >>> 24) & 255]
+      ) >>> 0;
+      temp = (temp ^ (RCON[i >>> 3] << 24)) >>> 0;
     } else if ((i & 7) === 4) {
-      temp =
-        (SBOX[temp >>> 24] << 24) |
+      temp = (
+        (SBOX[(temp >>> 24) & 255] << 24) |
         (SBOX[(temp >>> 16) & 255] << 16) |
         (SBOX[(temp >>> 8) & 255] << 8) |
-        SBOX[temp & 255];
+        SBOX[temp & 255]
+      ) >>> 0;
     }
-    _ek[i] = _ek[i - 8] ^ temp;
+    w[i] = (w[i - 8] ^ temp) >>> 0;
   }
-  return _ek;
+  return w;
 }
 
-function expandDecryptKey256(key: Uint8Array): Int32Array {
+function expandDecryptKey256(key: Uint8Array): Uint32Array {
   const ek = expandEncryptKey256(key);
+  const dk = new Uint32Array(60);
   for (let r = 0; r <= 14; r++) {
     const src = (14 - r) * 4;
     const dst = r * 4;
-    _dk[dst] = ek[src];
-    _dk[dst + 1] = ek[src + 1];
-    _dk[dst + 2] = ek[src + 2];
-    _dk[dst + 3] = ek[src + 3];
+    dk[dst] = ek[src];
+    dk[dst + 1] = ek[src + 1];
+    dk[dst + 2] = ek[src + 2];
+    dk[dst + 3] = ek[src + 3];
   }
   for (let i = 4; i < 56; i++) {
-    const x = _dk[i];
-    _dk[i] =
-      TD0[SBOX[x >>> 24]] ^
+    const x = dk[i];
+    dk[i] = (
+      TD0[SBOX[(x >>> 24) & 255]] ^
       TD1[SBOX[(x >>> 16) & 255]] ^
       TD2[SBOX[(x >>> 8) & 255]] ^
-      TD3[SBOX[x & 255]];
+      TD3[SBOX[x & 255]]
+    ) >>> 0;
   }
-  return _dk;
+  return dk;
 }
 
 export function aes256IgeEncrypt(
@@ -125,42 +134,41 @@ export function aes256IgeEncrypt(
   const len = input.byteLength;
   const out = new Uint8Array(len);
   const w = expandEncryptKey256(key);
-  const te0 = TE0, te1 = TE1, te2 = TE2, te3 = TE3, sb = SBOX;
 
-  let c0 = (iv[0] << 24) | (iv[1] << 16) | (iv[2] << 8) | iv[3];
-  let c1 = (iv[4] << 24) | (iv[5] << 16) | (iv[6] << 8) | iv[7];
-  let c2 = (iv[8] << 24) | (iv[9] << 16) | (iv[10] << 8) | iv[11];
-  let c3 = (iv[12] << 24) | (iv[13] << 16) | (iv[14] << 8) | iv[15];
+  let c0 = ((iv[0] << 24) | (iv[1] << 16) | (iv[2] << 8) | iv[3]) >>> 0;
+  let c1 = ((iv[4] << 24) | (iv[5] << 16) | (iv[6] << 8) | iv[7]) >>> 0;
+  let c2 = ((iv[8] << 24) | (iv[9] << 16) | (iv[10] << 8) | iv[11]) >>> 0;
+  let c3 = ((iv[12] << 24) | (iv[13] << 16) | (iv[14] << 8) | iv[15]) >>> 0;
 
-  let p0 = (iv[16] << 24) | (iv[17] << 16) | (iv[18] << 8) | iv[19];
-  let p1 = (iv[20] << 24) | (iv[21] << 16) | (iv[22] << 8) | iv[23];
-  let p2 = (iv[24] << 24) | (iv[25] << 16) | (iv[26] << 8) | iv[27];
-  let p3 = (iv[28] << 24) | (iv[29] << 16) | (iv[30] << 8) | iv[31];
+  let p0 = ((iv[16] << 24) | (iv[17] << 16) | (iv[18] << 8) | iv[19]) >>> 0;
+  let p1 = ((iv[20] << 24) | (iv[21] << 16) | (iv[22] << 8) | iv[23]) >>> 0;
+  let p2 = ((iv[24] << 24) | (iv[25] << 16) | (iv[26] << 8) | iv[27]) >>> 0;
+  let p3 = ((iv[28] << 24) | (iv[29] << 16) | (iv[30] << 8) | iv[31]) >>> 0;
 
   for (let off = 0; off < len; off += 16) {
-    const in0 = (input[off] << 24) | (input[off + 1] << 16) | (input[off + 2] << 8) | input[off + 3];
-    const in1 = (input[off + 4] << 24) | (input[off + 5] << 16) | (input[off + 6] << 8) | input[off + 7];
-    const in2 = (input[off + 8] << 24) | (input[off + 9] << 16) | (input[off + 10] << 8) | input[off + 11];
-    const in3 = (input[off + 12] << 24) | (input[off + 13] << 16) | (input[off + 14] << 8) | input[off + 15];
+    const in0 = ((input[off] << 24) | (input[off + 1] << 16) | (input[off + 2] << 8) | input[off + 3]) >>> 0;
+    const in1 = ((input[off + 4] << 24) | (input[off + 5] << 16) | (input[off + 6] << 8) | input[off + 7]) >>> 0;
+    const in2 = ((input[off + 8] << 24) | (input[off + 9] << 16) | (input[off + 10] << 8) | input[off + 11]) >>> 0;
+    const in3 = ((input[off + 12] << 24) | (input[off + 13] << 16) | (input[off + 14] << 8) | input[off + 15]) >>> 0;
 
-    let s0 = in0 ^ c0 ^ w[0];
-    let s1 = in1 ^ c1 ^ w[1];
-    let s2 = in2 ^ c2 ^ w[2];
-    let s3 = in3 ^ c3 ^ w[3];
+    let s0 = (in0 ^ c0 ^ w[0]) >>> 0;
+    let s1 = (in1 ^ c1 ^ w[1]) >>> 0;
+    let s2 = (in2 ^ c2 ^ w[2]) >>> 0;
+    let s3 = (in3 ^ c3 ^ w[3]) >>> 0;
+
     let t0 = 0, t1 = 0, t2 = 0, t3 = 0;
-
     for (let r = 4; r < 56; r += 4) {
-      t0 = te0[s0 >>> 24] ^ te1[(s1 >>> 16) & 255] ^ te2[(s2 >>> 8) & 255] ^ te3[s3 & 255] ^ w[r];
-      t1 = te0[s1 >>> 24] ^ te1[(s2 >>> 16) & 255] ^ te2[(s3 >>> 8) & 255] ^ te3[s0 & 255] ^ w[r + 1];
-      t2 = te0[s2 >>> 24] ^ te1[(s3 >>> 16) & 255] ^ te2[(s0 >>> 8) & 255] ^ te3[s1 & 255] ^ w[r + 2];
-      t3 = te0[s3 >>> 24] ^ te1[(s0 >>> 16) & 255] ^ te2[(s1 >>> 8) & 255] ^ te3[s2 & 255] ^ w[r + 3];
+      t0 = (TE0[s0 >>> 24] ^ TE1[(s1 >>> 16) & 255] ^ TE2[(s2 >>> 8) & 255] ^ TE3[s3 & 255] ^ w[r]) >>> 0;
+      t1 = (TE0[s1 >>> 24] ^ TE1[(s2 >>> 16) & 255] ^ TE2[(s3 >>> 8) & 255] ^ TE3[s0 & 255] ^ w[r + 1]) >>> 0;
+      t2 = (TE0[s2 >>> 24] ^ TE1[(s3 >>> 16) & 255] ^ TE2[(s0 >>> 8) & 255] ^ TE3[s1 & 255] ^ w[r + 2]) >>> 0;
+      t3 = (TE0[s3 >>> 24] ^ TE1[(s0 >>> 16) & 255] ^ TE2[(s1 >>> 8) & 255] ^ TE3[s2 & 255] ^ w[r + 3]) >>> 0;
       s0 = t0; s1 = t1; s2 = t2; s3 = t3;
     }
 
-    t0 = ((sb[s0 >>> 24] << 24) | (sb[(s1 >>> 16) & 255] << 16) | (sb[(s2 >>> 8) & 255] << 8) | sb[s3 & 255]) ^ w[56] ^ p0;
-    t1 = ((sb[s1 >>> 24] << 24) | (sb[(s2 >>> 16) & 255] << 16) | (sb[(s3 >>> 8) & 255] << 8) | sb[s0 & 255]) ^ w[57] ^ p1;
-    t2 = ((sb[s2 >>> 24] << 24) | (sb[(s3 >>> 16) & 255] << 16) | (sb[(s0 >>> 8) & 255] << 8) | sb[s1 & 255]) ^ w[58] ^ p2;
-    t3 = ((sb[s3 >>> 24] << 24) | (sb[(s0 >>> 16) & 255] << 16) | (sb[(s1 >>> 8) & 255] << 8) | sb[s2 & 255]) ^ w[59] ^ p3;
+    t0 = (((SBOX[s0 >>> 24] << 24) | (SBOX[(s1 >>> 16) & 255] << 16) | (SBOX[(s2 >>> 8) & 255] << 8) | SBOX[s3 & 255]) ^ w[56] ^ p0) >>> 0;
+    t1 = (((SBOX[s1 >>> 24] << 24) | (SBOX[(s2 >>> 16) & 255] << 16) | (SBOX[(s3 >>> 8) & 255] << 8) | SBOX[s0 & 255]) ^ w[57] ^ p1) >>> 0;
+    t2 = (((SBOX[s2 >>> 24] << 24) | (SBOX[(s3 >>> 16) & 255] << 16) | (SBOX[(s0 >>> 8) & 255] << 8) | SBOX[s1 & 255]) ^ w[58] ^ p2) >>> 0;
+    t3 = (((SBOX[s3 >>> 24] << 24) | (SBOX[(s0 >>> 16) & 255] << 16) | (SBOX[(s1 >>> 8) & 255] << 8) | SBOX[s2 & 255]) ^ w[59] ^ p3) >>> 0;
 
     out[off] = t0 >>> 24; out[off + 1] = (t0 >>> 16) & 255; out[off + 2] = (t0 >>> 8) & 255; out[off + 3] = t0 & 255;
     out[off + 4] = t1 >>> 24; out[off + 5] = (t1 >>> 16) & 255; out[off + 6] = (t1 >>> 8) & 255; out[off + 7] = t1 & 255;
@@ -174,132 +182,56 @@ export function aes256IgeEncrypt(
 }
 
 export function aes256IgeDecrypt(
-  input: Uint8Array,
+  input: Uint8Array<ArrayBuffer>,
   key: Uint8Array,
   iv: Uint8Array
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   const len = input.byteLength;
+  const out = input; // Safe in-place decrypt: input words are read before writing
   const dk = expandDecryptKey256(key);
-  const td0 = TD0, td1 = TD1, td2 = TD2, td3 = TD3, isb = INV_SBOX;
 
-  // Hoist all 60 round keys into local 32-bit registers (zero array bounds checks per block)
-  const k0 = dk[0], k1 = dk[1], k2 = dk[2], k3 = dk[3];
-  const k4 = dk[4], k5 = dk[5], k6 = dk[6], k7 = dk[7];
-  const k8 = dk[8], k9 = dk[9], k10 = dk[10], k11 = dk[11];
-  const k12 = dk[12], k13 = dk[13], k14 = dk[14], k15 = dk[15];
-  const k16 = dk[16], k17 = dk[17], k18 = dk[18], k19 = dk[19];
-  const k20 = dk[20], k21 = dk[21], k22 = dk[22], k23 = dk[23];
-  const k24 = dk[24], k25 = dk[25], k26 = dk[26], k27 = dk[27];
-  const k28 = dk[28], k29 = dk[29], k30 = dk[30], k31 = dk[31];
-  const k32 = dk[32], k33 = dk[33], k34 = dk[34], k35 = dk[35];
-  const k36 = dk[36], k37 = dk[37], k38 = dk[38], k39 = dk[39];
-  const k40 = dk[40], k41 = dk[41], k42 = dk[42], k43 = dk[43];
-  const k44 = dk[44], k45 = dk[45], k46 = dk[46], k47 = dk[47];
-  const k48 = dk[48], k49 = dk[49], k50 = dk[50], k51 = dk[51];
-  const k52 = dk[52], k53 = dk[53], k54 = dk[54], k55 = dk[55];
-  const k56 = dk[56], k57 = dk[57], k58 = dk[58], k59 = dk[59];
+  let c0 = ((iv[0] << 24) | (iv[1] << 16) | (iv[2] << 8) | iv[3]) >>> 0;
+  let c1 = ((iv[4] << 24) | (iv[5] << 16) | (iv[6] << 8) | iv[7]) >>> 0;
+  let c2 = ((iv[8] << 24) | (iv[9] << 16) | (iv[10] << 8) | iv[11]) >>> 0;
+  let c3 = ((iv[12] << 24) | (iv[13] << 16) | (iv[14] << 8) | iv[15]) >>> 0;
 
-  let c0 = (iv[0] << 24) | (iv[1] << 16) | (iv[2] << 8) | iv[3];
-  let c1 = (iv[4] << 24) | (iv[5] << 16) | (iv[6] << 8) | iv[7];
-  let c2 = (iv[8] << 24) | (iv[9] << 16) | (iv[10] << 8) | iv[11];
-  let c3 = (iv[12] << 24) | (iv[13] << 16) | (iv[14] << 8) | iv[15];
-
-  let p0 = (iv[16] << 24) | (iv[17] << 16) | (iv[18] << 8) | iv[19];
-  let p1 = (iv[20] << 24) | (iv[21] << 16) | (iv[22] << 8) | iv[23];
-  let p2 = (iv[24] << 24) | (iv[25] << 16) | (iv[26] << 8) | iv[27];
-  let p3 = (iv[28] << 24) | (iv[29] << 16) | (iv[30] << 8) | iv[31];
-
-  let s0 = 0, s1 = 0, s2 = 0, s3 = 0;
-  let t0 = 0, t1 = 0, t2 = 0, t3 = 0;
+  let p0 = ((iv[16] << 24) | (iv[17] << 16) | (iv[18] << 8) | iv[19]) >>> 0;
+  let p1 = ((iv[20] << 24) | (iv[21] << 16) | (iv[22] << 8) | iv[23]) >>> 0;
+  let p2 = ((iv[24] << 24) | (iv[25] << 16) | (iv[26] << 8) | iv[27]) >>> 0;
+  let p3 = ((iv[28] << 24) | (iv[29] << 16) | (iv[30] << 8) | iv[31]) >>> 0;
 
   for (let off = 0; off < len; off += 16) {
-    const in0 = (input[off] << 24) | (input[off + 1] << 16) | (input[off + 2] << 8) | input[off + 3];
-    const in1 = (input[off + 4] << 24) | (input[off + 5] << 16) | (input[off + 6] << 8) | input[off + 7];
-    const in2 = (input[off + 8] << 24) | (input[off + 9] << 16) | (input[off + 10] << 8) | input[off + 11];
-    const in3 = (input[off + 12] << 24) | (input[off + 13] << 16) | (input[off + 14] << 8) | input[off + 15];
+    const in0 = ((input[off] << 24) | (input[off + 1] << 16) | (input[off + 2] << 8) | input[off + 3]) >>> 0;
+    const in1 = ((input[off + 4] << 24) | (input[off + 5] << 16) | (input[off + 6] << 8) | input[off + 7]) >>> 0;
+    const in2 = ((input[off + 8] << 24) | (input[off + 9] << 16) | (input[off + 10] << 8) | input[off + 11]) >>> 0;
+    const in3 = ((input[off + 12] << 24) | (input[off + 13] << 16) | (input[off + 14] << 8) | input[off + 15]) >>> 0;
 
-    s0 = in0 ^ p0 ^ k0; s1 = in1 ^ p1 ^ k1; s2 = in2 ^ p2 ^ k2; s3 = in3 ^ p3 ^ k3;
+    let s0 = (in0 ^ p0 ^ dk[0]) >>> 0;
+    let s1 = (in1 ^ p1 ^ dk[1]) >>> 0;
+    let s2 = (in2 ^ p2 ^ dk[2]) >>> 0;
+    let s3 = (in3 ^ p3 ^ dk[3]) >>> 0;
 
-    // 13 fully unrolled AES-256 inverse rounds (ping-pong s <-> t)
-    t0 = td0[s0 >>> 24] ^ td1[(s3 >>> 16) & 255] ^ td2[(s2 >>> 8) & 255] ^ td3[s1 & 255] ^ k4;
-    t1 = td0[s1 >>> 24] ^ td1[(s0 >>> 16) & 255] ^ td2[(s3 >>> 8) & 255] ^ td3[s2 & 255] ^ k5;
-    t2 = td0[s2 >>> 24] ^ td1[(s1 >>> 16) & 255] ^ td2[(s0 >>> 8) & 255] ^ td3[s3 & 255] ^ k6;
-    t3 = td0[s3 >>> 24] ^ td1[(s2 >>> 16) & 255] ^ td2[(s1 >>> 8) & 255] ^ td3[s0 & 255] ^ k7;
+    let t0 = 0, t1 = 0, t2 = 0, t3 = 0;
+    for (let r = 4; r < 56; r += 4) {
+      t0 = (TD0[s0 >>> 24] ^ TD1[(s3 >>> 16) & 255] ^ TD2[(s2 >>> 8) & 255] ^ TD3[s1 & 255] ^ dk[r]) >>> 0;
+      t1 = (TD0[s1 >>> 24] ^ TD1[(s0 >>> 16) & 255] ^ TD2[(s3 >>> 8) & 255] ^ TD3[s2 & 255] ^ dk[r + 1]) >>> 0;
+      t2 = (TD0[s2 >>> 24] ^ TD1[(s1 >>> 16) & 255] ^ TD2[(s0 >>> 8) & 255] ^ TD3[s3 & 255] ^ dk[r + 2]) >>> 0;
+      t3 = (TD0[s3 >>> 24] ^ TD1[(s2 >>> 16) & 255] ^ TD2[(s1 >>> 8) & 255] ^ TD3[s0 & 255] ^ dk[r + 3]) >>> 0;
+      s0 = t0; s1 = t1; s2 = t2; s3 = t3;
+    }
 
-    s0 = td0[t0 >>> 24] ^ td1[(t3 >>> 16) & 255] ^ td2[(t2 >>> 8) & 255] ^ td3[t1 & 255] ^ k8;
-    s1 = td0[t1 >>> 24] ^ td1[(t0 >>> 16) & 255] ^ td2[(t3 >>> 8) & 255] ^ td3[t2 & 255] ^ k9;
-    s2 = td0[t2 >>> 24] ^ td1[(t1 >>> 16) & 255] ^ td2[(t0 >>> 8) & 255] ^ td3[t3 & 255] ^ k10;
-    s3 = td0[t3 >>> 24] ^ td1[(t2 >>> 16) & 255] ^ td2[(t1 >>> 8) & 255] ^ td3[t0 & 255] ^ k11;
+    t0 = (((INV_SBOX[s0 >>> 24] << 24) | (INV_SBOX[(s3 >>> 16) & 255] << 16) | (INV_SBOX[(s2 >>> 8) & 255] << 8) | INV_SBOX[s1 & 255]) ^ dk[56] ^ c0) >>> 0;
+    t1 = (((INV_SBOX[s1 >>> 24] << 24) | (INV_SBOX[(s0 >>> 16) & 255] << 16) | (INV_SBOX[(s3 >>> 8) & 255] << 8) | INV_SBOX[s2 & 255]) ^ dk[57] ^ c1) >>> 0;
+    t2 = (((INV_SBOX[s2 >>> 24] << 24) | (INV_SBOX[(s1 >>> 16) & 255] << 16) | (INV_SBOX[(s0 >>> 8) & 255] << 8) | INV_SBOX[s3 & 255]) ^ dk[58] ^ c2) >>> 0;
+    t3 = (((INV_SBOX[s3 >>> 24] << 24) | (INV_SBOX[(s2 >>> 16) & 255] << 16) | (INV_SBOX[(s1 >>> 8) & 255] << 8) | INV_SBOX[s0 & 255]) ^ dk[59] ^ c3) >>> 0;
 
-    t0 = td0[s0 >>> 24] ^ td1[(s3 >>> 16) & 255] ^ td2[(s2 >>> 8) & 255] ^ td3[s1 & 255] ^ k12;
-    t1 = td0[s1 >>> 24] ^ td1[(s0 >>> 16) & 255] ^ td2[(s3 >>> 8) & 255] ^ td3[s2 & 255] ^ k13;
-    t2 = td0[s2 >>> 24] ^ td1[(s1 >>> 16) & 255] ^ td2[(s0 >>> 8) & 255] ^ td3[s3 & 255] ^ k14;
-    t3 = td0[s3 >>> 24] ^ td1[(s2 >>> 16) & 255] ^ td2[(s1 >>> 8) & 255] ^ td3[s0 & 255] ^ k15;
-
-    s0 = td0[t0 >>> 24] ^ td1[(t3 >>> 16) & 255] ^ td2[(t2 >>> 8) & 255] ^ td3[t1 & 255] ^ k16;
-    s1 = td0[t1 >>> 24] ^ td1[(t0 >>> 16) & 255] ^ td2[(t3 >>> 8) & 255] ^ td3[t2 & 255] ^ k17;
-    s2 = td0[t2 >>> 24] ^ td1[(t1 >>> 16) & 255] ^ td2[(t0 >>> 8) & 255] ^ td3[t3 & 255] ^ k18;
-    s3 = td0[t3 >>> 24] ^ td1[(t2 >>> 16) & 255] ^ td2[(t1 >>> 8) & 255] ^ td3[t0 & 255] ^ k19;
-
-    t0 = td0[s0 >>> 24] ^ td1[(s3 >>> 16) & 255] ^ td2[(s2 >>> 8) & 255] ^ td3[s1 & 255] ^ k20;
-    t1 = td0[s1 >>> 24] ^ td1[(s0 >>> 16) & 255] ^ td2[(s3 >>> 8) & 255] ^ td3[s2 & 255] ^ k21;
-    t2 = td0[s2 >>> 24] ^ td1[(s1 >>> 16) & 255] ^ td2[(s0 >>> 8) & 255] ^ td3[s3 & 255] ^ k22;
-    t3 = td0[s3 >>> 24] ^ td1[(s2 >>> 16) & 255] ^ td2[(s1 >>> 8) & 255] ^ td3[s0 & 255] ^ k23;
-
-    s0 = td0[t0 >>> 24] ^ td1[(t3 >>> 16) & 255] ^ td2[(t2 >>> 8) & 255] ^ td3[t1 & 255] ^ k24;
-    s1 = td0[t1 >>> 24] ^ td1[(t0 >>> 16) & 255] ^ td2[(t3 >>> 8) & 255] ^ td3[t2 & 255] ^ k25;
-    s2 = td0[t2 >>> 24] ^ td1[(t1 >>> 16) & 255] ^ td2[(t0 >>> 8) & 255] ^ td3[t3 & 255] ^ k26;
-    s3 = td0[t3 >>> 24] ^ td1[(t2 >>> 16) & 255] ^ td2[(t1 >>> 8) & 255] ^ td3[t0 & 255] ^ k27;
-
-    t0 = td0[s0 >>> 24] ^ td1[(s3 >>> 16) & 255] ^ td2[(s2 >>> 8) & 255] ^ td3[s1 & 255] ^ k28;
-    t1 = td0[s1 >>> 24] ^ td1[(s0 >>> 16) & 255] ^ td2[(s3 >>> 8) & 255] ^ td3[s2 & 255] ^ k29;
-    t2 = td0[s2 >>> 24] ^ td1[(s1 >>> 16) & 255] ^ td2[(s0 >>> 8) & 255] ^ td3[s3 & 255] ^ k30;
-    t3 = td0[s3 >>> 24] ^ td1[(s2 >>> 16) & 255] ^ td2[(s1 >>> 8) & 255] ^ td3[s0 & 255] ^ k31;
-
-    s0 = td0[t0 >>> 24] ^ td1[(t3 >>> 16) & 255] ^ td2[(t2 >>> 8) & 255] ^ td3[t1 & 255] ^ k32;
-    s1 = td0[t1 >>> 24] ^ td1[(t0 >>> 16) & 255] ^ td2[(t3 >>> 8) & 255] ^ td3[t2 & 255] ^ k33;
-    s2 = td0[t2 >>> 24] ^ td1[(t1 >>> 16) & 255] ^ td2[(t0 >>> 8) & 255] ^ td3[t3 & 255] ^ k34;
-    s3 = td0[t3 >>> 24] ^ td1[(t2 >>> 16) & 255] ^ td2[(t1 >>> 8) & 255] ^ td3[t0 & 255] ^ k35;
-
-    t0 = td0[s0 >>> 24] ^ td1[(s3 >>> 16) & 255] ^ td2[(s2 >>> 8) & 255] ^ td3[s1 & 255] ^ k36;
-    t1 = td0[s1 >>> 24] ^ td1[(s0 >>> 16) & 255] ^ td2[(s3 >>> 8) & 255] ^ td3[s2 & 255] ^ k37;
-    t2 = td0[s2 >>> 24] ^ td1[(s1 >>> 16) & 255] ^ td2[(s0 >>> 8) & 255] ^ td3[s3 & 255] ^ k38;
-    t3 = td0[s3 >>> 24] ^ td1[(s2 >>> 16) & 255] ^ td2[(s1 >>> 8) & 255] ^ td3[s0 & 255] ^ k39;
-
-    s0 = td0[t0 >>> 24] ^ td1[(t3 >>> 16) & 255] ^ td2[(t2 >>> 8) & 255] ^ td3[t1 & 255] ^ k40;
-    s1 = td0[t1 >>> 24] ^ td1[(t0 >>> 16) & 255] ^ td2[(t3 >>> 8) & 255] ^ td3[t2 & 255] ^ k41;
-    s2 = td0[t2 >>> 24] ^ td1[(t1 >>> 16) & 255] ^ td2[(t0 >>> 8) & 255] ^ td3[t3 & 255] ^ k42;
-    s3 = td0[t3 >>> 24] ^ td1[(t2 >>> 16) & 255] ^ td2[(t1 >>> 8) & 255] ^ td3[t0 & 255] ^ k43;
-
-    t0 = td0[s0 >>> 24] ^ td1[(s3 >>> 16) & 255] ^ td2[(s2 >>> 8) & 255] ^ td3[s1 & 255] ^ k44;
-    t1 = td0[s1 >>> 24] ^ td1[(s0 >>> 16) & 255] ^ td2[(s3 >>> 8) & 255] ^ td3[s2 & 255] ^ k45;
-    t2 = td0[s2 >>> 24] ^ td1[(s1 >>> 16) & 255] ^ td2[(s0 >>> 8) & 255] ^ td3[s3 & 255] ^ k46;
-    t3 = td0[s3 >>> 24] ^ td1[(s2 >>> 16) & 255] ^ td2[(s1 >>> 8) & 255] ^ td3[s0 & 255] ^ k47;
-
-    s0 = td0[t0 >>> 24] ^ td1[(t3 >>> 16) & 255] ^ td2[(t2 >>> 8) & 255] ^ td3[t1 & 255] ^ k48;
-    s1 = td0[t1 >>> 24] ^ td1[(t0 >>> 16) & 255] ^ td2[(t3 >>> 8) & 255] ^ td3[t2 & 255] ^ k49;
-    s2 = td0[t2 >>> 24] ^ td1[(t1 >>> 16) & 255] ^ td2[(t0 >>> 8) & 255] ^ td3[t3 & 255] ^ k50;
-    s3 = td0[t3 >>> 24] ^ td1[(t2 >>> 16) & 255] ^ td2[(t1 >>> 8) & 255] ^ td3[t0 & 255] ^ k51;
-
-    t0 = td0[s0 >>> 24] ^ td1[(s3 >>> 16) & 255] ^ td2[(s2 >>> 8) & 255] ^ td3[s1 & 255] ^ k52;
-    t1 = td0[s1 >>> 24] ^ td1[(s0 >>> 16) & 255] ^ td2[(s3 >>> 8) & 255] ^ td3[s2 & 255] ^ k53;
-    t2 = td0[s2 >>> 24] ^ td1[(s1 >>> 16) & 255] ^ td2[(s0 >>> 8) & 255] ^ td3[s3 & 255] ^ k54;
-    t3 = td0[s3 >>> 24] ^ td1[(s2 >>> 16) & 255] ^ td2[(s1 >>> 8) & 255] ^ td3[s0 & 255] ^ k55;
-
-    // Final Round 14
-    s0 = ((isb[t0 >>> 24] << 24) | (isb[(t3 >>> 16) & 255] << 16) | (isb[(t2 >>> 8) & 255] << 8) | isb[t1 & 255]) ^ k56 ^ c0;
-    s1 = ((isb[t1 >>> 24] << 24) | (isb[(t0 >>> 16) & 255] << 16) | (isb[(t3 >>> 8) & 255] << 8) | isb[t2 & 255]) ^ k57 ^ c1;
-    s2 = ((isb[t2 >>> 24] << 24) | (isb[(t1 >>> 16) & 255] << 16) | (isb[(t0 >>> 8) & 255] << 8) | isb[t3 & 255]) ^ k58 ^ c2;
-    s3 = ((isb[t3 >>> 24] << 24) | (isb[(t2 >>> 16) & 255] << 16) | (isb[(t1 >>> 8) & 255] << 8) | isb[t0 & 255]) ^ k59 ^ c3;
-
-    // In-place write back
-    input[off] = s0 >>> 24; input[off + 1] = (s0 >>> 16) & 255; input[off + 2] = (s0 >>> 8) & 255; input[off + 3] = s0 & 255;
-    input[off + 4] = s1 >>> 24; input[off + 5] = (s1 >>> 16) & 255; input[off + 6] = (s1 >>> 8) & 255; input[off + 7] = s1 & 255;
-    input[off + 8] = s2 >>> 24; input[off + 9] = (s2 >>> 16) & 255; input[off + 10] = (s2 >>> 8) & 255; input[off + 11] = s2 & 255;
-    input[off + 12] = s3 >>> 24; input[off + 13] = (s3 >>> 16) & 255; input[off + 14] = (s3 >>> 8) & 255; input[off + 15] = s3 & 255;
+    out[off] = t0 >>> 24; out[off + 1] = (t0 >>> 16) & 255; out[off + 2] = (t0 >>> 8) & 255; out[off + 3] = t0 & 255;
+    out[off + 4] = t1 >>> 24; out[off + 5] = (t1 >>> 16) & 255; out[off + 6] = (t1 >>> 8) & 255; out[off + 7] = t1 & 255;
+    out[off + 8] = t2 >>> 24; out[off + 9] = (t2 >>> 16) & 255; out[off + 10] = (t2 >>> 8) & 255; out[off + 11] = t2 & 255;
+    out[off + 12] = t3 >>> 24; out[off + 13] = (t3 >>> 16) & 255; out[off + 14] = (t3 >>> 8) & 255; out[off + 15] = t3 & 255;
 
     c0 = in0; c1 = in1; c2 = in2; c3 = in3;
-    p0 = s0; p1 = s1; p2 = s2; p3 = s3;
+    p0 = t0; p1 = t1; p2 = t2; p3 = t3;
   }
-  return input;
+  return out;
 }
