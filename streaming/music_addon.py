@@ -29,9 +29,10 @@ from pyrogram import filters, raw
 from pyrogram.errors import FloodWait
 from pyrogram.handlers import MessageHandler
 
-MUSIC_ADDON_VERSION = "3.1.0"
+MUSIC_ADDON_VERSION = "1.0.0"
 MUSIC_FAST_START_BYTES = 2 * 1024 * 1024 if ("_total_ram_gb" in globals() and _total_ram_gb <= 1.5) else 3 * 1024 * 1024
 MUSIC_TAG_SLICE_BYTES = 128 * 1024        # 128 KB tag/header slice cache
+MUSIC_TAIL_SLICE_BYTES = 512 * 1024       # 512 KB tail cache (MP4 moov / DSF / WAV / APEv2 tags)
 
 MUSIC_AUDIO_EXTS = {
     "flac", "alac", "wav", "aiff", "aif", "aifc", "dsf", "dff", "wv", "ape",
@@ -191,6 +192,13 @@ MUSIC_SOURCE_CHAT_IDS = set()     # Live-filter set of monitored chat_ids
 MUSIC_TRACK_INDEX = []            # list[dict]
 MUSIC_TRACK_BY_ID = {}            # dict[str, dict]
 MUSIC_INDEXED_ZIP_MSGS = set()    # set[(chat_id, msg_id)] for O(1) skip on rescan
+MUSIC_INDEXED_SPLIT_MSGS = set()  # set[(chat_id, msg_id)] for all parts of stitched audio/ZIP splits
+
+_M_SPLIT_EXTS_RX = r"flac|alac|wav|aiff|aif|aifc|dsf|dff|wv|ape|m4a|m4b|mp3|ogg|opus|aac|wma|mka|ac3|eac3|ec3|ac4|dts|dtshd|thd|mlp|zip"
+_M_TRAILING_SPLIT_RE = re.compile(rf"(?i)\.({_M_SPLIT_EXTS_RX})\.(\d{{2,3}})(?=$|\D)")
+_M_PART_BEFORE_EXT_RE = re.compile(rf"(?i)[._\-\s]part(\d{{2,3}})\.({_M_SPLIT_EXTS_RX})$")
+_M_NORM_SPLIT_RE = re.compile(r"[\.\-_ ]+")
+_M_SPLIT_SCAN_WINDOW = 20
 MUSIC_WEBDAV_MAP = {}             # dict[str, str] -> track_id
 MUSIC_WEBDAV_TREE = {}            # dict[source_dir, dict[quality_dir, dict[album_dir, list[track]]]]
 MUSIC_WEBDAV_DIR_LOOKUP = {}      # dict[lower_path, tuple[str, ...]]
@@ -352,9 +360,53 @@ def _make_track_id(chat_id: int, msg_id: int, zip_idx=None) -> str:
     return f"{base}_z{int(zip_idx)}" if zip_idx is not None else base
 
 
-def _music_is_zip_filename(fname: str) -> bool:
+def _m_parse_split_info(filename: str, caption: str = ""):
+    """
+    Returns (norm_group_key, part_num, stripped_name, is_zip) for:
+      - trailing splits: .zip.001, .zip.01, .flac.001, .dsf.001 (filename OR caption)
+      - bot-renamed splits: _part001.zip, .part001.zip, _part001.flac, .part01.dsf
+    """
+    def _match_line(text: str):
+        s = re.sub(r"^[^\w\[(\"]+", "", _music_decode_percent(text or "").strip())
+        if not s:
+            return None
+        m = _M_TRAILING_SPLIT_RE.search(s)
+        if m:
+            ext, pnum = m.group(1).lower(), int(m.group(2))
+            if pnum > 0:
+                stripped = s[:m.start()] + "." + ext
+                norm_key = _M_NORM_SPLIT_RE.sub(".", stripped).strip(".").lower()
+                return norm_key, pnum, stripped, (ext == "zip")
+        m2 = _M_PART_BEFORE_EXT_RE.search(s)
+        if m2:
+            pnum, ext = int(m2.group(1)), m2.group(2).lower()
+            if pnum > 0:
+                stripped = s[:m2.start()] + "." + ext
+                norm_key = _M_NORM_SPLIT_RE.sub(".", stripped).strip(".").lower()
+                return norm_key, pnum, stripped, (ext == "zip")
+        return None
+
+    if caption:
+        for line in str(caption).splitlines():
+            hit = _match_line(line)
+            if hit:
+                return hit
+    if filename:
+        return _match_line(filename)
+    return None
+
+
+def _music_is_zip_filename(fname: str, caption: str = "") -> bool:
+    sp = _m_parse_split_info(fname, caption)
+    if sp:
+        return bool(sp[3])
     low = str(fname or "").lower().strip()
-    return low.endswith(".zip") or low.endswith(".zip.001")
+    return low.endswith(".zip")
+
+
+def _m_is_split_audio_any(fname: str, caption: str = "") -> bool:
+    sp = _m_parse_split_info(fname, caption)
+    return bool(sp and not sp[3])
 
 
 def _music_guess_mime(ext: str, is_atmos: bool = False, fallback_mime: str = None) -> str:
@@ -661,14 +713,19 @@ def _music_refresh_source_chat_set():
 def _music_sync_memory_structures():
     MUSIC_TRACK_BY_ID.clear()
     MUSIC_INDEXED_ZIP_MSGS.clear()
+    MUSIC_INDEXED_SPLIT_MSGS.clear()
     for t in MUSIC_TRACK_INDEX:
         tid = str(t["id"])
         t["id"] = tid
         for _fld in ("title", "artist", "album", "fileName", "sourceFolder"):
             if t.get(_fld) and _MUSIC_PCT_RE.search(str(t[_fld])):
                 t[_fld] = _music_decode_percent(t[_fld])
-        if t.get("is_zip_entry") and t.get("chat_id") and t.get("msg_id"):
-            MUSIC_INDEXED_ZIP_MSGS.add((int(t["chat_id"]), int(t["msg_id"])))
+        chat_i = int(t.get("chat_id") or 0)
+        if t.get("is_zip_entry") and chat_i and t.get("msg_id"):
+            MUSIC_INDEXED_ZIP_MSGS.add((chat_i, int(t["msg_id"])))
+        for p in (t.get("zip_parts") or []):
+            if chat_i and p.get("msg_id"):
+                MUSIC_INDEXED_SPLIT_MSGS.add((chat_i, int(p["msg_id"])))
         if t.get("artist"):
             t["artist"] = _music_format_artist(t["artist"])
         if (
@@ -1012,7 +1069,8 @@ def _music_is_zip_message(msg):
     if not doc:
         return False
     fname = getattr(doc, "file_name", None) or ""
-    return _music_is_zip_filename(fname) and int(getattr(doc, "file_size", 0) or 0) >= 64
+    cap = getattr(msg, "caption", None) or getattr(msg, "text", None) or ""
+    return _music_is_zip_filename(fname, cap) and int(getattr(doc, "file_size", 0) or 0) >= 64
 
 
 def _music_is_audio_message(msg):
@@ -1023,6 +1081,9 @@ def _music_is_audio_message(msg):
         return False
     mime = (getattr(media, "mime_type", None) or "").lower()
     fname = getattr(media, "file_name", None) or ""
+    cap = getattr(msg, "caption", None) or getattr(msg, "text", None) or ""
+    if _m_is_split_audio_any(fname, cap):
+        return int(getattr(media, "file_size", 0) or 0) > 0
     ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
     if ext in MUSIC_VIDEO_EXTS:
         return False
@@ -1146,6 +1207,108 @@ async def _music_sniff_chunk_with_pool(owner_id, chat_id, msg_id, offset, limit,
 
     return b""
 
+async def _m_gather_split_parts_window(client, chat_id: int, seed_msg, seed_fname: str, seed_caption: str = ""):
+    """Batched ±20 message split gatherer supporting .zip.001/.flac.001 and _part001.* (up to 100 parts)."""
+    sp = _m_parse_split_info(seed_fname, seed_caption)
+    if not sp or client is None:
+        return None, 0, seed_fname, False
+    norm_key, _, stripped_name, is_zip = sp
+    owner_id = int(MUSIC_STATE.get("owner_user_id") or 0)
+    parts_by_num = {}
+
+    async def _scan_ids(id_list):
+        if not id_list:
+            return
+        for _attempt in range(3):
+            if MUSIC_STATE["stop_requested"]:
+                return
+            try:
+                await _tg_pace_client(client, base_gap=0.75, stop_check=lambda: MUSIC_STATE["stop_requested"])
+                if MUSIC_STATE["stop_requested"]:
+                    return
+                msgs = await client.get_messages(chat_id, id_list)
+                _tg_mark_client_ok(client, base_gap=0.75)
+                if not isinstance(msgs, list):
+                    msgs = [msgs]
+                for m in msgs:
+                    if not m or getattr(m, "empty", False):
+                        continue
+                    med = getattr(m, "document", None) or getattr(m, "audio", None)
+                    if not med:
+                        continue
+                    fn = getattr(med, "file_name", None) or ""
+                    cap = getattr(m, "caption", None) or getattr(m, "text", None) or ""
+                    inf = _m_parse_split_info(fn, cap)
+                    if inf and inf[0] == norm_key:
+                        sz = int(getattr(med, "file_size", 0) or 0)
+                        if sz > 0:
+                            parts_by_num[inf[1]] = {"msg_id": int(m.id), "size": sz}
+                return
+            except Exception as exc:
+                fw_s = _tg_extract_flood_seconds(exc)
+                if fw_s > 0:
+                    await _music_sleep_floodwait(fw_s, owner_id=owner_id, client=client)
+                    continue
+                logger.warning(f"[MusicAddon] Split gather failed for {chat_id} near #{seed_msg.id}: {exc}")
+                return
+
+    seed_id = int(seed_msg.id)
+    win_start = max(1, seed_id - _M_SPLIT_SCAN_WINDOW)
+    win_end = seed_id + _M_SPLIT_SCAN_WINDOW
+    await _scan_ids(list(range(win_start, win_end + 1)))
+
+    for _ in range(4):
+        if not parts_by_num or min(parts_by_num.keys()) == 1 or win_start <= 1 or MUSIC_STATE["stop_requested"]:
+            break
+        prev_end = win_start - 1
+        win_start = max(1, prev_end - _M_SPLIT_SCAN_WINDOW + 1)
+        await _scan_ids(list(range(win_start, prev_end + 1)))
+
+    for _ in range(8):
+        if not parts_by_num or MUSIC_STATE["stop_requested"]:
+            break
+        max_mid = max(p["msg_id"] for p in parts_by_num.values())
+        if max_mid < win_end - 2 or len(parts_by_num) >= 100:
+            break
+        nxt_start = win_end + 1
+        win_end = nxt_start + _M_SPLIT_SCAN_WINDOW - 1
+        await _scan_ids(list(range(nxt_start, win_end + 1)))
+
+    if len(parts_by_num) < 2:
+        return None, 0, stripped_name, is_zip
+    nums = sorted(parts_by_num.keys())
+    if nums != list(range(1, len(nums) + 1)):
+        logger.warning(f"[MusicAddon] Incomplete split '{stripped_name}' in {chat_id}: found parts {nums}")
+        return None, 0, stripped_name, is_zip
+
+    parts_map = []
+    cum = 0
+    for n in nums:
+        p = parts_by_num[n]
+        sz = p["size"]
+        parts_map.append({"msg_id": p["msg_id"], "start": cum, "end": cum + sz, "size": sz})
+        MUSIC_INDEXED_SPLIT_MSGS.add((int(chat_id), p["msg_id"]))
+        cum += sz
+    return parts_map, cum, stripped_name, is_zip
+
+
+async def _m_purge_stale_split_docs(chat_id: int, anchor_msg_id: int, parts_map: list):
+    if not parts_map or len(parts_map) < 2:
+        return
+    stale_ids = [
+        _make_track_id(chat_id, int(p["msg_id"]))
+        for p in parts_map
+        if int(p["msg_id"]) != int(anchor_msg_id)
+    ]
+    found = [sid for sid in stale_ids if sid in MUSIC_TRACK_BY_ID]
+    if found:
+        found_set = set(found)
+        MUSIC_TRACK_INDEX[:] = [t for t in MUSIC_TRACK_INDEX if t["id"] not in found_set]
+        for sid in found:
+            MUSIC_TRACK_BY_ID.pop(sid, None)
+        await db.delete_music_tracks(found)
+
+
 async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None, source_key=""):
     if not _music_is_audio_message(msg):
         return None
@@ -1153,12 +1316,32 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
     doc_obj = getattr(msg, "document", None)
     media = audio_obj or doc_obj
 
-    tid = _make_track_id(chat_id, msg.id)
-    file_name = _music_decode_percent(getattr(media, "file_name", None) or f"file_{msg.id}")
+    raw_fname = _music_decode_percent(getattr(media, "file_name", None) or f"file_{msg.id}")
+    caption = msg.caption or msg.text or ""
+    size_bytes = int(getattr(media, "file_size", 0) or 0)
+    parts_map = None
+    is_split_audio = False
+    anchor_msg_id = int(msg.id)
+
+    sp = _m_parse_split_info(raw_fname, caption)
+    if sp and not sp[3]:
+        if fallback_client is None:
+            return None
+        stitched, stitched_sz, stripped_fn, _ = await _m_gather_split_parts_window(fallback_client, chat_id, msg, raw_fname, caption)
+        if not stitched:
+            return None
+        parts_map = stitched
+        size_bytes = stitched_sz
+        is_split_audio = True
+        anchor_msg_id = int(stitched[0]["msg_id"])
+        file_name = stripped_fn
+    else:
+        file_name = raw_fname
+
+    tid = _make_track_id(chat_id, anchor_msg_id)
     ext = file_name.rsplit(".", 1)[-1].lower() if "." in file_name else ""
     resolved_ext = ext or "mp3"
     fallback_title, fallback_artist = _music_parse_filename_fallback(file_name)
-    size_bytes = int(getattr(media, "file_size", 0) or 0)
     has_artwork = bool(getattr(media, "thumbs", None))
 
     raw_tg_title = (getattr(audio_obj, "title", None) or "").strip()
@@ -1196,9 +1379,14 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
     if should_sniff:
         try:
             owner_id = int(MUSIC_STATE.get("owner_user_id") or 0)
+            async def _read_track_slice(off, length):
+                if parts_map:
+                    return await _music_read_parts_range(owner_id, chat_id, parts_map, off, length, fallback_client)
+                return await _music_sniff_chunk_with_pool(owner_id, chat_id, anchor_msg_id, off, length, fallback_client)
+
             # Telegram downloads in 1 MB chunks anyway — keep the full 1 MB for FLAC/M4A/MP3 headers
             sniff_len = min(1048576, size_bytes)
-            header_buf = await _music_sniff_chunk_with_pool(owner_id, chat_id, msg.id, 0, sniff_len, fallback_client)
+            header_buf = await _read_track_slice(0, sniff_len)
             tail_buf = b""
             if header_buf:
                 if is_mp4:
@@ -1219,7 +1407,7 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
                         duration = _parse_mp4_duration(header_buf)
                     if size_bytes > sniff_len and b"moov" not in header_buf:
                         tail_len = min(524288, size_bytes)
-                        tail_buf = await _music_sniff_chunk_with_pool(owner_id, chat_id, msg.id, size_bytes - tail_len, tail_len, fallback_client)
+                        tail_buf = await _read_track_slice(size_bytes - tail_len, tail_len)
                         if tail_buf:
                             if any(atom in tail_buf for atom in (b"mha1", b"mhm1", b"mhaC")):
                                 has_360_atom = True
@@ -1241,7 +1429,7 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
                 next_flac_off = meta.get("_flac_next_offset")
                 if next_flac_off and (not meta.get("title") or not meta.get("artist")) and next_flac_off < size_bytes:
                     extra_len = min(131072, size_bytes - next_flac_off)
-                    extra_buf = await _music_sniff_chunk_with_pool(owner_id, chat_id, msg.id, next_flac_off, extra_len, fallback_client)
+                    extra_buf = await _read_track_slice(next_flac_off, extra_len)
                     if extra_buf:
                         extra_meta = await asyncio.to_thread(_parse_flac_blocks_sync, extra_buf, False)
                         for k, v in extra_meta.items():
@@ -1278,7 +1466,7 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
 
                 if (not has_title_tag or not has_artist_tag) and size_bytes > 131072 and ext in ("dsf", "dff", "aiff", "aif", "wav", "wv", "ape", "mpc"):
                     t_len = min(131072, size_bytes)
-                    t_buf = await _music_sniff_chunk_with_pool(owner_id, chat_id, msg.id, size_bytes - t_len, t_len, fallback_client)
+                    t_buf = await _read_track_slice(size_bytes - t_len, t_len)
                     if t_buf:
                         t_meta = await asyncio.to_thread(_parse_audio_tail_tags_sync, t_buf)
                         if t_meta.get("title") and not has_title_tag:
@@ -1384,10 +1572,13 @@ async def parse_music_track_message(msg, fallback_client, chat_id, topic_id=None
     track = {
         "id": tid,
         "chat_id": int(chat_id),
-        "msg_id": int(msg.id),
+        "msg_id": anchor_msg_id,
         "topic_id": int(topic_id) if topic_id is not None else None,
         "source_key": skey_final,
         "sourceFolder": _music_get_source_folder_name(skey_final, chat_id),
+        "is_split_audio": True if is_split_audio else None,
+        "split_parts_count": len(parts_map) if parts_map else None,
+        "zip_parts": parts_map,
         "title": title or fallback_title,
         "artist": _music_format_artist(artist or "Unknown Artist"),
         "album": album,
@@ -1446,72 +1637,151 @@ def _music_parse_filename_fallback(display_name: str):
             return tit.strip(), art.strip()
     return (stem or display_name or "Untitled"), "Unknown Artist"
 
+def _m_u16(b, o): return int.from_bytes(b[o:o + 2], "little")
+def _m_u32(b, o): return int.from_bytes(b[o:o + 4], "little")
+def _m_u64(b, o): return int.from_bytes(b[o:o + 8], "little")
+
+
+def _m_zip64_extra(extra, uncomp, comp, need_offset=False, offset=0):
+    i = 0
+    while i + 4 <= len(extra):
+        hid, hsz = _m_u16(extra, i), _m_u16(extra, i + 2)
+        body = extra[i + 4:i + 4 + hsz]
+        if hid == 0x0001:
+            vals = [_m_u64(body, j) for j in range(0, (len(body) // 8) * 8, 8)]
+            k = 0
+            if uncomp == 0xFFFFFFFF and k < len(vals):
+                uncomp = vals[k]; k += 1
+            if comp == 0xFFFFFFFF and k < len(vals):
+                comp = vals[k]; k += 1
+            if need_offset and offset == 0xFFFFFFFF and k < len(vals):
+                offset = vals[k]; k += 1
+            break
+        i += 4 + hsz
+    return uncomp, comp, offset
+
+
+def _m_parse_local_zip_hdr(buf):
+    if len(buf) < 30 or buf[:4] != b"PK\x03\x04":
+        return None
+    flag, method = _m_u16(buf, 6), _m_u16(buf, 8)
+    comp, uncomp = _m_u32(buf, 18), _m_u32(buf, 22)
+    nlen, elen = _m_u16(buf, 26), _m_u16(buf, 28)
+    name = buf[30:30 + nlen].decode("utf-8", "ignore")
+    extra = buf[30 + nlen:30 + nlen + elen]
+    if uncomp == 0xFFFFFFFF or comp == 0xFFFFFFFF:
+        uncomp, comp, _ = _m_zip64_extra(extra, uncomp, comp)
+    return {
+        "method": method,
+        "name": name,
+        "data_offset": 30 + nlen + elen,
+        "size": uncomp,
+        "comp_size": comp,
+        "has_descriptor": bool(flag & 0x08),
+    }
+
+
+async def _m_read_zip64_central_directory(zip_read, zip_size: int):
+    """ZIP64-aware Central Directory reader handling >4 GB archives and >256 KB multi-track CDs."""
+    entries = []
+    tail_len = min(262144, zip_size)
+    tail_base = zip_size - tail_len
+    tail = await zip_read(tail_base, tail_len)
+    if not tail:
+        return entries
+
+    eocd = tail.rfind(b"PK\x05\x06")
+    if eocd < 0 or eocd + 22 > len(tail):
+        return entries
+
+    cd_size = _m_u32(tail, eocd + 12)
+    cd_offset = _m_u32(tail, eocd + 16)
+
+    if cd_offset == 0xFFFFFFFF or cd_size == 0xFFFFFFFF:
+        z64loc = tail.rfind(b"PK\x06\x07", 0, eocd)
+        if z64loc >= 0 and z64loc + 20 <= len(tail):
+            z64_off = _m_u64(tail, z64loc + 8)
+            rel = z64_off - tail_base
+            if 0 <= rel and rel + 56 <= len(tail):
+                z64_buf = tail[rel:rel + 56]
+            else:
+                z64_buf = await zip_read(z64_off, 56)
+            if len(z64_buf) >= 56 and z64_buf[:4] == b"PK\x06\x06":
+                cd_size = _m_u64(z64_buf, 40)
+                cd_offset = _m_u64(z64_buf, 48)
+
+    if cd_size <= 0 or cd_offset < 0 or cd_offset >= zip_size:
+        return entries
+
+    rel_cd = cd_offset - tail_base
+    if 0 <= rel_cd and rel_cd + cd_size <= len(tail):
+        cd_buf = tail[rel_cd:rel_cd + cd_size]
+    else:
+        cd_buf = await zip_read(cd_offset, min(cd_size, 4 * 1024 * 1024))
+
+    pos = 0
+    while pos + 46 <= len(cd_buf) and cd_buf[pos:pos + 4] == b"PK\x01\x02":
+        method = _m_u16(cd_buf, pos + 10)
+        comp = _m_u32(cd_buf, pos + 20)
+        uncomp = _m_u32(cd_buf, pos + 24)
+        nlen = _m_u16(cd_buf, pos + 28)
+        elen = _m_u16(cd_buf, pos + 30)
+        clen = _m_u16(cd_buf, pos + 32)
+        loc_off = _m_u32(cd_buf, pos + 42)
+        name = cd_buf[pos + 46:pos + 46 + nlen].decode("utf-8", "ignore")
+        extra = cd_buf[pos + 46 + nlen:pos + 46 + nlen + elen]
+        if uncomp == 0xFFFFFFFF or comp == 0xFFFFFFFF or loc_off == 0xFFFFFFFF:
+            uncomp, comp, loc_off = _m_zip64_extra(extra, uncomp, comp, need_offset=True, offset=loc_off)
+        pos += 46 + nlen + elen + clen
+        entries.append({
+            "name": name,
+            "method": method,
+            "size": uncomp,
+            "comp_size": comp,
+            "loc_off": loc_off,
+        })
+    return entries
+
 
 async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, source_key=""):
     """
-    Inspects a STORED (.zip or split .zip.001) archive directly from Telegram without downloading it,
-    returning one indexed track dict per audio file inside (strictly skipping .mp4/videos & DEFLATE).
+    ZIP64-aware multi-track audio archive inspector for single & split ZIPs (.zip, .zip.001, _part001.zip).
+    Combines local-header + audio-tag sniff into ONE read per track (2x faster on multi-track albums).
     """
     if not _music_is_zip_message(msg):
         return []
 
     doc = msg.document
-    zip_name = getattr(doc, "file_name", None) or f"archive_{msg.id}.zip"
-    zip_low = zip_name.lower().strip()
+    zip_name = _music_decode_percent(getattr(doc, "file_name", None) or f"archive_{msg.id}.zip")
+    zip_cap = msg.caption or msg.text or ""
     owner_id = int(MUSIC_STATE.get("owner_user_id") or 0)
-
-    # 1. Build parts_map (single .zip or consecutive split .zip.001/.002/...)
     first_size = int(getattr(doc, "file_size", 0) or 0)
-    parts_map = [{"msg_id": int(msg.id), "start": 0, "end": first_size, "size": first_size}]
-    total_zip_size = first_size
 
-    if zip_low.endswith(".zip.001"):
-        base_prefix = zip_low[:-4]  # keeps ".zip"
-        part_num = 2
-        next_id = int(msg.id) + 1
-        misses = 0
-        while part_num <= 50 and misses < 5:
-            if MUSIC_STATE["stop_requested"]:
-                break
-            try:
-                nxt = await fallback_client.get_messages(chat_id, next_id)
-            except FloodWait as fw:
-                await _music_sleep_floodwait(fw.value + 1, owner_id=owner_id)
-                continue
-            except Exception:
-                break
-            nxt_doc = getattr(nxt, "document", None) if (nxt and not getattr(nxt, "empty", False)) else None
-            nxt_name = (getattr(nxt_doc, "file_name", None) or "").lower().strip() if nxt_doc else ""
-            if nxt_doc and nxt_name == f"{base_prefix}.{part_num:03d}":
-                psz = int(getattr(nxt_doc, "file_size", 0) or 0)
-                if psz <= 0:
-                    break
-                parts_map.append({"msg_id": int(nxt.id), "start": total_zip_size, "end": total_zip_size + psz, "size": psz})
-                total_zip_size += psz
-                part_num += 1
-                misses = 0
-            else:
-                misses += 1
-            next_id += 1
+    sp = _m_parse_split_info(zip_name, zip_cap)
+    if sp and sp[3]:
+        parts_map, total_zip_size, zip_name, _ = await _m_gather_split_parts_window(fallback_client, chat_id, msg, zip_name, zip_cap)
+        if not parts_map:
+            return []
+        anchor_msg_id = int(parts_map[0]["msg_id"])
+    else:
+        anchor_msg_id = int(msg.id)
+        parts_map = [{"msg_id": anchor_msg_id, "start": 0, "end": first_size, "size": first_size}]
+        total_zip_size = first_size
 
     async def zip_read(off, length):
         return await _music_read_parts_range(owner_id, chat_id, parts_map, off, length, fallback_client)
 
-    # 2. Fast PK magic check (skips MKV/MP4 videos renamed to .zip.001)
+    # 1. Fast PK magic check (skips MKV/MP4 videos renamed to .zip.001)
     magic = await zip_read(0, 4)
     if not magic.startswith(b"PK"):
         return []
 
-    # 3. Read Central Directory from ZIP tail (uses streaming/zip_engine.py)
-    tail_len = min(262144, total_zip_size)
-    tail = await zip_read(total_zip_size - tail_len, tail_len)
-    if not tail:
-        return []
-    entries = _parse_central_directory_full(tail, total_zip_size - tail_len, total_zip_size)
+    # 2. Read full ZIP64-aware Central Directory
+    entries = await _m_read_zip64_central_directory(zip_read, total_zip_size)
     if not entries:
         return []
 
-    # 4. Separate streamable STORED (0) & DEFLATE (8) audio tracks and optional album cover art
+    # 3. Collect all streamable STORED (0) & DEFLATE (8) audio tracks + optional album cover
     audio_entries = []
     cover_candidates = []
     unsupported_audio_count = 0
@@ -1525,27 +1795,30 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
             continue
         low_file = base_file.lower()
         ext = low_file.rsplit(".", 1)[-1] if "." in low_file else ""
-
         if ext in MUSIC_VIDEO_EXTS:
             continue
+
         method = int(e.get("method") or 0)
+        uncomp = int(e.get("size") or 0)
+        comp = int(e.get("comp_size") or uncomp)
+
         if ext in MUSIC_AUDIO_EXTS:
-            if method in (0, 8) and int(e.get("size") or 0) > 0:
+            if method in (0, 8) and uncomp > 0 and (method == 0 or comp > 0):
                 audio_entries.append((idx, e, raw_name, base_file, ext))
             else:
                 unsupported_audio_count += 1
-        elif low_file.endswith(MUSIC_ZIP_COVER_EXTS) and method in (0, 8) and 0 < int(e.get("size") or 0) <= 5_000_000:
+        elif low_file.endswith(MUSIC_ZIP_COVER_EXTS) and method in (0, 8) and 0 < uncomp <= 5_000_000:
             priority = 0 if any(k in low_file for k in ("cover", "folder", "front", "album", "artwork")) else 1
             cover_candidates.append((priority, e, low_file))
 
     if not audio_entries:
         if unsupported_audio_count > 0:
             note = f"Unsupported ZIP compression method on {unsupported_audio_count} audio file(s) (only STORED/DEFLATE supported)"
-            logger.warning(f"📦 [MusicAddon] Skipped #{msg.id} '{zip_name}': {note}")
+            logger.warning(f"📦 [MusicAddon] Skipped #{anchor_msg_id} '{zip_name}': {note}")
             MUSIC_STATE["recent_errors"].insert(0, {
                 "source": source_key or str(chat_id),
                 "source_key": source_key or str(chat_id),
-                "msg_id": int(msg.id),
+                "msg_id": anchor_msg_id,
                 "file": zip_name[:80],
                 "error": note,
                 "at": int(time.time()),
@@ -1554,48 +1827,61 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
                 del MUSIC_STATE["recent_errors"][50:]
         return []
 
-    # Resolve optional cover image inside the ZIP once for the entire album
+    # 4. Resolve optional cover art offset once for the entire album (tiny 4 KB local-header read)
     zip_cover = None
     if cover_candidates:
         cover_candidates.sort(key=lambda x: x[0])
         _, cov_entry, cov_low = cover_candidates[0]
-        cov_res = await resolve_specific_zip_entry(zip_read, cov_entry)
-        if cov_res and cov_res.get("size", 0) > 0:
+        cov_loc = int(cov_entry["loc_off"])
+        cov_lh = _m_parse_local_zip_hdr(await zip_read(cov_loc, min(4096, total_zip_size - cov_loc)))
+        if cov_lh:
+            cov_off = cov_loc + cov_lh["data_offset"]
             cov_method = int(cov_entry.get("method") or 0)
-            cov_comp_sz = int(cov_res.get("comp_size") or cov_entry.get("comp_size") or cov_res["size"])
-            cov_mime = "image/png" if cov_low.endswith(".png") else ("image/webp" if cov_low.endswith(".webp") else "image/jpeg")
-            zip_cover = {
-                "offset": int(cov_res["data_offset"]),
-                "size": int(cov_res["size"]),
-                "method": cov_method,
-                "comp_size": cov_comp_sz,
-                "mime": cov_mime,
-            }
+            cov_uncomp = int(cov_entry["size"])
+            cov_comp = int(cov_entry.get("comp_size") or cov_uncomp)
+            if cov_off + (cov_comp if cov_method == 8 else cov_uncomp) <= total_zip_size:
+                cov_mime = "image/png" if cov_low.endswith(".png") else ("image/webp" if cov_low.endswith(".webp") else "image/jpeg")
+                zip_cover = {
+                    "offset": cov_off,
+                    "size": cov_uncomp,
+                    "method": cov_method,
+                    "comp_size": cov_comp,
+                    "mime": cov_mime,
+                }
 
-    zip_album_fallback = re.sub(r"\.zip(\.\d{3})?$", "", _music_decode_percent(zip_name), flags=re.I).strip()
-    msg_text = msg.caption or msg.text or ""
-    keep = any(flag in msg_text.lower() for flag in ("/keep", "/ig", "#keep"))
+    zip_album_fallback = re.sub(r"\.zip(\.\d{2,3})?$", "", _music_decode_percent(zip_name), flags=re.I).strip()
+    keep = any(flag in zip_cap.lower() for flag in ("/keep", "/ig", "#keep"))
     is_split = len(parts_map) > 1
     results = []
 
     for idx, entry, raw_name, base_file, ext in audio_entries:
         if MUSIC_STATE["stop_requested"]:
             break
-        tid = _make_track_id(chat_id, msg.id, zip_idx=idx)
-        if tid in MUSIC_TRACK_BY_ID:
+        tid = _make_track_id(chat_id, anchor_msg_id, zip_idx=idx)
+        prev = MUSIC_TRACK_BY_ID.get(tid)
+        if prev and int(prev.get("split_parts_count") or 1) >= len(parts_map):
             continue
 
-        resolved = await resolve_specific_zip_entry(zip_read, entry)
-        if not resolved or int(resolved.get("size") or 0) <= 0:
-            continue
-
-        data_offset = int(resolved["data_offset"])
-        track_size = int(resolved["size"])
+        loc_off = int(entry["loc_off"])
+        track_size = int(entry["size"])
         method = int(entry.get("method") or 0)
-        comp_size = int(resolved.get("comp_size") or entry.get("comp_size") or track_size)
+        comp_size = int(entry.get("comp_size") or track_size)
         if method == 8 and comp_size <= 0:
             continue
-        MUSIC_STATE["current_item"] = f"#{msg.id} [ZIP] • {base_file[:50]}"
+
+        # Single-shot read: fetches local ZIP header + up to 1 MB (STORED) or 192 KB (DEFLATE) in ONE RPC
+        sniff_budget = min(196608, comp_size) if method == 8 else min(1048576, track_size)
+        raw_slice = await zip_read(loc_off, min(4096 + sniff_budget, total_zip_size - loc_off))
+        lh = _m_parse_local_zip_hdr(raw_slice)
+        if not lh:
+            continue
+        hdr_len = int(lh["data_offset"])
+        data_offset = loc_off + hdr_len
+        phys_span = comp_size if method == 8 else track_size
+        if data_offset + phys_span > total_zip_size:
+            continue
+
+        MUSIC_STATE["current_item"] = f"#{anchor_msg_id} [ZIP {len(results) + 1}/{len(audio_entries)}] • {base_file[:45]}"
 
         clean_base_file = _music_decode_percent(base_file)
         fallback_title, fallback_artist = _music_parse_filename_fallback(clean_base_file)
@@ -1621,8 +1907,7 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
 
         try:
             if method == 8:
-                comp_sniff_len = min(196608, comp_size)
-                comp_buf = await zip_read(data_offset, comp_sniff_len)
+                comp_buf = raw_slice[hdr_len:hdr_len + min(196608, comp_size)]
                 if not comp_buf:
                     header_buf = b""
                 else:
@@ -1631,11 +1916,9 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
                             lambda b=comp_buf: zlib.decompressobj(-zlib.MAX_WBITS).decompress(b, 131072)
                         )
                     except zlib.error:
-                        # Password-protected or corrupt DEFLATE stream
                         continue
             else:
-                sniff_len = min(1048576, track_size)
-                header_buf = await zip_read(data_offset, sniff_len)
+                header_buf = raw_slice[hdr_len:hdr_len + min(1048576, track_size)]
 
             t_buf_mp4 = b""
             if header_buf:
@@ -1673,6 +1956,18 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
                                 duration = _parse_mp4_duration(t_buf_mp4)
 
                 meta = await asyncio.to_thread(_parse_audio_header_sync, header_buf, base_file)
+
+                # Jump past >1 MB embedded FLAC cover art inside STORED ZIPs
+                next_flac_off = meta.get("_flac_next_offset")
+                if method == 0 and next_flac_off and (not meta.get("title") or not meta.get("artist")) and next_flac_off < track_size:
+                    extra_len = min(131072, track_size - next_flac_off)
+                    extra_buf = await zip_read(data_offset + next_flac_off, extra_len)
+                    if extra_buf:
+                        extra_meta = await asyncio.to_thread(_parse_flac_blocks_sync, extra_buf, False)
+                        for k, v in extra_meta.items():
+                            if not k.startswith("_") and k not in meta:
+                                meta[k] = v
+
                 if is_mp4 and t_buf_mp4 and (not meta.get("title") or not meta.get("artist")):
                     for k, v in (await asyncio.to_thread(_parse_mp4_atoms_sync, t_buf_mp4)).items():
                         meta.setdefault(k, v)
@@ -1792,11 +2087,13 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
         track = {
             "id": tid,
             "chat_id": int(chat_id),
-            "msg_id": int(msg.id),
+            "msg_id": anchor_msg_id,
             "topic_id": int(topic_id) if topic_id is not None else None,
             "source_key": skey_final,
             "sourceFolder": _music_get_source_folder_name(skey_final, chat_id),
             "is_zip_entry": True,
+            "is_split_audio": True if is_split else None,
+            "split_parts_count": len(parts_map) if is_split else None,
             "zip_idx": int(idx),
             "zip_data_offset": data_offset,
             "zip_method": method if method != 0 else None,
@@ -1819,7 +2116,7 @@ async def parse_music_zip_message(msg, fallback_client, chat_id, topic_id=None, 
             "isrc": isrc,
             "hasArtwork": bool(zip_cover or getattr(doc, "thumbs", None)),
             "sizeBytes": track_size,
-            "fileName": base_file,
+            "fileName": clean_base_file,
             "mimeType": _music_guess_mime(ext, is_atmos=(is_atmos and not is_truehd_atmos)),
             "isAtmos": True if is_atmos else None,
             "is360": True if is_360 else None,
@@ -2371,6 +2668,7 @@ def _raw_msg_is_audio_candidate(rm):
     if not doc:
         return False
     mime = (getattr(doc, "mime_type", None) or "").lower()
+    cap = getattr(rm, "message", None) or ""
     attrs = getattr(doc, "attributes", None) or []
     fname = ""
     has_audio_attr = False
@@ -2386,7 +2684,7 @@ def _raw_msg_is_audio_candidate(rm):
     ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
     if ext in MUSIC_VIDEO_EXTS:
         return False
-    if ext in MUSIC_AUDIO_EXTS or _music_is_zip_filename(fname):
+    if ext in MUSIC_AUDIO_EXTS or _music_is_zip_filename(fname, cap) or _m_is_split_audio_any(fname, cap):
         return True
     if has_video_attr or mime.startswith("video/"):
         return False
@@ -2525,7 +2823,11 @@ async def _iter_source_messages(client, chat_id, topic_id=None, start_after_id=0
                 continue
             tid = _make_track_id(chat_id, rm_id)
             existing_t = MUSIC_TRACK_BY_ID.get(tid)
-            if (existing_t and (not rescan_untagged or _music_is_track_tagged(existing_t))) or (int(chat_id), rm_id) in MUSIC_INDEXED_ZIP_MSGS:
+            if (
+                (existing_t and (not rescan_untagged or _music_is_track_tagged(existing_t)))
+                or (int(chat_id), rm_id) in MUSIC_INDEXED_ZIP_MSGS
+                or (int(chat_id), rm_id) in MUSIC_INDEXED_SPLIT_MSGS
+            ):
                 plan.append(("existing", rm_id))
                 continue
             plan.append(("fetch", rm_id))
@@ -2610,6 +2912,8 @@ async def _scan_single_source(client, src, mode="resume"):
         src["skipped_existing"] = 0
         src["error_count"] = 0
         src["recent_errors"] = []
+        MUSIC_INDEXED_SPLIT_MSGS.difference_update({x for x in MUSIC_INDEXED_SPLIT_MSGS if x[0] == chat_id})
+        MUSIC_INDEXED_ZIP_MSGS.difference_update({x for x in MUSIC_INDEXED_ZIP_MSGS if x[0] == chat_id})
 
     src["status"] = "scanning"
     src["last_error"] = ""
@@ -2649,27 +2953,31 @@ async def _scan_single_source(client, src, mode="resume"):
                 src["skipped_existing"] = int(src.get("skipped_existing") or 0) + 1
             else:
                 msg = item
+                if (int(chat_id), int(msg.id)) in MUSIC_INDEXED_SPLIT_MSGS or (int(chat_id), int(msg.id)) in MUSIC_INDEXED_ZIP_MSGS:
+                    src["skipped_existing"] = int(src.get("skipped_existing") or 0) + 1
+                    continue
                 tid = _make_track_id(chat_id, msg.id)
                 if _music_is_zip_message(msg):
-                    if (int(chat_id), int(msg.id)) in MUSIC_INDEXED_ZIP_MSGS:
-                        src["skipped_existing"] = int(src.get("skipped_existing") or 0) + 1
-                    else:
-                        zname = getattr(msg.document, "file_name", None) or f"zip_{msg.id}.zip"
-                        MUSIC_STATE["current_item"] = f"#{msg.id} [ZIP] • {zname[:50]}"
-                        try:
-                            zip_tracks = await parse_music_zip_message(
-                                msg, client, chat_id, topic_id=topic_id, source_key=source_key
-                            )
-                            if not zip_tracks:
-                                src["skipped_non_audio"] = int(src.get("skipped_non_audio") or 0) + 1
-                            else:
-                                MUSIC_INDEXED_ZIP_MSGS.add((int(chat_id), int(msg.id)))
-                                for zt in zip_tracks:
-                                    MUSIC_TRACK_INDEX.append(zt)
-                                    MUSIC_TRACK_BY_ID[zt["id"]] = zt
-                                    batch_upsert.append(_music_strip_internal_fields(zt))
-                        except Exception as parse_err:
-                            _music_record_scan_error(src, msg.id, zname, parse_err)
+                    zname = getattr(msg.document, "file_name", None) or f"zip_{msg.id}.zip"
+                    MUSIC_STATE["current_item"] = f"#{msg.id} [ZIP] • {zname[:50]}"
+                    try:
+                        zip_tracks = await parse_music_zip_message(
+                            msg, client, chat_id, topic_id=topic_id, source_key=source_key
+                        )
+                        if not zip_tracks:
+                            src["skipped_non_audio"] = int(src.get("skipped_non_audio") or 0) + 1
+                        else:
+                            MUSIC_INDEXED_ZIP_MSGS.add((int(chat_id), int(zip_tracks[0]["msg_id"])))
+                            for zt in zip_tracks:
+                                if zt.get("zip_parts"):
+                                    await _m_purge_stale_split_docs(chat_id, zt["msg_id"], zt["zip_parts"])
+                                if zt["id"] in MUSIC_TRACK_BY_ID:
+                                    MUSIC_TRACK_INDEX[:] = [t for t in MUSIC_TRACK_INDEX if t["id"] != zt["id"]]
+                                MUSIC_TRACK_INDEX.append(zt)
+                                MUSIC_TRACK_BY_ID[zt["id"]] = zt
+                                batch_upsert.append(_music_strip_internal_fields(zt))
+                    except Exception as parse_err:
+                        _music_record_scan_error(src, msg.id, zname, parse_err)
                 elif not _music_is_audio_message(msg):
                     src["skipped_non_audio"] = int(src.get("skipped_non_audio") or 0) + 1
                 elif tid in MUSIC_TRACK_BY_ID and not (mode == "full" and not _music_is_track_tagged(MUSIC_TRACK_BY_ID[tid])):
@@ -2683,10 +2991,13 @@ async def _scan_single_source(client, src, mode="resume"):
                             msg, client, chat_id, topic_id=topic_id, source_key=source_key
                         )
                         if parsed:
-                            if tid in MUSIC_TRACK_BY_ID:
-                                MUSIC_TRACK_INDEX[:] = [t for t in MUSIC_TRACK_INDEX if t["id"] != tid]
+                            if parsed.get("zip_parts"):
+                                await _m_purge_stale_split_docs(chat_id, parsed["msg_id"], parsed["zip_parts"])
+                            pid = parsed["id"]
+                            if pid in MUSIC_TRACK_BY_ID:
+                                MUSIC_TRACK_INDEX[:] = [t for t in MUSIC_TRACK_INDEX if t["id"] != pid]
                             MUSIC_TRACK_INDEX.append(parsed)
-                            MUSIC_TRACK_BY_ID[tid] = parsed
+                            MUSIC_TRACK_BY_ID[pid] = parsed
                             batch_upsert.append(_music_strip_internal_fields(parsed))
                     except Exception as parse_err:
                         _music_record_scan_error(src, msg.id, fname, parse_err)
@@ -2895,6 +3206,8 @@ async def _music_realtime_handler(client, message):
         _MUSIC_LIVE_INFLIGHT.add(tid)
 
         async with _MUSIC_LIVE_SEM:
+            if (chat_id, int(message.id)) in MUSIC_INDEXED_SPLIT_MSGS:
+                return
             if is_zip_msg:
                 if (chat_id, int(message.id)) in MUSIC_INDEXED_ZIP_MSGS:
                     return
@@ -2903,7 +3216,12 @@ async def _music_realtime_handler(client, message):
                 )
                 if not zip_tracks:
                     return
+                MUSIC_INDEXED_ZIP_MSGS.add((chat_id, int(zip_tracks[0]["msg_id"])))
                 for zt in zip_tracks:
+                    if zt.get("zip_parts"):
+                        await _m_purge_stale_split_docs(chat_id, zt["msg_id"], zt["zip_parts"])
+                    if zt["id"] in MUSIC_TRACK_BY_ID:
+                        MUSIC_TRACK_INDEX[:] = [t for t in MUSIC_TRACK_INDEX if t["id"] != zt["id"]]
                     MUSIC_TRACK_INDEX.insert(0, zt)
                 if message.id > int(matched_src.get("highest_msg_id") or 0):
                     matched_src["highest_msg_id"] = int(message.id)
@@ -2921,6 +3239,10 @@ async def _music_realtime_handler(client, message):
             )
             if not track:
                 return
+            if track.get("zip_parts"):
+                await _m_purge_stale_split_docs(chat_id, track["msg_id"], track["zip_parts"])
+            if track["id"] in MUSIC_TRACK_BY_ID:
+                MUSIC_TRACK_INDEX[:] = [t for t in MUSIC_TRACK_INDEX if t["id"] != track["id"]]
 
             if cfg.get("auto_dedupe") and not track.get("keep"):
                 existing_dup = next(
@@ -3098,14 +3420,8 @@ async def _music_deflate_stream_generator(primary, chat_id, parts_map, zip_offse
 
 async def _music_prewarm_preamble(track_id):
     tid = str(track_id)
-    wp = globals().get("WORKER_POOL") or getattr(__import__("builtins"), "WORKER_POOL", None)
     tr_check = MUSIC_TRACK_BY_ID.get(tid)
-    if (
-        wp is not None
-        and wp.is_feature_enabled("music")
-        and tr_check
-        and int(tr_check.get("zip_method") or 0) in (0, 8)
-    ):
+    if tr_check and _music_direct_worker_url(tr_check, count_dispatch=False):
         return
     existing = MUSIC_FAST_START_CACHE.get(tid)
     if existing and len(existing) >= MUSIC_FAST_START_BYTES:
@@ -3592,7 +3908,12 @@ async def _music_fetch_artwork_bytes(tid):
         cov_method = int(track.get("zip_cover_method") or 0)
         cov_read_sz = int(track.get("zip_cover_comp_size") or track["zip_cover_size"]) if cov_method == 8 else int(track["zip_cover_size"])
         parts = track.get("zip_parts") or [{"msg_id": msg_id, "start": 0, "end": cov_off + cov_read_sz, "size": cov_off + cov_read_sz}]
-        raw_img = await _music_read_parts_range(owner_id, chat_id, parts, cov_off, cov_read_sz, client)
+        buf = bytearray()
+        async for chunk in parallel_stream_generator(client, chat_id, parts, cov_off, cov_read_sz, valid_pool=pool):
+            buf.extend(chunk)
+            if len(buf) >= cov_read_sz:
+                break
+        raw_img = bytes(buf[:cov_read_sz])
         if raw_img and cov_method == 8:
             try:
                 raw_img = await asyncio.to_thread(zlib.decompress, raw_img, -zlib.MAX_WBITS)
@@ -3693,9 +4014,13 @@ async def _music_stream_audio(track_id, request):
         if track.get("format") == "eac3-joc"
         else (track.get("mimeType") or ("audio/flac" if track.get("format") == "flac" else "application/octet-stream"))
     )
+    zip_method = int(track.get("zip_method") or 0)
+    zip_comp_size = int(track.get("zip_comp_size") or 0)
+    # Signal Accept-Ranges: none on large DEFLATE ZIP entries (>8 MB) so players skip 30-60s tail probes
+    is_large_deflate = (zip_method == 8 and total_size > 8 * 1024 * 1024)
     resp_headers = _music_cors_headers({
         "Content-Type": content_type,
-        "Accept-Ranges": "bytes",
+        "Accept-Ranges": "none" if is_large_deflate else "bytes",
         "Content-Length": str(bytes_needed),
         "ETag": etag,
         "Cache-Control": "public, max-age=86400, immutable",
@@ -3744,6 +4069,8 @@ async def _music_stream_audio(track_id, request):
 
     bytes_sent = 0
     if preamble and start < len(preamble):
+        if start == 0 and not MUSIC_TAG_SLICE_CACHE.has(tid):
+            MUSIC_TAG_SLICE_CACHE.set(tid, preamble[:MUSIC_TAG_SLICE_BYTES])
         slice_end = min(len(preamble), start + bytes_needed)
         part_data = preamble[start:slice_end]
         try:
@@ -3754,8 +4081,13 @@ async def _music_stream_audio(track_id, request):
 
     rem_start = start + bytes_sent
     rem_len = bytes_needed - bytes_sent
-    zip_method = int(track.get("zip_method") or 0)
-    zip_comp_size = int(track.get("zip_comp_size") or 0)
+    if rem_len <= 0:
+        try:
+            await response.write_eof()
+        except Exception:
+            pass
+        return response
+
     if zip_method == 8 and zip_comp_size > 0:
         parts_map = track.get("zip_parts") or [{"msg_id": msg_id, "start": 0, "end": zip_offset + zip_comp_size, "size": zip_offset + zip_comp_size}]
         gen = _music_deflate_stream_generator(primary, chat_id, parts_map, zip_offset, zip_comp_size, rem_start, rem_len, valid_pool=pool)
@@ -3765,11 +4097,14 @@ async def _music_stream_audio(track_id, request):
 
     cache_acc = bytearray(preamble) if (start == 0 and preamble) else bytearray()
     should_cache = (start == 0 and len(cache_acc) < MUSIC_FAST_START_BYTES)
-    is_tail_probe = (bytes_sent == 0 and start >= max(0, total_size - MUSIC_TAG_SLICE_BYTES) and bytes_needed <= MUSIC_TAG_SLICE_BYTES)
+    first_chunk_at_zero = (start == 0 and bytes_sent == 0)
+    is_tail_probe = (bytes_sent == 0 and start >= max(0, total_size - MUSIC_TAIL_SLICE_BYTES) and bytes_needed <= MUSIC_TAIL_SLICE_BYTES)
     tail_acc = bytearray() if is_tail_probe else None
     sid = _track_stream(request, track.get("title") or f"Track {tid}", owner_id) if "_track_stream" in globals() else None
     try:
         async for chunk in gen:
+            if request.transport is None or request.transport.is_closing():
+                break
             if should_cache and len(cache_acc) < MUSIC_FAST_START_BYTES:
                 need = MUSIC_FAST_START_BYTES - len(cache_acc)
                 cache_acc.extend(chunk[:need])
@@ -3778,8 +4113,9 @@ async def _music_stream_audio(track_id, request):
                     MUSIC_FAST_START_CACHE.set(tid, raw_c)
                     MUSIC_TAG_SLICE_CACHE.set(tid, raw_c[:MUSIC_TAG_SLICE_BYTES])
                     should_cache = False
-            elif start == 0 and not MUSIC_TAG_SLICE_CACHE.has(tid):
+            elif first_chunk_at_zero and not MUSIC_TAG_SLICE_CACHE.has(tid):
                 MUSIC_TAG_SLICE_CACHE.set(tid, chunk[:MUSIC_TAG_SLICE_BYTES])
+            first_chunk_at_zero = False
             if tail_acc is not None:
                 tail_acc.extend(chunk)
             await response.write(chunk)
