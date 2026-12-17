@@ -12,7 +12,7 @@ tag = "v2"
 deleted_classes = ["TgStreamDO"]
 
 [vars]
-MAX_WINDOW_MB = "4"
+MAX_WINDOW_MB = "2"
 TG_CHUNK_KB = "1024"
 
 [observability]
