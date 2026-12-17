@@ -1,3 +1,16 @@
+// @ts-ignore - Wrangler bundles .wasm imports as WebAssembly.Module
+import wasmModule from "@mtcute/wasm/mtcute.wasm";
+import { initSync, ige256Encrypt, ige256Decrypt } from "@mtcute/wasm";
+
+let wasmReady = false;
+try {
+  initSync(wasmModule);
+  wasmReady = true;
+  console.log("[aes_ige] @mtcute/wasm initialized");
+} catch (err) {
+  console.error("[aes_ige] WASM init failed, falling back to JS:", err);
+}
+
 // Fast zero-allocation 32-bit T-table AES-256-IGE for MTProto 2.0
 
 const SBOX = new Uint8Array([
@@ -131,6 +144,15 @@ export function aes256IgeEncrypt(
   key: Uint8Array,
   iv: Uint8Array
 ): Uint8Array<ArrayBuffer> {
+  if (
+    wasmReady &&
+    input.byteLength > 0 &&
+    (input.byteLength & 15) === 0 &&
+    key.byteLength === 32 &&
+    iv.byteLength === 32
+  ) {
+    return new Uint8Array(ige256Encrypt(input, key, iv));
+  }
   const len = input.byteLength;
   const out = new Uint8Array(len);
   const w = expandEncryptKey256(key);
@@ -186,6 +208,15 @@ export function aes256IgeDecrypt(
   key: Uint8Array,
   iv: Uint8Array
 ): Uint8Array<ArrayBuffer> {
+  if (
+    wasmReady &&
+    input.byteLength > 0 &&
+    (input.byteLength & 15) === 0 &&
+    key.byteLength === 32 &&
+    iv.byteLength === 32
+  ) {
+    return new Uint8Array(ige256Decrypt(input, key, iv));
+  }
   const len = input.byteLength;
   const out = input; // Safe in-place decrypt: input words are read before writing
   const dk = expandDecryptKey256(key);
