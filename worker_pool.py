@@ -422,6 +422,10 @@ class WorkerPoolManager:
                 rt = self._get_rt(w["id"])
                 if not rt.get("healthy"):
                     continue
+                if rt.get("mode") == "mtproto-stateless":
+                    if not rt.get("has_mtproto"):
+                        to_sync.append(w["id"])
+                    continue
                 expected_bots = await self.resolve_worker_bots(w)
                 if expected_bots and (
                     int(rt.get("bot_slots") or 0) != len(expected_bots)
@@ -815,6 +819,8 @@ class WorkerPoolManager:
             require_mtproto=True,
         )
         if not w:
+            return None
+        if comp_m == 8 and self._get_rt(w["id"]).get("mode") == "mtproto-stateless":
             return None
 
         payload = {
