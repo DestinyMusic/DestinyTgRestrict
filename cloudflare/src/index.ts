@@ -4,7 +4,6 @@ import {
   ResolvedMediaBundle,
   streamTelegramStateless,
 } from "./mtproto_stateless";
-import { getAesEngineInfo } from "./aes_ige";
 
 export interface Env {
   STREAM_SECRET: string;
@@ -726,7 +725,6 @@ export default {
           has_mtproto: Boolean(portal && env.STREAM_SECRET),
           has_portal_proxy: Boolean(portal),
           bot_slots: Math.max(1, _syncedBotCount),
-          aes_engine: getAesEngineInfo(),
           quota_exceeded: false,
         }),
         { status: 200, headers: corsHeaders({ "Content-Type": "application/json" }) }
