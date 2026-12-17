@@ -163,53 +163,51 @@ async def parallel_stream_generator(fallback_client, chat_id, msg_parts, start_b
     if not units:
         return
 
-    if safe_concurrency == 1:
-        client = working_pool[0]
-        for part, internal_offset, internal_limit in units:
+    from collections import deque
+
+    # Continuous sliding-window pipeline: keeps Telegram pipe saturated while player reads
+    prefetch_ahead = max(2, safe_concurrency)
+    inflight = deque()
+    next_idx = 0
+    current_task = None
+
+    async def _fetch_with_failover(unit_idx, unit):
+        part, internal_offset, internal_limit = unit
+        preferred = working_pool[unit_idx % len(working_pool)]
+        candidates = [preferred] + [c for c in working_pool if c is not preferred]
+        last_exc = None
+        for client in candidates:
             try:
-                yield await fetch_single_chunk(client, chat_id, part["msg_id"], internal_offset, internal_limit)
-            except Exception:
-                raise
-        return
+                return await fetch_single_chunk(client, chat_id, part["msg_id"], internal_offset, internal_limit)
+            except Exception as exc:
+                last_exc = exc
+                if len(candidates) > 1 and "_invalidate_tg_access" in globals():
+                    await _invalidate_tg_access(user_id, chat_id, part["msg_id"], client)
+        raise last_exc or RuntimeError("Telegram chunk fetch failed across all bots")
 
-    # 🟢 Multi-Bot Parallel Path with Ghost Task Kill Switch
-    cursor_idx = 0
-    tasks = []
-    import asyncio # Ensure asyncio is loaded for create_task
-    
+    def _fill_queue():
+        nonlocal next_idx
+        while next_idx < len(units) and len(inflight) < prefetch_ahead:
+            idx = next_idx
+            next_idx += 1
+            inflight.append(asyncio.create_task(_fetch_with_failover(idx, units[idx])))
+
     try:
-        while cursor_idx < len(units):
-            batch = units[cursor_idx:cursor_idx + safe_concurrency]
-
-            async def _fetch_with_failover(unit_idx, unit):
-                part, internal_offset, internal_limit = unit
-                preferred = working_pool[unit_idx % len(working_pool)]
-                candidates = [preferred] + [c for c in working_pool if c is not preferred]
-                last_exc = None
-                for client in candidates:
-                    try:
-                        return await fetch_single_chunk(client, chat_id, part["msg_id"], internal_offset, internal_limit)
-                    except Exception as exc:
-                        last_exc = exc
-                        # 🟢 Re-added the invalidate call here correctly!
-                        await _invalidate_tg_access(user_id, chat_id, part["msg_id"], client)
-                raise last_exc or RuntimeError("Telegram chunk fetch failed across all bots")
-
-            tasks = [asyncio.create_task(_fetch_with_failover(i, unit)) for i, unit in enumerate(batch)]
-            
-            for task in tasks:
-                result = await task
-                if result:
-                    yield result
-                    
-            cursor_idx += len(batch)
-            tasks.clear()
-            
+        _fill_queue()
+        while inflight:
+            current_task = inflight.popleft()
+            result = await current_task
+            current_task = None
+            _fill_queue()
+            if result:
+                yield result
     finally:
-        # 🟢 Clean and simple! No duplicated logic.
-        for task in tasks:
+        if current_task is not None and not current_task.done():
+            current_task.cancel()
+        for task in inflight:
             if not task.done():
                 task.cancel()
+        inflight.clear()
 
 async def _api_tg_stream_handler(request):
     """High-speed Telegram Range proxy with multi-bot routing, user fallback, split files and ZIP extraction."""
@@ -403,8 +401,9 @@ async def _api_tg_stream_handler(request):
         
         GLOBAL_STREAM_TASKS[lock_key] = asyncio.current_task()
 
+        is_large_deflate = (zip_method == 8 and virtual_size > 8 * 1024 * 1024)
         headers = {
-            "Accept-Ranges": "bytes",
+            "Accept-Ranges": "none" if is_large_deflate else "bytes",
             "Content-Length": str(chunk_len),
             "Content-Type": mime_type,
             "Access-Control-Allow-Origin": "*",
@@ -452,15 +451,65 @@ async def _api_tg_stream_handler(request):
                     logger.debug(f"[TG STREAM] Worker offload fallback: {exc}")
 
         import aiohttp
+        import zlib
         response = web.StreamResponse(status=206 if range_header else 200, headers=headers)
-        
-        adjusted_start = start_byte + virtual_data_offset
-        gen = parallel_stream_generator(primary_client, chat_id, parts_map, adjusted_start, chunk_len, valid_pool=working_pool)
+
+        if zip_method == 8 and zip_comp_size > 0:
+            async def _deflate_gen():
+                decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+                to_skip = max(0, int(start_byte))
+                rem = int(chunk_len)
+                raw_gen = parallel_stream_generator(primary_client, chat_id, parts_map, virtual_data_offset, zip_comp_size, valid_pool=working_pool)
+                try:
+                    async for c_chunk in raw_gen:
+                        if rem <= 0:
+                            break
+                        out = await asyncio.to_thread(decomp.decompress, c_chunk, 512 * 1024)
+                        while out:
+                            if to_skip > 0:
+                                if len(out) <= to_skip:
+                                    to_skip -= len(out)
+                                    out = b""
+                                else:
+                                    out = out[to_skip:]
+                                    to_skip = 0
+                            if out:
+                                if len(out) > rem:
+                                    out = out[:rem]
+                                yield out
+                                rem -= len(out)
+                                if rem <= 0:
+                                    break
+                            if decomp.unconsumed_tail and rem > 0:
+                                out = await asyncio.to_thread(decomp.decompress, decomp.unconsumed_tail, 512 * 1024)
+                            else:
+                                break
+                        if decomp.eof and not decomp.unconsumed_tail:
+                            break
+                    if rem > 0:
+                        tail = await asyncio.to_thread(decomp.flush)
+                        if tail:
+                            if to_skip > 0:
+                                tail = tail[to_skip:]
+                            if tail:
+                                yield tail[:rem]
+                finally:
+                    if hasattr(raw_gen, "aclose"):
+                        try:
+                            await asyncio.wait_for(raw_gen.aclose(), timeout=1.0)
+                        except Exception:
+                            pass
+            gen = _deflate_gen()
+        else:
+            adjusted_start = start_byte + virtual_data_offset
+            gen = parallel_stream_generator(primary_client, chat_id, parts_map, adjusted_start, chunk_len, valid_pool=working_pool)
 
         sid = _track_stream(request, filename, user_id)
         try:
             await response.prepare(request)
             async for chunk in gen:
+                if request.transport is None or request.transport.is_closing():
+                    break
                 await response.write(chunk)
             await response.write_eof()
         except (ConnectionResetError, asyncio.CancelledError, aiohttp.client_exceptions.ClientConnectionResetError, BrokenPipeError, ConnectionAbortedError):
@@ -469,9 +518,10 @@ async def _api_tg_stream_handler(request):
             if "Connection closed" not in str(exc) and "BrokenPipeError" not in str(exc):
                 logger.debug(f"Telegram stream disconnect/error: {exc}")
         finally:
+            GLOBAL_STREAM_TASKS.pop(lock_key, None)
             _untrack_stream(sid)
             if hasattr(gen, 'aclose'):
-                try: 
+                try:
                     await asyncio.wait_for(gen.aclose(), timeout=1.0)
                 except Exception:
                     pass
