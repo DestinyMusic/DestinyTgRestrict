@@ -3,17 +3,14 @@ main = "src/index.ts"
 compatibility_date = "2026-12-01"
 compatibility_flags = ["nodejs_compat"]
 
-[durable_objects]
-bindings = [
-  { name = "TG_STREAM_DO", class_name = "TgStreamDO" }
-]
-
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["TgStreamDO"]
 
+[[migrations]]
+tag = "v2"
+deleted_classes = ["TgStreamDO"]
+
 [vars]
-MAX_WINDOW_MB = "16"
-TG_CHUNK_KB = "1024"
-DO_LOCATION_HINT = "apac"
-PARALLEL_BOTS = "1"
+MAX_WINDOW_MB = "4"
+TG_CHUNK_KB = "512"
