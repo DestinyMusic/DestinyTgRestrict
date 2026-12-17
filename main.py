@@ -225,15 +225,15 @@ def get_transmission_kwargs(workers: int = 8, is_bot: bool = False) -> dict:
     env_val = os.environ.get("MAX_CONCURRENT_TRANSMISSIONS", "").strip()
     if env_val.isdigit() and int(env_val) > 0:
         val = int(env_val)
+    elif _total_ram_gb <= 1.0:
+        val = 4
     else:
-        # 🟢 FIX: Cap transmissions independently from workers so sockets don't choke and timeout
-        cpu_cores = os.cpu_count() or 2
-        val = min(15, max(2, cpu_cores * 2))
+        val = min(15, max(2, _cpu_cores * 2))
 
     return {"max_concurrent_transmissions": val}
 
 # 🟢 FIX: Scale Pyrogram workers down drastically if server lacks RAM
-bot_workers = min(32, (_cpu_cores * 4) if _total_ram_gb < 1.0 else (_cpu_cores * 8))
+bot_workers = 6 if _total_ram_gb <= 1.0 else min(16, max(6, _cpu_cores * 4))
 
 app = Client(
     name="RestrictedBot",
