@@ -218,24 +218,39 @@ async function gunzip(data: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
 
 class FramedTcpReader {
   private reader: ReadableStreamDefaultReader<Uint8Array>;
-  private buf: Uint8Array<ArrayBuffer> = new Uint8Array(0);
+  private chunks: Uint8Array[] = [];
+  private headOff = 0;
+  private buffered = 0;
 
   constructor(readable: ReadableStream<Uint8Array>) {
     this.reader = readable.getReader();
   }
 
   private async readExact(n: number): Promise<Uint8Array<ArrayBuffer>> {
-    while (this.buf.byteLength < n) {
+    while (this.buffered < n) {
       const { done, value } = await this.reader.read();
       if (done || !value) throw new Error("Telegram TCP connection closed.");
-      if (this.buf.byteLength === 0) {
-        this.buf = new Uint8Array(value);
-      } else {
-        this.buf = concatBytes(this.buf, value);
+      if (value.byteLength > 0) {
+        this.chunks.push(value);
+        this.buffered += value.byteLength;
       }
     }
-    const out = this.buf.slice(0, n);
-    this.buf = this.buf.slice(n);
+
+    const out = new Uint8Array(n);
+    let written = 0;
+    while (written < n) {
+      const head = this.chunks[0];
+      const avail = head.byteLength - this.headOff;
+      const take = Math.min(avail, n - written);
+      out.set(head.subarray(this.headOff, this.headOff + take), written);
+      written += take;
+      this.buffered -= take;
+      this.headOff += take;
+      if (this.headOff >= head.byteLength) {
+        this.chunks.shift();
+        this.headOff = 0;
+      }
+    }
     return out;
   }
 
@@ -250,6 +265,9 @@ class FramedTcpReader {
   }
 
   close() {
+    this.chunks.length = 0;
+    this.buffered = 0;
+    this.headOff = 0;
     this.reader.cancel().catch(() => {});
   }
 }
@@ -270,6 +288,11 @@ class EphemeralDcSession {
   private writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
   private reader: FramedTcpReader | null = null;
   private pendingResults = new Map<bigint, Uint8Array | MtprotoRpcError>();
+  private saltRejected = new Set<bigint>();
+
+  hasSalt(): boolean {
+    return this.salt !== 0n;
+  }
 
   constructor(dc: number, botId: string, apiId: number, authKey: Uint8Array) {
     this.dc = dc;
@@ -389,6 +412,7 @@ class EphemeralDcSession {
       const newSalt = dv.getBigInt64(20, true);
       this.salt = newSalt;
       _saltCache.set(this.saltKey, newSalt);
+      this.saltRejected.add(badMsgId);
       return { retrySalt: badMsgId };
     }
 
@@ -481,11 +505,17 @@ class EphemeralDcSession {
         if (hit instanceof MtprotoRpcError) throw hit;
         return hit;
       }
+      if (this.saltRejected.delete(targetId) && resendFn && retries < 3) {
+        retries += 1;
+        this.initialized = false;
+        targetId = await resendFn();
+        continue;
+      }
 
       const ev = await this.readOneEnvelope();
-      if ((ev.retrySalt === targetId || ev.retryTime) && resendFn && retries < 3) {
+      if (ev.retryTime && resendFn && retries < 3) {
         retries += 1;
-        this.initialized = false; // Re-wrap initConnection on retry
+        this.initialized = false;
         targetId = await resendFn();
       }
     }
@@ -557,44 +587,36 @@ export async function* streamTelegramStateless(
 
       const sess = await getSession(part.dc);
 
-      // Chunk 0 first (confirms salt & initConnection before pipelining)
       const sendChunk = (idx: number) => sess.sendGetFile(part, alignedStart + idx * chunkSize, chunkSize);
-
-      const firstId = await sendChunk(0);
-      const firstBody = await sess.awaitResult(firstId, () => sendChunk(0));
-      let chunk0 = parseUploadFileBytes(firstBody);
-      if (toSkip > 0) {
-        chunk0 = chunk0.byteLength <= toSkip ? new Uint8Array(0) : chunk0.subarray(toSkip);
-        toSkip = 0;
-      }
-      if (chunk0.byteLength > 0) {
-        const take = Math.min(remaining, chunk0.byteLength);
-        remaining -= take;
-        yield chunk0.subarray(0, take);
-      }
-
-      if (remaining <= 0 || numChunks <= 1 || signal?.aborted) continue;
-
-      // Pipeline 2 chunks in-flight over the same warm TCP socket
       const inflight: Array<{ idx: number; msgId: bigint }> = [];
-      let nextToSend = 1;
-      const PIPELINE = 2;
+      let nextToSend = 0;
+      const PIPELINE = 4;
 
-      const fillPipeline = async () => {
-        while (nextToSend < numChunks && inflight.length < PIPELINE && !signal?.aborted) {
+      const fillPipeline = async (cap = PIPELINE) => {
+        while (nextToSend < numChunks && inflight.length < cap && !signal?.aborted) {
           const idx = nextToSend++;
           const mid = await sendChunk(idx);
           inflight.push({ idx, msgId: mid });
         }
       };
 
-      await fillPipeline();
+      // If salt is warm, fire all 4 chunks immediately in 1 parallel burst; if cold, confirm chunk 0 first
+      await fillPipeline(sess.hasSalt() ? PIPELINE : 1);
+
       while (inflight.length > 0 && remaining > 0 && !signal?.aborted) {
         const cur = inflight.shift()!;
         const body = await sess.awaitResult(cur.msgId, () => sendChunk(cur.idx));
-        await fillPipeline();
-        const bytes = parseUploadFileBytes(body);
+        await fillPipeline(PIPELINE);
+        let bytes = parseUploadFileBytes(body);
         if (bytes.byteLength === 0) break;
+        if (toSkip > 0) {
+          if (bytes.byteLength <= toSkip) {
+            toSkip -= bytes.byteLength;
+            continue;
+          }
+          bytes = bytes.subarray(toSkip);
+          toSkip = 0;
+        }
         const take = Math.min(remaining, bytes.byteLength);
         remaining -= take;
         yield bytes.subarray(0, take);
