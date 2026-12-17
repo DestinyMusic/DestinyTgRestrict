@@ -182,12 +182,12 @@ export function aes256IgeEncrypt(
 }
 
 export function aes256IgeDecrypt(
-  input: Uint8Array,
+  input: Uint8Array<ArrayBuffer>,
   key: Uint8Array,
   iv: Uint8Array
 ): Uint8Array<ArrayBuffer> {
   const len = input.byteLength;
-  const out = new Uint8Array(len);
+  const out = input; // Safe in-place decrypt: input words are read before writing
   const dk = expandDecryptKey256(key);
 
   let c0 = ((iv[0] << 24) | (iv[1] << 16) | (iv[2] << 8) | iv[3]) >>> 0;
