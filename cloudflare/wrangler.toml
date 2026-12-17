@@ -13,7 +13,7 @@ deleted_classes = ["TgStreamDO"]
 
 [vars]
 MAX_WINDOW_MB = "4"
-TG_CHUNK_KB = "512"
+TG_CHUNK_KB = "1024"
 
 [observability]
 enabled = true
