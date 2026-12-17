@@ -116,8 +116,9 @@ async def _get_user_stream_client(user_id):
             session_string=session_str,
             api_id=api_id,
             api_hash=api_hash,
-            workers=100, # 🟢 FIX: Massive worker pool to instantly clear background channel noise
-            no_updates=False, 
+            in_memory=True,
+            workers=6,
+            no_updates=False,
             ipv6=False,
         )
         await uclient.start()
@@ -248,18 +249,23 @@ async def _get_working_tg_pool(user_id, chat_id, msg_id, fallback_client=None, p
         return [], False
 
 async def _invalidate_tg_access(user_id, chat_id, msg_id, client=None):
-    key = (user_id, chat_id, int(msg_id))
-    cached = TG_ACCESS_CACHE.get(key)
-    if not cached:
-        return
-    if client is None:
-        TG_ACCESS_CACHE.pop(key, None)
-        return
-    pool = [c for c in cached[0] if c is not client]
-    if pool:
-        TG_ACCESS_CACHE[key] = (pool, time.time() + min(TG_ACCESS_CACHE_TTL, 30))
-    else:
-        TG_ACCESS_CACHE.pop(key, None)
+    prefix = (user_id, chat_id, int(msg_id))
+    matching_keys = [
+        k for k in list(TG_ACCESS_CACHE.keys())
+        if isinstance(k, tuple) and k[:3] == prefix
+    ]
+    for key in matching_keys:
+        if client is None:
+            TG_ACCESS_CACHE.pop(key, None)
+            continue
+        cached = TG_ACCESS_CACHE.get(key)
+        if not cached:
+            continue
+        pool = [c for c in cached[0] if c is not client]
+        if pool:
+            TG_ACCESS_CACHE[key] = (pool, time.time() + min(TG_ACCESS_CACHE_TTL, 30))
+        else:
+            TG_ACCESS_CACHE.pop(key, None)
 
 
 async def _api_media_probe_handler(request):
