@@ -4,12 +4,15 @@
 
 FROM python:3.14-slim
 
-ENV PYTHONUNBUFFERED=1
-ENV DEBIAN_FRONTEND=noninteractive
-ENV MALLOC_ARENA_MAX=2
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    DEBIAN_FRONTEND=noninteractive \
+    MALLOC_ARENA_MAX=2 \
+    MALLOC_TRIM_THRESHOLD_=65536
 
-# Create non-root user
-RUN useradd -m -u 1000 user
+# Create non-root user & writable app directory up front
+RUN useradd -m -u 1000 user && mkdir -p /app && chown user:user /app
 
 WORKDIR /app
 
@@ -20,7 +23,6 @@ RUN apt-get update && \
     sox \
     mediainfo \
     p7zip-full \
-    coreutils \
     build-essential \
     gcc \
     g++ \
@@ -33,15 +35,16 @@ RUN apt-get update && \
     fonts-freefont-ttf && \
     rm -rf /var/lib/apt/lists/*
 
-# Create virtualenv
-RUN python -m venv /app/venv
+# Switch to non-root BEFORE creating venv so chown -R never duplicates /app/venv
+USER user
 
+RUN python -m venv /app/venv
 ENV PATH="/app/venv/bin:$PATH"
 
 # Install Python requirements
-COPY requirements.txt .
+COPY --chown=user:user requirements.txt .
 
-# 🟢 FIX: This forces HuggingFace/Docker to completely wipe the cache from this step forward
+# 🟢 FIX: Forces HuggingFace/Docker to rebuild from this step when CACHE_BUSTER changes
 ARG CACHE_BUSTER=1
 
 RUN pip install --upgrade pip setuptools wheel && \
@@ -49,21 +52,14 @@ RUN pip install --upgrade pip setuptools wheel && \
 
 # Copy only the web deployment code paths.
 # Android and iOS sources are intentionally excluded from the web runtime.
-COPY main.py ./main.py
-COPY Dockerfile ./Dockerfile
-COPY config.py config.en[v] worker_pool.p[y] ./
-COPY update.py ./update.py
-COPY bot ./bot
-COPY core ./core
-COPY database ./database
-COPY media ./media
-COPY streaming ./streaming
-COPY web ./web
-
-# Permissions
-RUN chown -R user:user /app
-
-USER user
+COPY --chown=user:user main.py Dockerfile update.py ./
+COPY --chown=user:user config.py config.en[v] worker_pool.p[y] ./
+COPY --chown=user:user bot ./bot
+COPY --chown=user:user core ./core
+COPY --chown=user:user database ./database
+COPY --chown=user:user media ./media
+COPY --chown=user:user streaming ./streaming
+COPY --chown=user:user web ./web
 
 # Web server port
 ENV PORT=8080
