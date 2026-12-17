@@ -4810,9 +4810,8 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
         for uc in list(USER_CLIENTS.values()):
             _add_client(uc)
 
-        # Deterministic rotation by first msg_id so multiple files spread across bots
         if len(candidates) > 1:
-            rot = mids[0] % len(candidates)
+            rot = (mids[0] + bot_slot) % len(candidates)
             candidates = candidates[rot:] + candidates[:rot]
 
         last_err = "No connected Telegram clients available"
@@ -4847,6 +4846,7 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
                 return web.json_response({
                     "ok": True,
                     "bot_id": bot_id,
+                    "bot_count": len(candidates),
                     "api_id": int(API_ID),
                     "dc_keys": dc_keys,
                     "parts": parts_out,
