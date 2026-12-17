@@ -377,6 +377,19 @@ async function handleTgStateless(
   const windowBytes = clampWindowBytes(payload.w, env);
   const rangeHdr = request.headers.get("Range") || "";
   const parsed = rangeHdr ? parseRange(rangeHdr, totalSize, windowBytes) : null;
+  const cd = contentDispositionHeader(payload.n || "");
+
+  // Non-Range HEAD must report the full file size (200 OK), not the 4 MB window
+  if (request.method === "HEAD" && !parsed) {
+    const headHeaders: Record<string, string> = {
+      "Content-Type": payload.m || "application/octet-stream",
+      "Accept-Ranges": "bytes",
+      "Content-Length": String(totalSize),
+      "Cache-Control": "private, max-age=3600",
+    };
+    if (cd) headHeaders["Content-Disposition"] = cd;
+    return new Response(null, { status: 200, headers: corsHeaders(headHeaders) });
+  }
 
   const start = parsed ? parsed.start : 0;
   // Clamp even non-Range GET requests to windowBytes so Free CPU never overflows
@@ -393,7 +406,6 @@ async function handleTgStateless(
   if (status === 206) {
     baseHeaders["Content-Range"] = `bytes ${start}-${end}/${totalSize}`;
   }
-  const cd = contentDispositionHeader(payload.n || "");
   if (cd) baseHeaders["Content-Disposition"] = cd;
 
   if (request.method === "HEAD") {
