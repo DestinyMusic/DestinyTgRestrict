@@ -26,7 +26,7 @@ let _isolateReqCount = 0;
 let _cachedSecret = "";
 let _cachedHmacKey: CryptoKey | null = null;
 let _syncedPortalUrl = "";
-let _syncedBotCount = 1;
+let _syncedBotCount = 0;
 
 const _resolveCache = new Map<string, { bundle: ResolvedMediaBundle; expiresAt: number }>();
 const _botFloodUntil = new Map<string, number>();
@@ -247,8 +247,7 @@ async function resolveViaPortal(
   chatId: string | number,
   msgIds: number[],
   forceRefresh = false,
-  extraExclude: string[] = [],
-  botSlot = 0
+  extraExclude: string[] = []
 ): Promise<ResolvedMediaBundle> {
   const portal = getPortalOrigin(env);
   if (!portal) {
@@ -256,7 +255,7 @@ async function resolveViaPortal(
   }
 
   const uniqueMids = Array.from(new Set(msgIds)).sort((a, b) => a - b);
-  const cacheKey = `${chatId}:${uniqueMids.join(",")}:s${botSlot}`;
+  const cacheKey = `${chatId}:${uniqueMids.join(",")}`;
   const now = Date.now();
   const excluded = new Set([...activeExcludedBots(), ...extraExclude]);
 
@@ -270,7 +269,6 @@ async function resolveViaPortal(
   const qs = new URLSearchParams({
     cid: String(chatId),
     mids: uniqueMids.join(","),
-    slot: String(botSlot),
   });
   if (forceRefresh) qs.set("force", "1");
   if (excluded.size > 0) qs.set("exclude", Array.from(excluded).join(","));
@@ -286,9 +284,6 @@ async function resolveViaPortal(
   const data = (await resp.json()) as any;
   if (!data?.ok || !data?.dc_keys || !data?.parts) {
     throw { status: 502, msg: `Invalid resolve payload: ${data?.error || "empty"}` };
-  }
-  if (Number(data.bot_count) > 0) {
-    _syncedBotCount = Math.max(1, Number(data.bot_count));
   }
 
   const bundle: ResolvedMediaBundle = {
@@ -441,150 +436,65 @@ async function handleTgStateless(
     .map((s) => s.msgId);
 
   const chunkSize = getChunkBytes(env);
-  const windowIdx = Math.floor(start / Math.max(1, windowBytes));
-  const botCount = Math.max(1, _syncedBotCount);
+  const excludeBots: string[] = [];
 
-  async function openHalfWithRetry(
-    hStart: number,
-    hLen: number,
-    slot: number,
-    signal: AbortSignal
-  ): Promise<{ firstChunk: Uint8Array; gen: AsyncGenerator<Uint8Array> }> {
-    const hEnd = hStart + hLen;
-    const hMids = segments.filter((s) => s.end > hStart && s.start < hEnd).map((s) => s.msgId);
-    const excludeBots: string[] = [];
-    let bundle = await resolveViaPortal(env, chatId, hMids, false, excludeBots, slot);
+  // 3. Prime first chunk before sending HTTP headers so FILE_REFERENCE_EXPIRED / FLOOD_WAIT retry cleanly
+  let bundle = await resolveViaPortal(env, chatId, neededMids, false);
+  let gen!: AsyncGenerator<Uint8Array>;
+  let firstChunk!: Uint8Array;
 
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const g = streamTelegramStateless(bundle, segments, hStart, hLen, chunkSize, signal);
-      try {
-        const first = await g.next();
-        if (first.done || !first.value) throw new Error("Telegram returned empty stream.");
-        return { firstChunk: first.value, gen: g };
-      } catch (err: any) {
-        g.return(undefined).catch(() => {});
-        const msg = String(err?.rpcMessage || err?.message || "").toUpperCase();
-        if (attempt < 2 && (msg.includes("FILE_REFERENCE") || msg.includes("LOCATION_INVALID") || msg.includes("AUTH_KEY") || msg.includes("TRANSPORT_ERROR_-404"))) {
-          bundle = await resolveViaPortal(env, chatId, hMids, true, excludeBots, slot);
-          continue;
-        }
-        if (attempt < 2 && msg.includes("FLOOD_WAIT")) {
-          const m = msg.match(/FLOOD_WAIT_(\d+)/);
-          const waitSec = m ? Math.max(15, Math.min(1800, Number(m[1]))) : 60;
-          _botFloodUntil.set(bundle.botId, Date.now() + waitSec * 1000);
-          excludeBots.push(bundle.botId);
-          bundle = await resolveViaPortal(env, chatId, hMids, true, excludeBots, (slot + 1) % Math.max(1, _syncedBotCount));
-          continue;
-        }
-        throw err;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    gen = streamTelegramStateless(bundle, segments, physStart, expectedLen, chunkSize, request.signal);
+    try {
+      const first = await gen.next();
+      if (first.done || !first.value) {
+        throw new Error("Telegram returned empty stream.");
       }
+      firstChunk = first.value;
+      break;
+    } catch (err: any) {
+      gen.return(undefined).catch(() => {});
+      const msg = String(err?.rpcMessage || err?.message || "").toUpperCase();
+      if (attempt < 2 && (msg.includes("FILE_REFERENCE") || msg.includes("LOCATION_INVALID") || msg.includes("AUTH_KEY") || msg.includes("TRANSPORT_ERROR_-404"))) {
+        bundle = await resolveViaPortal(env, chatId, neededMids, true, excludeBots);
+        continue;
+      }
+      if (attempt < 2 && msg.includes("FLOOD_WAIT")) {
+        const m = msg.match(/FLOOD_WAIT_(\d+)/);
+        const waitSec = m ? Math.max(15, Math.min(1800, Number(m[1]))) : 60;
+        _botFloodUntil.set(bundle.botId, Date.now() + waitSec * 1000);
+        excludeBots.push(bundle.botId);
+        bundle = await resolveViaPortal(env, chatId, neededMids, true, excludeBots);
+        continue;
+      }
+      throw err;
     }
-    throw new Error("Telegram stream failed across retries.");
   }
 
-  const abortCtrl = new AbortController();
-  if (request.signal) {
-    request.signal.addEventListener("abort", () => abortCtrl.abort(), { once: true });
-  }
-
-  // Dual-bot parallel fetch: splits >= 2 MB windows across 2 different bots simultaneously (2 of 6 allowed sockets)
-  const useDualBot = !isCacheableProbe && expectedLen >= 2 * 1024 * 1024 && botCount >= 2;
-  let bodyStream: ReadableStream<Uint8Array>;
-
-  if (useDualBot) {
-    const leftLen = Math.min(expectedLen - chunkSize, Math.max(chunkSize, Math.floor(expectedLen / 2 / chunkSize) * chunkSize));
-    const rightLen = expectedLen - leftLen;
-    const slotA = (windowIdx * 2) % botCount;
-    const slotB = (windowIdx * 2 + 1) % botCount;
-
-    // Launch both bots simultaneously — Right Half buffers in parallel while Left Half streams out
-    const leftPromise = openHalfWithRetry(physStart, leftLen, slotA, abortCtrl.signal);
-    const rightPromise = (async () => {
-      const opened = await openHalfWithRetry(physStart + leftLen, rightLen, slotB, abortCtrl.signal);
-      const chunks: Uint8Array[] = [opened.firstChunk];
+  let pendingFirst: Uint8Array | null = firstChunk;
+  const bodyStream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
       try {
-        for await (const c of opened.gen) chunks.push(c);
-      } finally {
-        opened.gen.return(undefined).catch(() => {});
-      }
-      return chunks;
-    })();
-    rightPromise.catch(() => {});
-
-    const left = await leftPromise;
-    let pendingLeft: Uint8Array | null = left.firstChunk;
-    let leftDone = false;
-    let rightChunks: Uint8Array[] | null = null;
-    let rightIdx = 0;
-
-    bodyStream = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        try {
-          if (pendingLeft) {
-            const c = pendingLeft;
-            pendingLeft = null;
-            controller.enqueue(c);
-            return;
-          }
-          if (!leftDone) {
-            const { done, value } = await left.gen.next();
-            if (!done && value) {
-              controller.enqueue(value);
-              return;
-            }
-            leftDone = true;
-          }
-          if (!rightChunks) {
-            rightChunks = await rightPromise;
-          }
-          if (rightIdx < rightChunks.length) {
-            controller.enqueue(rightChunks[rightIdx++]);
-            return;
-          }
+        if (pendingFirst) {
+          const c = pendingFirst;
+          pendingFirst = null;
+          controller.enqueue(c);
+          return;
+        }
+        const { done, value } = await gen.next();
+        if (done || !value) {
           controller.close();
-        } catch (err) {
-          abortCtrl.abort();
-          left.gen.return(undefined).catch(() => {});
-          controller.error(err);
+          return;
         }
-      },
-      cancel() {
-        abortCtrl.abort();
-        left.gen.return(undefined).catch(() => {});
-      },
-    });
-  } else {
-    const slot = isCacheableProbe ? 0 : (windowIdx % botCount);
-    const opened = await openHalfWithRetry(physStart, expectedLen, slot, abortCtrl.signal);
-    let pendingFirst: Uint8Array | null = opened.firstChunk;
-
-    bodyStream = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        try {
-          if (pendingFirst) {
-            const c = pendingFirst;
-            pendingFirst = null;
-            controller.enqueue(c);
-            return;
-          }
-          const { done, value } = await opened.gen.next();
-          if (done || !value) {
-            controller.close();
-            return;
-          }
-          controller.enqueue(value);
-        } catch (err) {
-          abortCtrl.abort();
-          opened.gen.return(undefined).catch(() => {});
-          controller.error(err);
-        }
-      },
-      cancel() {
-        abortCtrl.abort();
-        opened.gen.return(undefined).catch(() => {});
-      },
-    });
-  }
+        controller.enqueue(value);
+      } catch (err) {
+        controller.error(err);
+      }
+    },
+    cancel() {
+      gen.return(undefined).catch(() => {});
+    },
+  });
 
   if (isCacheableProbe && cache && cacheKey) {
     const [forClient, forCache] = bodyStream.tee();
