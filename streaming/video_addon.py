@@ -323,7 +323,7 @@ def _v_parse_combined_episodes(filename: str):
     if not m:
         return None
     start, end = int(m.group(1)), int(m.group(2))
-    if 1 <= start < end <= 99:
+    if 1 <= start < end <= 2000 and (end - start) <= 200:
         sm = _V_COMBINED_SEASON_RE.search(filename)
         return {"season": int(sm.group(1)) if sm else 1, "start": start, "end": end}
     return None
@@ -434,7 +434,7 @@ _RE_EP_ONLY_PATTERNS = [
     re.compile(r"(?:^|\s)-\s*(\d{2,4})(?:\s|\[|\(|v\d|\.)", re.I),
 ]
 _RE_SEASON_ONLY = re.compile(r"\b(?:Season|S)[\s._-]*(\d{1,2})\b", re.I)
-_RE_YEAR = re.compile(r"(?:^|[\s.(_\[-])((?:19[3-9]\d|20[0-3]\d))(?:$|[\s.)_\]-])")
+_RE_YEAR = re.compile(r"(?:^|[\s.(_\[-])((?:19[3-9]\d|20[0-3]\d))(?=$|[\s.)_\]-])")
 _RE_ANIME_HINT = re.compile(
     r"\b(subsplease|erai[-\s]?raws|horriblesubs|judas|ember|asw|nyaa|dkb|varyg|mtbb|commie|anime|hi10p|ova|ona|donghua)\b",
     re.I,
@@ -576,11 +576,11 @@ def _video_parse_release_info(file_name: str, caption: str = "", source_category
                         break
 
     year = None
-    for m in _RE_YEAR.finditer(clean):
-        if m.start() > 0:
-            year = int(m.group(1))
-            cut_pos = min(cut_pos, m.start())
-            break
+    year_matches = [m for m in _RE_YEAR.finditer(clean) if m.start() > 0]
+    if year_matches:
+        ym = year_matches[-1]
+        year = int(ym.group(1))
+        cut_pos = min(cut_pos, ym.start())
 
     nm = _RE_NOISE_CUT.search(clean)
     if nm and nm.start() > 1:
@@ -1292,6 +1292,23 @@ def _v_rebuild_webdav_tree():
         VIDEO_WEBDAV_MAP.setdefault(final_fname.lower(), tid)
 
 
+def _v_normalize_lookup_id(raw_id: str) -> str:
+    s = str(raw_id or "").strip()
+    if not s:
+        return s
+    parts = s.split(":")
+    p0 = parts[0].lower()
+    if p0.startswith("tt") and p0[2:].isdigit():
+        parts[0] = p0
+        return ":".join(parts)
+    if p0 in ("tmdb", "kitsu", "anilist"):
+        parts[0] = p0
+        if p0 == "tmdb" and len(parts) >= 3 and parts[1].lower() in ("movie", "tv", "series"):
+            return ":".join(["tmdb", *parts[2:]])
+        return ":".join(parts)
+    return s
+
+
 def _v_sync_memory_structures():
     VIDEO_BY_ID.clear()
     VIDEO_BY_CANONICAL.clear()
@@ -1312,12 +1329,12 @@ def _v_sync_memory_structures():
             if chat_i and p.get("msg_id"):
                 VIDEO_INDEXED_SPLIT_MSGS.add((chat_i, int(p["msg_id"])))
 
-        cid = item.get("canonical_id") or f"destiny_m_{iid}"
+        cid = _v_normalize_lookup_id(item.get("canonical_id") or f"destiny_m_{iid}")
         item["canonical_id"] = cid
         VIDEO_BY_ID[iid] = item
         for key_id in dict.fromkeys([
             cid,
-            str(item["imdb_id"]) if item.get("imdb_id") else None,
+            _v_normalize_lookup_id(item["imdb_id"]) if item.get("imdb_id") else None,
             f"tmdb:{item['tmdb_id']}" if item.get("tmdb_id") else None,
             f"kitsu:{item['kitsu_id']}" if item.get("kitsu_id") else None,
             f"anilist:{item['anilist_id']}" if item.get("anilist_id") else None,
@@ -1333,8 +1350,8 @@ def _v_sync_memory_structures():
             sub["fileName"] = _v_decode_percent(sub["fileName"])
         VIDEO_SUB_BY_ID[sid] = sub
         for k in dict.fromkeys([
-            sub.get("canonical_id"),
-            sub.get("imdb_id"),
+            _v_normalize_lookup_id(sub["canonical_id"]) if sub.get("canonical_id") else None,
+            _v_normalize_lookup_id(sub["imdb_id"]) if sub.get("imdb_id") else None,
             f"tmdb:{sub['tmdb_id']}" if sub.get("tmdb_id") else None,
             f"kitsu:{sub['kitsu_id']}" if sub.get("kitsu_id") else None,
             f"anilist:{sub['anilist_id']}" if sub.get("anilist_id") else None,
@@ -2516,7 +2533,7 @@ async def _video_realtime_handler(client, message):
                 return
 
             if is_zip:
-                if (chat_id, int(message.id)) in VIDEO_INDEXED_ZIP_MSGS:
+                if (chat_id, int(message.id)) in VIDEO_INDEXED_ZIP_MSGS or (chat_id, int(message.id)) in VIDEO_INDEXED_SPLIT_MSGS:
                     return
                 z_items = await _v_parse_zip_message(
                     message, client, chat_id, topic_id=matched_src.get("topic_id"),
@@ -2524,7 +2541,12 @@ async def _video_realtime_handler(client, message):
                 )
                 if not z_items:
                     return
+                VIDEO_INDEXED_ZIP_MSGS.add((chat_id, int(message.id)))
                 for zi in z_items:
+                    if zi.get("zip_parts"):
+                        await _v_purge_stale_split_docs(chat_id, zi["msg_id"], zi["zip_parts"])
+                    if zi["id"] in VIDEO_BY_ID:
+                        VIDEO_INDEX[:] = [v for v in VIDEO_INDEX if v["id"] != zi["id"]]
                     VIDEO_INDEX.insert(0, zi)
                 if message.id > int(matched_src.get("highest_msg_id") or 0):
                     matched_src["highest_msg_id"] = int(message.id)
@@ -3016,7 +3038,8 @@ async def _v_meta_handler(request):
         return web.json_response({"meta": None}, status=401, headers=_v_cors_headers())
     req_type = request.match_info.get("type", "movie")
     raw_id = unquote(request.match_info.get("id", "")).replace(".json", "")
-    items = VIDEO_BY_CANONICAL.get(raw_id, [])
+    lookup_id = _v_normalize_lookup_id(raw_id)
+    items = VIDEO_BY_CANONICAL.get(lookup_id, [])
     if not items:
         return web.json_response({"meta": {}}, headers=_v_cors_headers())
 
@@ -3039,7 +3062,7 @@ async def _v_meta_handler(request):
             s = int(it.get("season") or 1)
             e1 = int(it.get("episode") or 1)
             e2 = max(e1, int(it.get("episode_end") or e1))
-            for ep_n in range(e1, min(e2, e1 + 50) + 1):
+            for ep_n in range(e1, min(e2, e1 + 200) + 1):
                 ep_map.setdefault((s, ep_n), it)
         videos = []
         for (s, e) in sorted(ep_map.keys()):
@@ -3087,12 +3110,13 @@ async def _v_stream_handler(request):
         return web.json_response({"streams": []}, status=401, headers=_v_cors_headers())
     req_type = request.match_info.get("type", "movie")
     raw_id = unquote(request.match_info.get("id", "")).replace(".json", "")
+    norm_id = _v_normalize_lookup_id(raw_id)
 
     season_filter, ep_filter = None, None
-    base_id = raw_id
-    if ":" in raw_id:
-        parts = raw_id.split(":")
-        if (raw_id.startswith("anilist:") or raw_id.startswith("kitsu:") or raw_id.startswith("tmdb:")) and len(parts) >= 3 and parts[-1].isdigit():
+    base_id = norm_id
+    if ":" in norm_id:
+        parts = norm_id.split(":")
+        if (norm_id.startswith("anilist:") or norm_id.startswith("kitsu:") or norm_id.startswith("tmdb:")) and len(parts) >= 3 and parts[-1].isdigit():
             base_id = f"{parts[0]}:{parts[1]}"
             if len(parts) >= 4 and parts[-2].isdigit():
                 season_filter, ep_filter = int(parts[-2]), int(parts[-1])
@@ -3253,10 +3277,11 @@ async def _v_subtitles_handler(request):
         return web.json_response({"subtitles": []}, status=401, headers=_v_cors_headers())
     req_type = request.match_info.get("type", "movie")
     raw_id = unquote(request.match_info.get("id", "")).replace(".json", "")
-    season_f, ep_f, base_id = None, None, raw_id
-    if ":" in raw_id:
-        parts = raw_id.split(":")
-        if (raw_id.startswith("anilist:") or raw_id.startswith("kitsu:") or raw_id.startswith("tmdb:")) and len(parts) >= 3 and parts[-1].isdigit():
+    norm_id = _v_normalize_lookup_id(raw_id)
+    season_f, ep_f, base_id = None, None, norm_id
+    if ":" in norm_id:
+        parts = norm_id.split(":")
+        if (norm_id.startswith("anilist:") or norm_id.startswith("kitsu:") or norm_id.startswith("tmdb:")) and len(parts) >= 3 and parts[-1].isdigit():
             base_id = f"{parts[0]}:{parts[1]}"
             season_f, ep_f = (int(parts[-2]), int(parts[-1])) if (len(parts) >= 4 and parts[-2].isdigit()) else (1, int(parts[-1]))
         elif len(parts) >= 3 and parts[-1].isdigit() and parts[-2].isdigit():
@@ -3410,6 +3435,8 @@ async def _v_stream_video(item_id: str, request):
 
     bytes_sent = 0
     if preamble and start < len(preamble):
+        if start == 0 and not VIDEO_HEAD_CACHE.has(iid):
+            VIDEO_HEAD_CACHE.set(iid, preamble[:VIDEO_HEAD_SLICE_BYTES])
         slice_end = min(len(preamble), start + bytes_needed)
         part = preamble[start:slice_end]
         try:
@@ -3420,11 +3447,18 @@ async def _v_stream_video(item_id: str, request):
 
     rem_start = start + bytes_sent
     rem_len = bytes_needed - bytes_sent
+    if rem_len <= 0:
+        try:
+            await response.write_eof()
+        except Exception:
+            pass
+        return response
     parts_map = item.get("zip_parts") or [{"msg_id": msg_id, "start": 0, "end": zip_offset + total_size, "size": zip_offset + total_size}]
     gen = parallel_stream_generator(primary, chat_id, parts_map, zip_offset + rem_start, rem_len, valid_pool=pool)
 
     cache_acc = bytearray(preamble) if (start == 0 and preamble) else bytearray()
     should_cache_front = (start == 0 and len(cache_acc) < VIDEO_FAST_START_BYTES)
+    first_chunk_at_zero = (start == 0 and bytes_sent == 0)
     is_tail_probe = (bytes_sent == 0 and start >= max(0, total_size - VIDEO_TAIL_SLICE_BYTES) and bytes_needed <= VIDEO_TAIL_SLICE_BYTES)
     tail_acc = bytearray() if is_tail_probe else None
     sid = _track_stream(request, item.get("fileName") or item.get("title") or iid, owner_id) if "_track_stream" in globals() else None
@@ -3441,8 +3475,9 @@ async def _v_stream_video(item_id: str, request):
                     VIDEO_FAST_START_CACHE.set(iid, raw_c)
                     VIDEO_HEAD_CACHE.set(iid, raw_c[:VIDEO_HEAD_SLICE_BYTES])
                     should_cache_front = False
-            elif start == 0 and not VIDEO_HEAD_CACHE.has(iid):
+            elif first_chunk_at_zero and not VIDEO_HEAD_CACHE.has(iid):
                 VIDEO_HEAD_CACHE.set(iid, chunk[:VIDEO_HEAD_SLICE_BYTES])
+            first_chunk_at_zero = False
             if tail_acc is not None:
                 tail_acc.extend(chunk)
             await response.write(chunk)
