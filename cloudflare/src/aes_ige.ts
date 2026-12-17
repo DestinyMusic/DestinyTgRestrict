@@ -1,14 +1,23 @@
 // @ts-ignore - Wrangler bundles .wasm imports as WebAssembly.Module
-import wasmModule from "@mtcute/wasm/mtcute.wasm";
-import { initSync, ige256Encrypt, ige256Decrypt } from "@mtcute/wasm";
+import wasmModule from "@mtcute/wasm/mtcute-simd.wasm";
+import { initSync, ige256Encrypt, ige256Decrypt, SIMD_AVAILABLE } from "@mtcute/wasm";
 
 let wasmReady = false;
 try {
   initSync(wasmModule);
   wasmReady = true;
-  console.log("[aes_ige] @mtcute/wasm initialized");
+  console.log(
+    "[aes_ige] @mtcute/wasm initialized (mode: simd, SIMD_AVAILABLE:",
+    SIMD_AVAILABLE,
+    ")"
+  );
 } catch (err) {
-  console.error("[aes_ige] WASM init failed, falling back to JS:", err);
+  console.error(
+    "[aes_ige] SIMD WASM init failed (SIMD_AVAILABLE:",
+    SIMD_AVAILABLE,
+    "), falling back to JS:",
+    err
+  );
 }
 
 // Fast zero-allocation 32-bit T-table AES-256-IGE for MTProto 2.0
