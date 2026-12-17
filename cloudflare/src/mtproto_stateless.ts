@@ -26,7 +26,7 @@ const DC_IPS: Record<number, string> = {
   5: "91.108.56.130",
 };
 
-const TL_LAYER = 181;
+const TL_LAYER = 233;
 const INTERMEDIATE_INIT = new Uint8Array([0xee, 0xee, 0xee, 0xee]);
 
 // TL Constructor IDs (uint32 LE)
