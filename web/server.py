@@ -28,6 +28,7 @@ PUBLIC_AUTH_PATHS = {
     "/api/auth/reset",
     "/api/i18n/translate",
     "/api/cf/config",
+    "/api/cf/resolve",
 }
 API_SUCCESS_LOG_PATHS = {
     "/api/auth/login", "/api/auth/reset", "/api/auth/logout", "/api/auth/password",
@@ -4732,8 +4733,133 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
     app_web.router.add_post("/api/admin/workers/remove", _api_admin_workers_remove)
     app_web.router.add_post("/api/admin/workers/refresh", _api_admin_workers_refresh)
     app_web.router.add_post("/api/admin/workers/select", _api_admin_workers_select)
+    _CF_DC_KEY_LOCKS = defaultdict(asyncio.Lock)
+
+    async def _cf_get_dc_auth_key_b64(client, dc_id: int) -> str:
+        import base64
+        from pyrogram import raw
+        from pyrogram.session import Auth, Session
+
+        main_dc = int(await client.storage.dc_id())
+        if int(dc_id) == main_dc:
+            return base64.b64encode(await client.storage.auth_key()).decode("ascii")
+
+        media_sessions = getattr(client, "media_sessions", None)
+        if media_sessions is not None and dc_id in media_sessions:
+            ak = getattr(media_sessions[dc_id], "auth_key", None)
+            if ak:
+                return base64.b64encode(ak).decode("ascii")
+
+        async with _CF_DC_KEY_LOCKS[(id(client), int(dc_id))]:
+            if media_sessions is not None and dc_id in media_sessions:
+                ak = getattr(media_sessions[dc_id], "auth_key", None)
+                if ak:
+                    return base64.b64encode(ak).decode("ascii")
+
+            test_mode = await client.storage.test_mode()
+            auth_key = await Auth(client, dc_id, test_mode).create()
+            exported = await client.invoke(raw.functions.auth.ExportAuthorization(dc_id=dc_id))
+            sess = Session(client, dc_id, auth_key, test_mode, is_media=True)
+            await sess.start()
+            import_call = raw.functions.auth.ImportAuthorization(id=exported.id, bytes=exported.bytes)
+            if hasattr(sess, "invoke"):
+                await sess.invoke(import_call)
+            else:
+                await sess.send(import_call)
+            if media_sessions is not None:
+                media_sessions[dc_id] = sess
+            return base64.b64encode(auth_key).decode("ascii")
+
+    async def _api_cf_worker_resolve(request):
+        """HMAC-verified stateless resolver: returns per-DC auth_key + InputDocumentFileLocation (0 media egress)."""
+        import base64
+        from pyrogram.file_id import FileId
+
+        body = await request.read()
+        ts = request.headers.get("X-CF-Time", "")
+        sig = request.headers.get("X-CF-Sig", "")
+        worker = WORKER_POOL.verify_worker_callback(request.method, request.path, body, ts, sig)
+        if not worker:
+            return web.json_response({"ok": False, "error": "Invalid signature"}, status=401)
+
+        raw_cid = (request.query.get("cid") or "").strip()
+        raw_mids = (request.query.get("mids") or "").strip()
+        force = request.query.get("force") == "1"
+        excluded = {x.strip() for x in (request.query.get("exclude") or "").split(",") if x.strip()}
+
+        if not raw_cid or not raw_mids:
+            return web.json_response({"ok": False, "error": "Missing cid or mids"}, status=400)
+
+        chat_id = int(raw_cid) if raw_cid.lstrip("-").isdigit() else raw_cid
+        mids = [int(x) for x in raw_mids.split(",") if x.strip().isdigit()][:40]
+        if not mids:
+            return web.json_response({"ok": False, "error": "Invalid mids"}, status=400)
+
+        # Build candidate client pool (prefer worker stream bots, fallback to main bot + user sessions)
+        candidates = []
+        seen_c = set()
+        def _add_client(c):
+            if c is not None and getattr(c, "is_connected", False) and id(c) not in seen_c:
+                seen_c.add(id(c))
+                candidates.append(c)
+
+        for bots in list(USER_STREAM_BOTS.values()):
+            for b in (bots or []):
+                _add_client(b)
+        _add_client(app)
+        for uc in list(USER_CLIENTS.values()):
+            _add_client(uc)
+
+        # Deterministic rotation by first msg_id so multiple files spread across bots
+        if len(candidates) > 1:
+            rot = mids[0] % len(candidates)
+            candidates = candidates[rot:] + candidates[:rot]
+
+        last_err = "No connected Telegram clients available"
+        for client in candidates:
+            me = getattr(client, "me", None)
+            bot_id = str(getattr(me, "id", None) or id(client))
+            if bot_id in excluded and len(candidates) > len(excluded):
+                continue
+            try:
+                parts_out = {}
+                dc_keys = {}
+                for mid in mids:
+                    if force:
+                        CLIENT_MSG_CACHE.pop((id(client), chat_id, int(mid)), None)
+                    msg = await get_client_msg(client, chat_id, mid)
+                    media = msg.document or msg.video or msg.audio or msg.voice or msg.animation
+                    if not media or not getattr(media, "file_id", None):
+                        raise ValueError(f"Message {mid} has no document/video/audio media")
+                    decoded = FileId.decode(media.file_id)
+                    dc = int(decoded.dc_id)
+                    if str(dc) not in dc_keys:
+                        dc_keys[str(dc)] = await _cf_get_dc_auth_key_b64(client, dc)
+                    parts_out[str(mid)] = {
+                        "mid": int(mid),
+                        "dc": dc,
+                        "id": str(int(decoded.media_id)),
+                        "ah": str(int(decoded.access_hash)),
+                        "ref": base64.b64encode(decoded.file_reference or b"").decode("ascii"),
+                        "size": int(getattr(media, "file_size", 0) or 0),
+                        "mime": str(getattr(media, "mime_type", "") or "application/octet-stream"),
+                    }
+                return web.json_response({
+                    "ok": True,
+                    "bot_id": bot_id,
+                    "api_id": int(API_ID),
+                    "dc_keys": dc_keys,
+                    "parts": parts_out,
+                })
+            except Exception as exc:
+                last_err = f"{type(exc).__name__}: {exc}"
+                continue
+
+        return web.json_response({"ok": False, "error": last_err}, status=502)
+
     app_web.router.add_post("/api/admin/workers/sync", _api_admin_workers_sync)
     app_web.router.add_get("/api/cf/config", _api_cf_worker_config)
+    app_web.router.add_get("/api/cf/resolve", _api_cf_worker_resolve)
 
     # Stop Media Task API
     async def _api_kill_stream(request):
