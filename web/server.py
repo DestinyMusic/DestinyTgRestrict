@@ -4785,6 +4785,10 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
         raw_cid = (request.query.get("cid") or "").strip()
         raw_mids = (request.query.get("mids") or "").strip()
         force = request.query.get("force") == "1"
+        try:
+            bot_slot = max(0, int(request.query.get("slot") or 0))
+        except (TypeError, ValueError):
+            bot_slot = 0
         excluded = {x.strip() for x in (request.query.get("exclude") or "").split(",") if x.strip()}
 
         if not raw_cid or not raw_mids:
