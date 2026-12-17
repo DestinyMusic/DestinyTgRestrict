@@ -1,14 +1,12 @@
 {
   "name": "destiny-edge-worker",
-  "version": "4.0.0",
+  "version": "5.0.0",
   "private": true,
   "type": "module",
   "scripts": {
     "deploy": "wrangler deploy"
   },
-  "dependencies": {
-    "@mtkruto/browser": "^0.224.0"
-  },
+  "dependencies": {},
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261208.1",
     "typescript": "^5.8.3",
