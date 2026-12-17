@@ -3886,7 +3886,7 @@ async def _music_stream_meta_handler(request):
             "streamQuality": "Dolby Atmos" if is_atmos else (track.get("quality") or tier),
             "description": track.get("quality") or tier,
         },
-        headers=_music_cors_headers({"Cache-Control": "public, max-age=300"}),
+        headers=_music_cors_headers({"Cache-Control": "no-store"}),
     )
 
 
