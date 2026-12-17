@@ -443,6 +443,12 @@ _RE_ASIAN_DRAMA_HINT = re.compile(
     r"\b(k[-\s]?drama|c[-\s]?drama|j[-\s]?drama|tw[-\s]?drama|thai[-\s]?drama|asian[-\s]?drama|lakorn|viki|iqiyi|wetv|youku|tvn|jtbc|sbs|mbc|kbs)\b",
     re.I,
 )
+_RE_TECH_CUT = re.compile(
+    r"\b(2160p|1440p|1080p|720p|576p|480p|360p|4k|uhd|"
+    r"web[-\s]?dl|webrip|bluray|blu[-\s]?ray|bdrip|brrip|remux|hdrip|dvdrip|hdtv|hdcam|telesync|"
+    r"x265|h\.?265|hevc|x264|h\.?264|avc|av1|vp9|10bit|8bit|hi10p)\b",
+    re.I,
+)
 _RE_NOISE_CUT = re.compile(
     r"\b(2160p|1440p|1080p|720p|576p|480p|360p|4k|uhd|hdr10\+?|hdr|dv|dovi|dolby\s*vision|hlg|"
     r"web[-\s]?dl|webrip|bluray|blu[-\s]?ray|bdrip|brrip|remux|hdrip|dvdrip|hdtv|cam|hdcam|ts|telesync|"
@@ -582,7 +588,8 @@ def _video_parse_release_info(file_name: str, caption: str = "", source_category
         year = int(ym.group(1))
         cut_pos = min(cut_pos, ym.start())
 
-    nm = _RE_NOISE_CUT.search(clean)
+    noise_rx = _RE_NOISE_CUT if cut_pos == len(clean) else _RE_TECH_CUT
+    nm = noise_rx.search(clean[:cut_pos])
     if nm and nm.start() > 1:
         cut_pos = min(cut_pos, nm.start())
 
@@ -821,7 +828,7 @@ async def _cinemeta_search(title: str, year=None, is_movie: bool = True):
     """Public Stremio Cinemeta search (zero API key required, returns IMDb tt... IDs)."""
     sess = await _video_http()
     ctype = "movie" if is_movie else "series"
-    url = f"https://v3-cinemeta.strem.io/catalog/{ctype}/top/search={quote(title)}.json"
+    url = f"https://v3-cinemeta.strem.io/catalog/{ctype}/top/search={quote(title, safe='')}.json"
     try:
         async with sess.get(url) as resp:
             if resp.status != 200:
@@ -858,7 +865,7 @@ async def _imdb_suggest_search(title: str, year=None, is_movie: bool = True):
     """Public IMDb autocomplete endpoint (zero API key required, strong regional/Indian movie coverage)."""
     sess = await _video_http()
     q = f"{title} {year}".strip() if year else title
-    url = f"https://v3.sg.media-imdb.com/suggestion/x/{quote(q)}.json"
+    url = f"https://v3.sg.media-imdb.com/suggestion/x/{quote(q, safe='')}.json"
     try:
         async with sess.get(url) as resp:
             if resp.status != 200:
@@ -1676,7 +1683,8 @@ async def _v_parse_video_message(msg, chat_id: int, topic_id=None, source_key: s
     doc = getattr(msg, "document", None)
     media = vid or doc
 
-    raw_fname = _v_decode_percent(getattr(media, "file_name", None) or f"video_{msg.id}.mkv")
+    orig_fname = _v_decode_percent(getattr(media, "file_name", None) or "").strip()
+    raw_fname = orig_fname or f"video_{msg.id}.mkv"
     caption = msg.caption or msg.text or ""
     size_bytes = int(getattr(media, "file_size", 0) or 0)
     parts_map = None
@@ -1703,7 +1711,13 @@ async def _v_parse_video_message(msg, chat_id: int, topic_id=None, source_key: s
     height = int(getattr(vid, "height", 0) or 0)
     duration = int(getattr(vid, "duration", 0) or 0) or None
 
-    parsed = _video_parse_release_info(file_name, caption=caption, source_category=source_category, width=width, height=height)
+    parse_source = file_name
+    if not is_split_video and not orig_fname and caption.strip():
+        cap_line = next((ln.strip() for ln in caption.splitlines() if ln.strip()), "")
+        if cap_line:
+            parse_source = cap_line if re.search(r"\.(?:mkv|mp4|m4v|avi|mov|webm|ts|m2ts|flv|wmv|mpg|mpeg)$", cap_line, re.I) else f"{cap_line}.{ext}"
+
+    parsed = _video_parse_release_info(parse_source, caption=caption, source_category=source_category, width=width, height=height)
     meta = await _resolve_video_metadata(
         parsed["clean_title"], year=parsed["year"],
         media_type=parsed["media_type"], is_anime_movie=parsed["is_anime_movie"],
