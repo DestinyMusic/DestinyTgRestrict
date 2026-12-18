@@ -1051,7 +1051,7 @@
             background: var(--surface-subtle); border: 1px solid var(--card-border);
         }
         .srv-tabs[data-srv-tabs="video"] {
-            grid-template-columns: repeat(5, minmax(0, 1fr));
+            grid-template-columns: repeat(6, minmax(0, 1fr));
         }
         @media (max-width: 480px) {
             .srv-tabs[data-srv-tabs="video"] {
@@ -3280,6 +3280,7 @@
                 <div class="srv-tabs" data-srv-tabs="video">
                     <button type="button" class="srv-tab active" data-tab="sources" onclick="switchServerTab('video', 'sources', this)">📡 TG Sources</button>
                     <button type="button" class="srv-tab" data-tab="gdrive" onclick="switchServerTab('video', 'gdrive', this)">☁️ GDrive</button>
+                    <button type="button" class="srv-tab" data-tab="httpindex" onclick="switchServerTab('video', 'httpindex', this)">🌐 HTTP Index</button>
                     <button type="button" class="srv-tab" data-tab="connect" onclick="switchServerTab('video', 'connect', this)">🔗 Connect</button>
                     <button type="button" class="srv-tab" data-tab="settings" onclick="switchServerTab('video', 'settings', this)">⚙️ Settings</button>
                     <button type="button" class="srv-tab" data-tab="backup" onclick="switchServerTab('video', 'backup', this)">💾 Backup</button>
@@ -3479,6 +3480,112 @@
                                 </div>
                             </div>
                             <button type="button" class="primary-btn" style="margin-top: 12px;" onclick="saveGdriveConfig()">💾 Save GDrive Settings</button>
+                        </div>
+                    </details>
+                </div>
+
+                <!-- TAB 1C: HTTP OPEN-DIRECTORY INDEX (111477 & CUSTOM MIRRORS) -->
+                <div id="video-panel-httpindex" class="srv-panel">
+                    <div class="card" style="margin-bottom: 14px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
+                            <div>
+                                <h3 style="margin: 0; font-size: 15px; color: var(--text);">🌐 HTTP Open-Directory Stream Engine</h3>
+                                <div style="font-size: 11.5px; color: var(--subtext); margin-top: 2px;">On-demand lookups for <code>a.111477.xyz</code> &amp; custom open directories • Zero DB bloat • <b>0% VPS Bandwidth</b></div>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                                <div class="srv-status-pill" id="hi-status-pill"><span class="live-dot idle"></span>OFF</div>
+                                <button type="button" class="srv-refresh-btn" onclick="loadHttpIndexStatus()">🔄 Refresh</button>
+                            </div>
+                        </div>
+
+                        <div class="srv-toggle-list" style="margin-bottom: 12px;">
+                            <label class="srv-toggle-row master">
+                                <div class="srv-toggle-meta">
+                                    <div class="srv-toggle-title">Enable HTTP Index Streams in Stremio</div>
+                                    <div class="srv-toggle-desc">Automatically appends matching direct streams from enabled index sites on any Movie, Series, or Anime lookup</div>
+                                </div>
+                                <span class="srv-switch"><input type="checkbox" id="hi-cfg-enabled" onchange="saveHttpIndexConfig()"><span class="srv-slider"></span></span>
+                            </label>
+                            <label class="srv-toggle-row">
+                                <div class="srv-toggle-meta">
+                                    <div class="srv-toggle-title">Proxy Streams via Cloudflare Worker (/http)</div>
+                                    <div class="srv-toggle-desc">OFF = Direct site → Player (fastest, 0% VPS BW) • ON = Site → CF Worker Edge (~1–2ms CPU, hides source IP)</div>
+                                </div>
+                                <span class="srv-switch"><input type="checkbox" id="hi-cfg-proxied" onchange="saveHttpIndexConfig()"><span class="srv-slider"></span></span>
+                            </label>
+                        </div>
+
+                        <div class="srv-chips" style="margin-top: 0; margin-bottom: 12px;">
+                            <span class="srv-chip info" id="hi-stat-entries">📂 0 Cached Folders</span>
+                            <span class="srv-chip" id="hi-stat-time">🕒 Not warmed yet</span>
+                        </div>
+
+                        <div id="hi-sources-list" style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px;"></div>
+
+                        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                            <button type="button" id="hi-warm-btn" class="srv-cmd-btn primary" style="flex: 2; min-width: 160px;" onclick="refreshHttpIndexCache()">⚡ Warm / Refresh RAM Index</button>
+                        </div>
+                    </div>
+
+                    <!-- LIVE TEST LOOKUP -->
+                    <div class="card" style="margin-bottom: 14px;">
+                        <h4 style="margin: 0 0 8px; font-size: 13.5px; color: var(--text);">🔎 Test Live Lookup</h4>
+                        <div class="srv-add-bar" style="margin-bottom: 10px;">
+                            <select id="hi-test-type">
+                                <option value="movie">🎬 Movie</option>
+                                <option value="series">📺 Series</option>
+                            </select>
+                            <input type="text" id="hi-test-query" data-no-i18n="1" placeholder="tt0133093 or Zootopia 2016 or Breaking Bad S01E01">
+                            <button type="button" id="hi-test-btn" class="primary-btn srv-inline-btn" onclick="testHttpIndexLookup()">Test</button>
+                        </div>
+                        <div id="hi-test-results" style="display: none; flex-direction: column; gap: 8px; max-height: 260px; overflow-y: auto;"></div>
+                    </div>
+
+                    <!-- ADD CUSTOM INDEX MIRROR -->
+                    <details class="modern-drawer">
+                        <summary>➕ Add Custom Open-Directory / Mirror Site</summary>
+                        <div class="modern-drawer-body" style="padding-top: 12px;">
+                            <div class="srv-form-grid">
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>Display Name</label>
+                                    <input type="text" id="hi-add-name" placeholder="e.g. 111477 Mirror">
+                                </div>
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>Base URL</label>
+                                    <input type="url" id="hi-add-url" data-no-i18n="1" placeholder="https://a.111477.xyz">
+                                </div>
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>Backup Mirror URLs (Optional, comma-separated)</label>
+                                    <input type="text" id="hi-add-mirrors" data-no-i18n="1" placeholder="https://a.111477.com, https://b.111477.xyz">
+                                </div>
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>Movie Paths (comma-separated)</label>
+                                    <input type="text" id="hi-add-mpaths" data-no-i18n="1" value="/movies/, /misc/anime/">
+                                </div>
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>Series / Drama / Anime Paths</label>
+                                    <input type="text" id="hi-add-spaths" data-no-i18n="1" value="/tvs/, /kdrama/, /asiandrama/, /misc/anime/">
+                                </div>
+                            </div>
+                            <button type="button" class="primary-btn" style="margin-top: 12px;" onclick="addHttpIndexSource()">➕ Add Index Source</button>
+                        </div>
+                    </details>
+
+                    <!-- CACHE & LIMIT SETTINGS -->
+                    <details class="modern-drawer">
+                        <summary>⚙️ Cache TTL &amp; Stream Limits</summary>
+                        <div class="modern-drawer-body" style="padding-top: 12px;">
+                            <div class="srv-form-grid">
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>Directory Cache TTL (Minutes)</label>
+                                    <input type="number" id="hi-cfg-ttl" value="360" min="30" max="1440">
+                                </div>
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>Max Streams Returned Per Lookup</label>
+                                    <input type="number" id="hi-cfg-max" value="15" min="1" max="40">
+                                </div>
+                            </div>
+                            <button type="button" class="primary-btn" style="margin-top: 12px;" onclick="saveHttpIndexConfig()">💾 Save Limits</button>
                         </div>
                     </details>
                 </div>
@@ -11280,12 +11387,15 @@
             if (bar) {
                 bar.querySelectorAll('.srv-tab').forEach(b => b.classList.toggle('active', b === btnEl || b.dataset.tab === tabName));
             }
-            ['sources', 'gdrive', 'connect', 'settings', 'backup'].forEach(t => {
+            ['sources', 'gdrive', 'httpindex', 'connect', 'settings', 'backup'].forEach(t => {
                 const panel = document.getElementById(`${prefix}-panel-${t}`);
                 if (panel) panel.classList.toggle('active', t === tabName);
             });
             if (prefix === 'video' && tabName === 'gdrive' && typeof loadGdriveStatus === 'function') {
                 loadGdriveStatus();
+            }
+            if (prefix === 'video' && tabName === 'httpindex' && typeof loadHttpIndexStatus === 'function') {
+                loadHttpIndexStatus();
             }
         }
 
@@ -13132,6 +13242,237 @@
                 setTimeout(loadGdriveStatus, 600);
             } catch (_) {
                 showToast('Sync request failed.', 'error');
+            }
+        }
+    </script>
+
+    <script>
+        // ======================================================================
+        // 🌐 HTTP OPEN-DIRECTORY INDEX CONTROLLER
+        // ======================================================================
+        let _hiSourcesById = {};
+
+        async function loadHttpIndexStatus() {
+            if (!currentUser) return;
+            try {
+                const res = await fetch('/api/http-index/status', { cache: 'no-store' });
+                const d = await res.json();
+                if (d.status !== 'success') return;
+
+                const cfg = d.config || {};
+                if (document.getElementById('hi-cfg-enabled')) document.getElementById('hi-cfg-enabled').checked = Boolean(cfg.enabled);
+                if (document.getElementById('hi-cfg-proxied')) document.getElementById('hi-cfg-proxied').checked = Boolean(cfg.proxied_playback);
+                if (document.getElementById('hi-cfg-ttl') && document.activeElement?.id !== 'hi-cfg-ttl') document.getElementById('hi-cfg-ttl').value = cfg.index_ttl_min || 360;
+                if (document.getElementById('hi-cfg-max') && document.activeElement?.id !== 'hi-cfg-max') document.getElementById('hi-cfg-max').value = cfg.max_streams_per_query || 15;
+
+                const pill = document.getElementById('hi-status-pill');
+                if (pill) {
+                    if (d.refreshing) pill.innerHTML = `<span class="live-dot scan"></span><span style="color:#f59e0b;">Warming...</span>`;
+                    else if (cfg.enabled) pill.innerHTML = `<span class="live-dot on"></span><span style="color:#10b981;">Active</span>`;
+                    else pill.innerHTML = `<span class="live-dot idle"></span>OFF`;
+                }
+                if (document.getElementById('hi-stat-entries')) {
+                    document.getElementById('hi-stat-entries').innerText = `📂 ${Number(d.total_cached_entries || 0).toLocaleString()} Cached Entries`;
+                }
+                if (document.getElementById('hi-stat-time')) {
+                    document.getElementById('hi-stat-time').innerText = d.last_refresh_at
+                        ? `🕒 Warmed: ${new Date(d.last_refresh_at * 1000).toLocaleTimeString()}`
+                        : '🕒 Lazy-loads on first lookup';
+                }
+
+                const list = document.getElementById('hi-sources-list');
+                const srcs = d.sources || [];
+                _hiSourcesById = {};
+                srcs.forEach(s => { _hiSourcesById[s.id] = s; });
+                if (!list) return;
+
+                if (!srcs.length) {
+                    list.innerHTML = '<div class="srv-empty-notice" style="padding: 16px;">No HTTP Index sites added yet.</div>';
+                    return;
+                }
+
+                list.innerHTML = srcs.map(s => {
+                    const sid = _escHtml(s.id);
+                    const mpaths = (s.movie_paths || []).join(', ');
+                    const spaths = (s.series_paths || []).join(', ');
+                    return `
+                        <div class="srv-src-card">
+                            <div class="srv-src-head" style="align-items: center;">
+                                <div style="min-width: 0; flex: 1;">
+                                    <div class="srv-src-title" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                        <span class="live-dot ${s.enabled ? 'on' : 'idle'}" style="margin-right: 2px;"></span>
+                                        <span data-no-i18n="1">${_escHtml(s.name)}</span>
+                                        <span class="srv-chip info">📂 ${Number(s.cached_entries || 0).toLocaleString()}</span>
+                                    </div>
+                                    <div class="srv-src-id" data-no-i18n="1">${_escHtml(s.base_url)}</div>
+                                </div>
+                                <label class="srv-switch">
+                                    <input type="checkbox" ${s.enabled ? 'checked' : ''} onchange="updateHttpIndexSource('${sid}', { enabled: this.checked })">
+                                    <span class="srv-slider"></span>
+                                </label>
+                            </div>
+                            <div class="srv-chips">
+                                <span class="srv-chip">🎬 ${_escHtml(mpaths || '-')}</span>
+                                <span class="srv-chip purple">📺 ${_escHtml(spaths || '-')}</span>
+                            </div>
+                            <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px;">
+                                <button type="button" class="srv-refresh-btn" onclick="refreshHttpIndexCache('${sid}')">⚡ Warm Cache</button>
+                                <button type="button" class="srv-refresh-btn" onclick="document.getElementById('hi-edit-${sid}')?.classList.toggle('open')">✏️ Edit Paths</button>
+                                <button type="button" class="srv-icon-btn del" style="margin-left: auto;" onclick="deleteHttpIndexSource('${sid}')">🗑️</button>
+                            </div>
+                            <div class="wp-edit-panel" id="hi-edit-${sid}">
+                                <div class="srv-form-grid">
+                                    <div class="input-group" style="margin-bottom: 0;">
+                                        <label>Name</label>
+                                        <input type="text" id="hi-ed-name-${sid}" value="${_escHtml(s.name)}">
+                                    </div>
+                                    <div class="input-group" style="margin-bottom: 0;">
+                                        <label>Base URL</label>
+                                        <input type="url" id="hi-ed-url-${sid}" data-no-i18n="1" value="${_escHtml(s.base_url)}">
+                                    </div>
+                                    <div class="input-group" style="margin-bottom: 0;">
+                                        <label>Backup Mirror URLs (Auto-Failover)</label>
+                                        <input type="text" id="hi-ed-mirrors-${sid}" data-no-i18n="1" value="${_escHtml((s.mirror_urls || []).join(', '))}" placeholder="https://backup-domain.com">
+                                    </div>
+                                    <div class="input-group" style="margin-bottom: 0;">
+                                        <label>Movie Paths</label>
+                                        <input type="text" id="hi-ed-mp-${sid}" data-no-i18n="1" value="${_escHtml(mpaths)}">
+                                    </div>
+                                    <div class="input-group" style="margin-bottom: 0;">
+                                        <label>Series Paths</label>
+                                        <input type="text" id="hi-ed-sp-${sid}" data-no-i18n="1" value="${_escHtml(spaths)}">
+                                    </div>
+                                </div>
+                                <button type="button" class="primary-btn" style="margin-top: 10px; padding: 10px;" onclick="saveHttpIndexSourceEdit('${sid}')">💾 Save Source</button>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            } catch (_) {}
+        }
+
+        async function saveHttpIndexConfig() {
+            const payload = {
+                enabled: Boolean(document.getElementById('hi-cfg-enabled')?.checked),
+                proxied_playback: Boolean(document.getElementById('hi-cfg-proxied')?.checked),
+                index_ttl_min: Number(document.getElementById('hi-cfg-ttl')?.value || 360),
+                max_streams_per_query: Number(document.getElementById('hi-cfg-max')?.value || 15),
+            };
+            try {
+                const res = await fetch('/api/http-index/config', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+                });
+                const d = await res.json();
+                showToast(d.message || 'Saved.', d.status === 'success' ? 'success' : 'error');
+                loadHttpIndexStatus();
+            } catch (_) { showToast('Save failed.', 'error'); }
+        }
+
+        async function addHttpIndexSource() {
+            const base_url = (document.getElementById('hi-add-url')?.value || '').trim();
+            if (!base_url) return showToast('Enter a Base URL first.', 'error');
+            const payload = {
+                name: (document.getElementById('hi-add-name')?.value || '').trim(),
+                base_url,
+                mirror_urls: (document.getElementById('hi-add-mirrors')?.value || '').trim(),
+                movie_paths: (document.getElementById('hi-add-mpaths')?.value || '/movies/').trim(),
+                series_paths: (document.getElementById('hi-add-spaths')?.value || '/tvs/').trim(),
+            };
+            try {
+                const res = await fetch('/api/http-index/sources/add', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+                });
+                const d = await res.json();
+                showToast(d.message || 'Done', d.status === 'success' ? 'success' : 'error');
+                if (d.status === 'success') {
+                    document.getElementById('hi-add-name').value = '';
+                    document.getElementById('hi-add-url').value = '';
+                    loadHttpIndexStatus();
+                }
+            } catch (_) { showToast('Failed to add source.', 'error'); }
+        }
+
+        async function updateHttpIndexSource(sid, updates) {
+            try {
+                const res = await fetch(`/api/http-index/sources/${encodeURIComponent(sid)}/update`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(updates)
+                });
+                const d = await res.json();
+                showToast(d.message || 'Updated.', d.status === 'success' ? 'success' : 'error');
+                loadHttpIndexStatus();
+            } catch (_) { showToast('Update failed.', 'error'); }
+        }
+
+        async function saveHttpIndexSourceEdit(sid) {
+            await updateHttpIndexSource(sid, {
+                name: (document.getElementById(`hi-ed-name-${sid}`)?.value || '').trim(),
+                base_url: (document.getElementById(`hi-ed-url-${sid}`)?.value || '').trim(),
+                mirror_urls: (document.getElementById(`hi-ed-mirrors-${sid}`)?.value || '').trim(),
+                movie_paths: (document.getElementById(`hi-ed-mp-${sid}`)?.value || '').trim(),
+                series_paths: (document.getElementById(`hi-ed-sp-${sid}`)?.value || '').trim(),
+            });
+        }
+
+        async function deleteHttpIndexSource(sid) {
+            const nm = _hiSourcesById[sid]?.name || sid;
+            if (!confirm(`Remove HTTP Index "${nm}"?`)) return;
+            try {
+                const res = await fetch(`/api/http-index/sources/${encodeURIComponent(sid)}/delete`, { method: 'POST' });
+                const d = await res.json();
+                showToast(d.message || 'Removed.', d.status === 'success' ? 'success' : 'error');
+                loadHttpIndexStatus();
+            } catch (_) { showToast('Delete failed.', 'error'); }
+        }
+
+        async function refreshHttpIndexCache(sourceId = '') {
+            const btn = document.getElementById('hi-warm-btn');
+            if (btn) { btn.disabled = true; btn.innerText = '⏳ Warming RAM Index...'; }
+            showToast('Downloading directory listings into RAM...', 'info');
+            try {
+                const res = await fetch('/api/http-index/refresh', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source_id: sourceId || '' })
+                });
+                const d = await res.json();
+                showToast(d.message || 'Done', d.status === 'success' ? 'success' : 'error');
+                loadHttpIndexStatus();
+            } catch (_) {
+                showToast('Warm failed.', 'error');
+            } finally {
+                if (btn) { btn.disabled = false; btn.innerText = '⚡ Warm / Refresh RAM Index'; }
+            }
+        }
+
+        async function testHttpIndexLookup() {
+            const query = (document.getElementById('hi-test-query')?.value || '').trim();
+            const type = document.getElementById('hi-test-type')?.value || 'movie';
+            const box = document.getElementById('hi-test-results');
+            const btn = document.getElementById('hi-test-btn');
+            if (!query) return showToast('Enter an IMDb ID or title first.', 'error');
+            if (btn) { btn.disabled = true; btn.innerText = '⏳...'; }
+            if (box) { box.style.display = 'flex'; box.innerHTML = '<div style="font-size:12px;color:var(--accent);">⏳ Searching directory index...</div>'; }
+            try {
+                const res = await fetch('/api/http-index/test', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query, type })
+                });
+                const d = await res.json();
+                if (d.status !== 'success') {
+                    box.innerHTML = `<div style="font-size:12px;color:#fb7185;">❌ ${_escHtml(d.message || 'Error')}</div>`;
+                    return;
+                }
+                if (!d.streams || !d.streams.length) {
+                    box.innerHTML = '<div style="font-size:12px;color:var(--subtext);">No matching video streams found.</div>';
+                    return;
+                }
+                box.innerHTML = d.streams.map(s => `
+                    <div class="stream-preview-card">
+                        <div class="stream-prev-left">${_escHtml(s.name)}</div>
+                        <div class="stream-prev-right">${_escHtml(s.description || s.title)}</div>
+                    </div>
+                `).join('');
+            } catch (_) {
+                if (box) box.innerHTML = '<div style="font-size:12px;color:#fb7185;">❌ Request failed.</div>';
+            } finally {
+                if (btn) { btn.disabled = false; btn.innerText = 'Test'; }
             }
         }
     </script>
