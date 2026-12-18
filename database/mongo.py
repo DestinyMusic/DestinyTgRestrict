@@ -677,4 +677,27 @@ class Database:
         await self.delete_video_subtitles_by_source(source_key)
         return res.deleted_count > 0
 
+    # --- HTTP OPEN-DIRECTORY INDEX ENGINE PERSISTENCE ---
+    async def get_http_index_config(self):
+        doc = await self.db.config.find_one({"_id": "http_index_config"}) or {}
+        doc.pop("_id", None)
+        sources = doc.get("sources")
+        if not isinstance(sources, list):
+            sources = []
+        return {
+            "enabled": bool(doc.get("enabled", False)),
+            "proxied_playback": bool(doc.get("proxied_playback", False)),
+            "index_ttl_min": max(30, min(1440, int(doc.get("index_ttl_min", 360)))),
+            "max_streams_per_query": max(1, min(40, int(doc.get("max_streams_per_query", 15)))),
+            "sources": sources,
+        }
+
+    async def set_http_index_config(self, cfg: dict):
+        clean = {k: v for k, v in cfg.items() if k != "_id"}
+        await self.db.config.replace_one(
+            {"_id": "http_index_config"},
+            {"_id": "http_index_config", **clean},
+            upsert=True,
+        )
+
 db = Database(DB_URI, DB_NAME)
