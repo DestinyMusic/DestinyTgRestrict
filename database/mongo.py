@@ -556,5 +556,125 @@ class Database:
 
     async def clear_video_subtitles(self):
         await self.db.video_subtitles.delete_many({})
-        
+
+    # --- GOOGLE DRIVE MULTI-ACCOUNT & CATALOG PERSISTENCE ---
+    async def ensure_gdrive_indexes(self):
+        try:
+            await self.db.gdrive_accounts.create_index("id", unique=True, background=True)
+        except Exception as exc:
+            logger.warning(f"[GDrive] Index creation warning: {exc}")
+
+    async def get_gdrive_addon_config(self):
+        doc = await self.db.config.find_one({"_id": "gdrive_addon_config"}) or {}
+        doc.pop("_id", None)
+        return {
+            "enabled": bool(doc.get("enabled", True)),
+            "show_separate_catalogs": bool(doc.get("show_separate_catalogs", True)),
+            "merge_into_streams": bool(doc.get("merge_into_streams", True)),
+            "proxied_playback": bool(doc.get("proxied_playback", False)),
+            "auto_sync_interval_min": int(doc.get("auto_sync_interval_min", 60)),
+            "catalog_prefix": (doc.get("catalog_prefix") or "GDrive").strip(),
+        }
+
+    async def set_gdrive_addon_config(self, cfg: dict):
+        clean = {k: v for k, v in cfg.items() if k != "_id"}
+        await self.db.config.update_one(
+            {"_id": "gdrive_addon_config"},
+            {"$set": clean},
+            upsert=True,
+        )
+
+    async def add_gdrive_account(self, account: dict) -> dict:
+        import uuid
+        from bson.binary import Binary
+
+        acc_id = str(account.get("id") or f"gd_{uuid.uuid4().hex[:12]}")
+        raw_pickle = account.get("pickle_data")
+        if isinstance(raw_pickle, (bytes, bytearray)):
+            raw_pickle = Binary(bytes(raw_pickle))
+
+        doc = {
+            "id": acc_id,
+            "label": (account.get("label") or account.get("original_filename") or acc_id).strip()[:80],
+            "original_filename": (account.get("original_filename") or "token.pickle").strip()[:120],
+            "email": (account.get("email") or "").strip(),
+            "client_id": (account.get("client_id") or "").strip(),
+            "client_secret": (account.get("client_secret") or "").strip(),
+            "refresh_token": (account.get("refresh_token") or "").strip(),
+            "token_uri": (account.get("token_uri") or "https://oauth2.googleapis.com/token").strip(),
+            "scopes": list(account.get("scopes") or ["https://www.googleapis.com/auth/drive.readonly"]),
+            "pickle_data": raw_pickle,
+            "enabled": bool(account.get("enabled", True)),
+            "include_my_drive": bool(account.get("include_my_drive", True)),
+            "include_shared_drives": bool(account.get("include_shared_drives", True)),
+            "include_starred": bool(account.get("include_starred", False)),
+            "folder_ids": list(account.get("folder_ids") or []),
+            "shared_drive_ids": list(account.get("shared_drive_ids") or []),
+            "proxied_playback": account.get("proxied_playback", None),  # None = inherit global
+            "item_count": int(account.get("item_count", 0)),
+            "last_sync_at": int(account.get("last_sync_at", 0)),
+            "last_error": str(account.get("last_error") or ""),
+            "created_at": int(account.get("created_at") or time.time()),
+        }
+        await self.db.gdrive_accounts.replace_one({"id": acc_id}, doc, upsert=True)
+        out = dict(doc)
+        out.pop("pickle_data", None)
+        out["has_pickle"] = raw_pickle is not None
+        return out
+
+    async def update_gdrive_account(self, account_id: str, updates: dict) -> bool:
+        from bson.binary import Binary
+
+        clean = {k: v for k, v in updates.items() if k not in ("_id", "id")}
+        if "pickle_data" in clean and isinstance(clean["pickle_data"], (bytes, bytearray)):
+            clean["pickle_data"] = Binary(bytes(clean["pickle_data"]))
+        if not clean:
+            return False
+        res = await self.db.gdrive_accounts.update_one(
+            {"id": str(account_id)},
+            {"$set": clean},
+        )
+        return res.matched_count > 0
+
+    async def get_gdrive_account(self, account_id: str, include_pickle: bool = False):
+        proj = None if include_pickle else {"pickle_data": 0}
+        doc = await self.db.gdrive_accounts.find_one({"id": str(account_id)}, proj)
+        if not doc:
+            return None
+        doc.pop("_id", None)
+        if include_pickle and doc.get("pickle_data") is not None:
+            doc["pickle_data"] = bytes(doc["pickle_data"])
+        return doc
+
+    async def get_all_gdrive_accounts(self, include_pickle: bool = False):
+        proj = None if include_pickle else {"pickle_data": 0}
+        accounts = []
+        cursor = self.db.gdrive_accounts.find({}, proj).sort("created_at", 1)
+        async for doc in cursor:
+            doc.pop("_id", None)
+            if include_pickle and doc.get("pickle_data") is not None:
+                doc["pickle_data"] = bytes(doc["pickle_data"])
+            accounts.append(doc)
+        return accounts
+
+    async def get_gdrive_account_pickle(self, account_id: str):
+        doc = await self.db.gdrive_accounts.find_one(
+            {"id": str(account_id)},
+            {"original_filename": 1, "label": 1, "pickle_data": 1},
+        )
+        if not doc or not doc.get("pickle_data"):
+            return None, None
+        fname = (doc.get("original_filename") or f"{doc.get('label') or account_id}.pickle").strip()
+        if not fname.endswith(".pickle"):
+            fname += ".pickle"
+        return fname, bytes(doc["pickle_data"])
+
+    async def delete_gdrive_account(self, account_id: str) -> bool:
+        acc_id = str(account_id)
+        res = await self.db.gdrive_accounts.delete_one({"id": acc_id})
+        source_key = f"gdrive:{acc_id}"
+        await self.delete_video_items_by_source(source_key)
+        await self.delete_video_subtitles_by_source(source_key)
+        return res.deleted_count > 0
+
 db = Database(DB_URI, DB_NAME)
