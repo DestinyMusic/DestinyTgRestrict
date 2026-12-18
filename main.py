@@ -462,6 +462,7 @@ _load_split_file("streaming/tg_stream.py")
 _load_split_file("streaming/zip_engine.py")
 _load_split_file("streaming/music_addon.py")
 _load_split_file("streaming/video_addon.py")
+_load_split_file("streaming/gdrive_addon.py")
 _load_split_file("web/server.py")
 _load_split_file("media/dsp_analyzer.py")
 _load_split_file("core/live_engine.py")
@@ -828,6 +829,8 @@ async def main():
             await stop_music_scan()
         if "stop_video_scan" in globals() and VIDEO_STATE.get("scanning"):
             await stop_video_scan()
+        if "stop_gdrive_sync" in globals() and GDRIVE_STATE.get("syncing"):
+            await stop_gdrive_sync()
         if "_VIDEO_HTTP_SESSION" in globals() and _VIDEO_HTTP_SESSION and not _VIDEO_HTTP_SESSION.closed:
             await _VIDEO_HTTP_SESSION.close()
     except Exception:
