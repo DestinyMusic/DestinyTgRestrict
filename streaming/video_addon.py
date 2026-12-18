@@ -18,7 +18,7 @@ import secrets
 import sys
 import time
 from collections import OrderedDict
-from datetime import datetime
+from datetime import datetime as _v_dt, timezone as _v_tz
 from urllib.parse import quote, unquote, parse_qs
 
 import aiohttp
@@ -2805,10 +2805,30 @@ async def _v_cors_preflight(request):
 async def _v_logo_handler(request):
     global _VIDEO_DEFAULT_ICON_BYTES
     if _VIDEO_DEFAULT_ICON_BYTES is None:
-        img = Image.new("RGBA", (256, 256), (11, 15, 25, 255))
+        size = 512
+        img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
         draw = ImageDraw.Draw(img)
-        draw.rounded_rectangle((16, 16, 240, 240), radius=52, fill=(124, 58, 237, 255))
-        draw.polygon([(98, 76), (186, 128), (98, 180)], fill=(255, 255, 255, 255))
+        # Deep slate rounded background matching dashboard portal logo
+        draw.rounded_rectangle((8, 8, size - 8, size - 8), radius=112, fill=(15, 23, 42, 255))
+        # Subtle glowing cyan-to-violet gradient border ring
+        for i in range(14):
+            t = i / 13.0
+            r = int(56 + (129 - 56) * t)
+            g = int(189 + (140 - 189) * t)
+            b = int(248 + (248 - 248) * t)
+            draw.rounded_rectangle(
+                (16 + i, 16 + i, size - 16 - i, size - 16 - i),
+                radius=max(10, 102 - i),
+                outline=(r, g, b, 230),
+                width=2,
+            )
+        # Inner glow halo
+        draw.ellipse((116, 116, size - 116, size - 116), fill=(56, 189, 248, 38))
+        draw.ellipse((146, 146, size - 146, size - 146), fill=(129, 140, 248, 45))
+        # Crisp white Telegram/Portal paper-plane emblem
+        plane_outer = [(132, 254), (376, 152), (336, 362), (242, 312), (200, 352), (186, 286)]
+        draw.polygon(plane_outer, fill=(255, 255, 255, 255))
+        draw.polygon([(186, 286), (318, 194), (242, 312)], fill=(186, 230, 253, 255))
         buf = io.BytesIO()
         img.save(buf, format="PNG")
         _VIDEO_DEFAULT_ICON_BYTES = buf.getvalue()
@@ -2817,7 +2837,6 @@ async def _v_logo_handler(request):
         content_type="image/png",
         headers=_v_cors_headers({"Cache-Control": "public, max-age=86400"}),
     )
-
 
 _V_AUTO_CAT_DEFS = [
     ("auto_latest", "Latest Releases"),
@@ -2876,7 +2895,7 @@ def _v_item_auto_tags(item: dict) -> set:
     except Exception:
         pass
     try:
-        if int(item.get("year") or 0) >= datetime.utcnow().year - 1:
+        if int(item.get("year") or 0) >= _v_dt.now(_v_tz.utc).year - 1:
             tags.add("auto_latest")
     except Exception:
         pass
@@ -2913,31 +2932,34 @@ def _v_build_catalogs_list():
     has_anime_mov = any(v.get("media_type") == "anime" and v.get("is_anime_movie") for v in tg_items)
     has_asian = any(v.get("media_type") == "asian_drama" for v in tg_items)
 
+    tg_label = f"{addon_name} Telegram"
+    gd_label = f"{addon_name} {gd_prefix}"
+
     catalogs = []
     if has_movies or not VIDEO_INDEX:
-        catalogs.append({"type": "movie", "id": "destiny_movies", "name": f"{addon_name} Movies", "extra": extra_g})
+        catalogs.append({"type": "movie", "id": "destiny_movies", "name": f"{tg_label} Movies", "extra": extra_g})
     if has_series or not VIDEO_INDEX:
-        catalogs.append({"type": "series", "id": "destiny_series", "name": f"{addon_name} Series", "extra": extra_g})
+        catalogs.append({"type": "series", "id": "destiny_series", "name": f"{tg_label} Series", "extra": extra_g})
     if has_anime:
-        catalogs.append({"type": "series", "id": "destiny_anime", "name": f"{addon_name} Anime", "extra": extra_g})
+        catalogs.append({"type": "series", "id": "destiny_anime", "name": f"{tg_label} Anime", "extra": extra_g})
     if has_anime_mov:
-        catalogs.append({"type": "movie", "id": "destiny_anime_movies", "name": f"{addon_name} Anime Movies", "extra": base_extra})
+        catalogs.append({"type": "movie", "id": "destiny_anime_movies", "name": f"{tg_label} Anime Movies", "extra": base_extra})
     if has_asian:
-        catalogs.append({"type": "series", "id": "destiny_asian_dramas", "name": f"{addon_name} Asian Dramas", "extra": extra_g})
+        catalogs.append({"type": "series", "id": "destiny_asian_dramas", "name": f"{tg_label} Asian Dramas", "extra": extra_g})
 
     if gd_items:
         gd_genres = sorted({g for v in gd_items for g in (v.get("genres") or []) if g})[:30]
         gd_extra_g = base_extra + ([{"name": "genre", "isRequired": False, "options": gd_genres}] if gd_genres else [])
         if any(v.get("media_type") == "movie" for v in gd_items):
-            catalogs.append({"type": "movie", "id": "gdrive_movies", "name": f"{gd_prefix} Movies", "extra": gd_extra_g})
+            catalogs.append({"type": "movie", "id": "gdrive_movies", "name": f"{gd_label} Movies", "extra": gd_extra_g})
         if any(v.get("media_type") == "series" for v in gd_items):
-            catalogs.append({"type": "series", "id": "gdrive_series", "name": f"{gd_prefix} Series", "extra": gd_extra_g})
+            catalogs.append({"type": "series", "id": "gdrive_series", "name": f"{gd_label} Series", "extra": gd_extra_g})
         if any(v.get("media_type") == "anime" and not v.get("is_anime_movie") for v in gd_items):
-            catalogs.append({"type": "series", "id": "gdrive_anime", "name": f"{gd_prefix} Anime", "extra": gd_extra_g})
+            catalogs.append({"type": "series", "id": "gdrive_anime", "name": f"{gd_label} Anime", "extra": gd_extra_g})
         if any(v.get("media_type") == "anime" and v.get("is_anime_movie") for v in gd_items):
-            catalogs.append({"type": "movie", "id": "gdrive_anime_movies", "name": f"{gd_prefix} Anime Movies", "extra": base_extra})
+            catalogs.append({"type": "movie", "id": "gdrive_anime_movies", "name": f"{gd_label} Anime Movies", "extra": base_extra})
         if any(v.get("media_type") == "asian_drama" for v in gd_items):
-            catalogs.append({"type": "series", "id": "gdrive_asian_dramas", "name": f"{gd_prefix} Asian Dramas", "extra": gd_extra_g})
+            catalogs.append({"type": "series", "id": "gdrive_asian_dramas", "name": f"{gd_label} Asian Dramas", "extra": gd_extra_g})
 
     if cfg.get("auto_catalogs_enabled", True) and VIDEO_INDEX:
         populated_m, populated_s = set(), set()
@@ -2958,12 +2980,27 @@ async def _v_manifest_handler(request):
     base = _video_base_url(request)
     addon_name = ((VIDEO_STATE.get("config") or {}).get("addon_name") or "Destiny TG").strip()
 
+    logo_url = f"{base}/logo.png"
+    try:
+        branding = await db.get_app_branding()
+        custom_logo = (branding.get("logo_url") or "").strip()
+        if custom_logo.startswith(("http://", "https://")):
+            logo_url = custom_logo
+    except Exception:
+        pass
+
+    tg_cnt = sum(1 for v in VIDEO_INDEX if v.get("provider") != "gdrive")
+    gd_cnt = len(VIDEO_INDEX) - tg_cnt
+    desc_parts = [f"{tg_cnt} Telegram"]
+    if gd_cnt > 0:
+        desc_parts.append(f"{gd_cnt} Google Drive")
+
     manifest = {
         "id": "com.destiny.tgcinema",
         "version": VIDEO_ADDON_VERSION,
         "name": addon_name,
-        "description": f"{addon_name} • {len(VIDEO_INDEX)} Telegram Movies, Series & Anime streamed via parallel worker bots",
-        "logo": f"{base}/logo.png",
+        "description": f"{addon_name} • {' & '.join(desc_parts)} Movies, Series, Anime & Dramas",
+        "logo": logo_url,
         "resources": [
             "catalog",
             {"name": "meta", "types": ["movie", "series"], "idPrefixes": ["destiny_", "anilist:", "kitsu:", "tmdb:", "tt"]},
@@ -3134,7 +3171,7 @@ async def _v_meta_handler(request):
                 "title": f"Episode {e}",
                 "season": s,
                 "episode": e,
-                "released": datetime.utcfromtimestamp(int(it.get("added_at") or time.time())).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "released": _v_dt.fromtimestamp(int(it.get("added_at") or time.time()), tz=_v_tz.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             })
         meta_obj["videos"] = videos
 
@@ -3320,8 +3357,8 @@ async def _v_stream_handler(request):
         direct_worker_url = _v_direct_worker_url(c, count_dispatch=False)
 
         if direct_worker_url:
-            cf_name = s_name if worker_only_mode else f"⚡ {s_name}"
-            cf_desc = desc if worker_only_mode else f"☁️ Direct CF Worker Edge (0 Server Bandwidth)\n{desc}"
+            cf_name = f"⚡ {s_name}"
+            cf_desc = f"⚡ Telegram CF Edge • 0 Server BW\n{desc}"
             streams.append({
                 "name": cf_name,
                 "title": cf_desc,
@@ -3336,10 +3373,12 @@ async def _v_stream_handler(request):
             })
 
         if not (direct_worker_url and worker_only_mode):
+            tg_name = f"✈️ {s_name}"
+            tg_desc = f"✈️ Telegram Direct • Server\n{desc}"
             streams.append({
-                "name": s_name,
-                "title": desc,
-                "description": desc,
+                "name": tg_name,
+                "title": tg_desc,
+                "description": tg_desc,
                 "url": f"{stream_url}?no_worker=1" if direct_worker_url else stream_url,
                 "behaviorHints": {
                     "bingeGroup": f"destiny-{base_id}-{res}",
@@ -4105,7 +4144,7 @@ async def _api_video_backup_download(request):
         "meta_cache": meta_cache_docs,
     }
     gz_bytes = await asyncio.to_thread(lambda: gzip.compress(json.dumps(payload, ensure_ascii=False).encode("utf-8")))
-    stamp = datetime.now().strftime("%Y%m%d_%H%M")
+    stamp = _v_dt.now().strftime("%Y%m%d_%H%M")
     return web.Response(
         body=gz_bytes,
         content_type="application/gzip",
