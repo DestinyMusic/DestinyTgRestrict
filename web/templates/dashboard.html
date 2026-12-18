@@ -3377,8 +3377,15 @@
                     <details class="modern-drawer" id="gd-oauth-drawer">
                         <summary>🔑 Add Account via credentials.json / OAuth (Generates Portable .pickle)</summary>
                         <div class="modern-drawer-body" style="padding-top: 12px;">
-                            <p style="font-size: 11.5px; color: var(--subtext); margin: 0 0 12px;">Works just like <code>/gengdrive1a</code>: upload <code>credentials.json</code> (or paste Client ID &amp; Secret), sign in, paste the redirected URL, and get a downloadable <code>.pickle</code> for any VM.</p>
-                            <div class="srv-form-grid">
+                            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
+                                <span style="font-size: 11.5px; color: var(--subtext);">Upload <code>credentials.json</code> like <code>/gengdrive1a</code>, or switch to Manual if you only have Client ID &amp; Secret.</span>
+                                <div style="display: flex; background: var(--surface-subtle); padding: 4px; border-radius: 10px; border: 1px solid var(--card-border);">
+                                    <button type="button" id="gd-tab-json" onclick="switchGdriveOAuthMode('json')" style="padding: 6px 12px; border-radius: 7px; border: none; background: var(--accent); color: #fff; font-weight: 700; font-size: 11px; cursor: pointer;">📄 credentials.json</button>
+                                    <button type="button" id="gd-tab-manual" onclick="switchGdriveOAuthMode('manual')" style="padding: 6px 12px; border-radius: 7px; border: none; background: transparent; color: var(--subtext); font-weight: 700; font-size: 11px; cursor: pointer;">✍️ Manual ID/Secret</button>
+                                </div>
+                            </div>
+
+                            <div class="srv-form-grid" style="margin-bottom: 10px;">
                                 <div class="input-group" style="margin-bottom: 0;">
                                     <label>Account Label (Optional)</label>
                                     <input type="text" id="gd-oauth-label" placeholder="e.g. Anime Shared Drive">
@@ -3387,16 +3394,20 @@
                                     <label>Save Pickle Filename</label>
                                     <input type="text" id="gd-oauth-filename" data-no-i18n="1" placeholder="e.g. sagara.pickle (default: token.pickle)">
                                 </div>
+                            </div>
+
+                            <div id="gd-oauth-json-box" class="input-group" style="margin-bottom: 0;">
+                                <label>Upload credentials.json</label>
+                                <input type="file" id="gd-oauth-credfile" accept=".json">
+                            </div>
+
+                            <div id="gd-oauth-manual-box" class="srv-form-grid" style="display: none;">
                                 <div class="input-group" style="margin-bottom: 0;">
-                                    <label>Upload credentials.json</label>
-                                    <input type="file" id="gd-oauth-credfile" accept=".json">
-                                </div>
-                                <div class="input-group" style="margin-bottom: 0;">
-                                    <label>OR Client ID (Manual)</label>
+                                    <label>Client ID</label>
                                     <input type="text" id="gd-oauth-cid" data-no-i18n="1" placeholder="xxxx.apps.googleusercontent.com">
                                 </div>
                                 <div class="input-group" style="margin-bottom: 0;">
-                                    <label>Client Secret (Manual)</label>
+                                    <label>Client Secret</label>
                                     <input type="password" id="gd-oauth-csec" data-no-i18n="1" placeholder="GOCSPX-...">
                                 </div>
                                 <div class="input-group" style="margin-bottom: 0;">
@@ -12896,23 +12907,38 @@
             }
         }
 
+        let _gdOAuthMode = 'json';
+        function switchGdriveOAuthMode(mode) {
+            _gdOAuthMode = mode === 'manual' ? 'manual' : 'json';
+            const isJson = _gdOAuthMode === 'json';
+            document.getElementById('gd-oauth-json-box').style.display = isJson ? 'block' : 'none';
+            document.getElementById('gd-oauth-manual-box').style.display = isJson ? 'none' : 'grid';
+            const bJson = document.getElementById('gd-tab-json');
+            const bMan = document.getElementById('gd-tab-manual');
+            if (bJson) { bJson.style.background = isJson ? 'var(--accent)' : 'transparent'; bJson.style.color = isJson ? '#fff' : 'var(--subtext)'; }
+            if (bMan) { bMan.style.background = isJson ? 'transparent' : 'var(--accent)'; bMan.style.color = isJson ? 'var(--subtext)' : '#fff'; }
+        }
+
         async function startGdriveOAuth() {
             const btn = document.getElementById('gd-oauth-start-btn');
-            const credFile = document.getElementById('gd-oauth-credfile')?.files?.[0];
+            const credFile = _gdOAuthMode === 'json' ? document.getElementById('gd-oauth-credfile')?.files?.[0] : null;
             const cid = (document.getElementById('gd-oauth-cid')?.value || '').trim();
             const csec = (document.getElementById('gd-oauth-csec')?.value || '').trim();
             const redirectUri = (document.getElementById('gd-oauth-redirect')?.value || 'http://localhost:8080/').trim();
             const label = (document.getElementById('gd-oauth-label')?.value || '').trim();
             const filename = (document.getElementById('gd-oauth-filename')?.value || '').trim();
 
-            if (!credFile && (!cid || !csec)) {
-                return showToast('Upload credentials.json OR enter Client ID & Client Secret.', 'error');
+            if (_gdOAuthMode === 'json' && !credFile) {
+                return showToast('Choose your credentials.json file first.', 'error');
+            }
+            if (_gdOAuthMode === 'manual' && (!cid || !csec)) {
+                return showToast('Enter both Client ID and Client Secret.', 'error');
             }
             if (btn) { btn.disabled = true; btn.innerText = '⏳ Generating Auth URL...'; }
 
             try {
                 let res;
-                if (credFile) {
+                if (_gdOAuthMode === 'json' && credFile) {
                     const fd = new FormData();
                     fd.append('file', credFile);
                     fd.append('label', label);
