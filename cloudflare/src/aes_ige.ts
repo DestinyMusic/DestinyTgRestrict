@@ -6,6 +6,11 @@ let wasmReady = false;
 try {
   initSync(wasmModule);
   wasmReady = true;
+  console.log(
+    "[aes_ige] @mtcute/wasm initialized (mode: simd, SIMD_AVAILABLE:",
+    SIMD_AVAILABLE,
+    ")"
+  );
 } catch (err) {
   console.error(
     "[aes_ige] SIMD WASM init failed (SIMD_AVAILABLE:",
@@ -13,17 +18,6 @@ try {
     "), falling back to JS:",
     err
   );
-}
-
-let preferWasm = true;
-
-export function configureAesBackend(mode?: string) {
-  preferWasm = String(mode || "wasm").toLowerCase() !== "js";
-}
-
-export function getAesBackend(): string {
-  if (!preferWasm) return "js-ttable";
-  return wasmReady ? (SIMD_AVAILABLE ? "wasm-simd" : "wasm") : "js-fallback";
 }
 
 // Fast zero-allocation 32-bit T-table AES-256-IGE for MTProto 2.0
@@ -74,10 +68,7 @@ function gmul(a: number, b: number): number {
   return p;
 }
 
-let tablesReady = false;
-function ensureJsTables() {
-  if (tablesReady) return;
-  tablesReady = true;
+(function initTables() {
   for (let i = 0; i < 256; i++) {
     INV_SBOX[SBOX[i]] = i;
   }
@@ -103,7 +94,7 @@ function ensureJsTables() {
     TD2[i] = ((td >>> 16) | (td << 16)) >>> 0;
     TD3[i] = ((td >>> 24) | (td << 8)) >>> 0;
   }
-}
+})();
 
 function expandEncryptKey256(key: Uint8Array): Uint32Array {
   const w = new Uint32Array(60);
@@ -163,21 +154,14 @@ export function aes256IgeEncrypt(
   iv: Uint8Array
 ): Uint8Array<ArrayBuffer> {
   if (
-    preferWasm &&
     wasmReady &&
     input.byteLength > 0 &&
     (input.byteLength & 15) === 0 &&
     key.byteLength === 32 &&
     iv.byteLength === 32
   ) {
-    const res = ige256Encrypt(input, key, iv);
-    return (
-      res.byteOffset === 0 && res.byteLength === res.buffer.byteLength
-        ? res
-        : res.slice()
-    ) as Uint8Array<ArrayBuffer>;
+    return new Uint8Array(ige256Encrypt(input, key, iv));
   }
-  ensureJsTables();
   const len = input.byteLength;
   const out = new Uint8Array(len);
   const w = expandEncryptKey256(key);
@@ -234,21 +218,14 @@ export function aes256IgeDecrypt(
   iv: Uint8Array
 ): Uint8Array<ArrayBuffer> {
   if (
-    preferWasm &&
     wasmReady &&
     input.byteLength > 0 &&
     (input.byteLength & 15) === 0 &&
     key.byteLength === 32 &&
     iv.byteLength === 32
   ) {
-    const res = ige256Decrypt(input, key, iv);
-    return (
-      res.byteOffset === 0 && res.byteLength === res.buffer.byteLength
-        ? res
-        : res.slice()
-    ) as Uint8Array<ArrayBuffer>;
+    return new Uint8Array(ige256Decrypt(input, key, iv));
   }
-  ensureJsTables();
   const len = input.byteLength;
   const out = input; // Safe in-place decrypt: input words are read before writing
   const dk = expandDecryptKey256(key);
