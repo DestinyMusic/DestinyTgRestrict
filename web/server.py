@@ -398,13 +398,6 @@ async def _web_auth_middleware(request, handler):
 
 HTML_DASHBOARD = (BASE_DIR / "web" / "templates" / "dashboard.html").read_text(encoding="utf-8")
 async def _dashboard_ui_handler(request):
-    global CACHED_WEB_URL
-    host = (request.headers.get("X-Forwarded-Host") or request.host or "").split(",")[0].strip()
-    if host and not host.startswith(("127.0.0.1", "localhost")) and not re.match(r"^\d+\.\d+\.\d+\.\d+(:\d+)?$", host):
-        proto = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
-        if not proto:
-            proto = "https" if (request.secure or ":" not in host) else "http"
-        CACHED_WEB_URL = f"{proto}://{host}".rstrip("/")
     resp = web.Response(text=HTML_DASHBOARD, content_type='text/html', status=200)
     resp.enable_compression()
     return resp
@@ -4945,7 +4938,6 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
                 or os.environ.get("RENDER_EXTERNAL_URL")
                 or os.environ.get("KOYEB_PUBLIC_DOMAIN")
                 or os.environ.get("SPACE_HOST")
-                or globals().get("CACHED_WEB_URL")
                 or ""
             ).strip().rstrip("/")
             if not raw_url or "127.0.0.1" in raw_url or "localhost" in raw_url:
