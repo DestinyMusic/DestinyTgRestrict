@@ -1,4 +1,4 @@
-import { getAesBackend } from "./aes_ige";
+import { configureAesBackend, getAesBackend } from "./aes_ige";
 import {
   MtprotoRpcError,
   PhysicalSegment,
@@ -10,7 +10,9 @@ export interface Env {
   STREAM_SECRET: string;
   PORTAL_URL?: string;
   MAX_WINDOW_MB?: string;
+  MAX_WINDOW_KB?: string;
   TG_CHUNK_KB?: string;
+  AES_BACKEND?: string;
 }
 
 type TgPartTuple = [number, number];
@@ -167,11 +169,14 @@ function getPortalOrigin(env: Env): string {
 }
 
 function clampWindowBytes(requested: any, env: Env): number {
-  const maxMb = Math.max(1, Math.min(16, Number(env.MAX_WINDOW_MB || DEFAULT_WINDOW_MB)));
-  const maxBytes = maxMb * 1024 * 1024;
+  const kbEnv = Number(env.MAX_WINDOW_KB || 0);
+  const maxBytes =
+    Number.isFinite(kbEnv) && kbEnv >= 256
+      ? Math.min(16 * 1024 * 1024, Math.floor(kbEnv) * 1024)
+      : Math.max(1, Math.min(16, Number(env.MAX_WINDOW_MB || DEFAULT_WINDOW_MB))) * 1024 * 1024;
   const req = Number(requested || maxBytes);
   if (!Number.isFinite(req) || req <= 0) return maxBytes;
-  return Math.max(1024 * 1024, Math.min(maxBytes, Math.floor(req)));
+  return Math.max(256 * 1024, Math.min(maxBytes, Math.floor(req)));
 }
 
 function getChunkBytes(env: Env): number {
@@ -702,6 +707,7 @@ async function proxyPortalAddon(request: Request, env: Env, ctx: ExecutionContex
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    configureAesBackend(env.AES_BACKEND);
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
@@ -741,7 +747,7 @@ export default {
           durable_objects: false,
           supports_zip_split: true,
           parallel_bots: 1,
-          max_window_mb: Math.max(1, Math.min(16, Number(env.MAX_WINDOW_MB || DEFAULT_WINDOW_MB))),
+          max_window_kb: clampWindowBytes(0, env) / 1024,
           chunk_kb: getChunkBytes(env) / 1024,
           crypto: getAesBackend(),
           utc_day: today,
