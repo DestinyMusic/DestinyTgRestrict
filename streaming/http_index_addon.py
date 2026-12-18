@@ -655,6 +655,22 @@ def _hi_format_stream_card(entry: dict, req_type: str, base_id: str, addon_name:
     )
     rank = _video_quality_rank(parsed)
 
+    parsed_origin = urlparse(entry["url"])
+    origin_referer = f"{parsed_origin.scheme}://{parsed_origin.netloc}/"
+    behavior_hints = {
+        "bingeGroup": f"httpidx-{base_id}-{res}",
+        "filename": fname,
+        "videoSize": sz_bytes,
+        "notWebReady": True if not is_cf else (not is_web_ready),
+    }
+    if not is_cf:
+        behavior_hints["proxyHeaders"] = {
+            "request": {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                "Referer": origin_referer,
+            }
+        }
+
     return {
         "_rank": rank,
         "_size": sz_bytes,
@@ -662,14 +678,8 @@ def _hi_format_stream_card(entry: dict, req_type: str, base_id: str, addon_name:
         "title": card_desc,
         "description": card_desc,
         "url": final_url,
-        "behaviorHints": {
-            "bingeGroup": f"httpidx-{base_id}-{res}",
-            "filename": fname,
-            "videoSize": sz_bytes,
-            "notWebReady": not is_web_ready,
-        },
+        "behaviorHints": behavior_hints,
     }
-
 
 async def http_index_lookup_streams(
     req_type: str,
