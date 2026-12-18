@@ -211,7 +211,8 @@ def _gd_parse_credentials_json(raw_text: str) -> dict:
     if not cid or not csec:
         raise ValueError("credentials.json must contain client_id and client_secret.")
     uris = node.get("redirect_uris") or []
-    redirect_uri = str(uris[0]).strip() if isinstance(uris, list) and uris else "http://localhost:8080/"
+    raw_uri = str(uris[0]).strip() if isinstance(uris, list) and uris else ""
+    redirect_uri = raw_uri if raw_uri.startswith(("http://", "https://")) else "http://localhost:8080/"
     return {
         "client_id": cid,
         "client_secret": csec,
