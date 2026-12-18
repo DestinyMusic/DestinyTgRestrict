@@ -48,6 +48,8 @@ API_SUCCESS_LOG_PATHS = {
     "/api/gdrive/config", "/api/gdrive/accounts/upload-pickle",
     "/api/gdrive/oauth/start", "/api/gdrive/oauth/complete",
     "/api/gdrive/sync",
+    "/api/http-index/config", "/api/http-index/sources/add",
+    "/api/http-index/refresh", "/api/http-index/test",
 }
 
 # 🟢 CRITICAL IMPORTS ADDED HERE TO PREVENT CRASHES
@@ -385,6 +387,7 @@ async def _web_auth_middleware(request, handler):
     if (
         request.path.startswith("/api/admin/")
         or request.path.startswith("/api/gdrive/")
+        or request.path.startswith("/api/http-index/")
         or request.path == "/api/logs/download"
     ):
         if not await db.is_user_admin(user_id):
@@ -4915,6 +4918,11 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
                 await init_gdrive_addon_service()
         except Exception as exc:
             logger.warning(f"[GDrive] Boot warning: {exc}")
+        try:
+            if "init_http_index_service" in globals():
+                await init_http_index_service()
+        except Exception as exc:
+            logger.warning(f"[HttpIndex] Boot warning: {exc}")
 
     asyncio.create_task(_boot_saved_network_managers())
 
