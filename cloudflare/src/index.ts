@@ -19,7 +19,7 @@ type TgPartTuple = [number, number];
 
 const WORKER_VERSION = 5;
 const DEFAULT_WINDOW_MB = 2; // Keeps Free-tier CPU well below 10ms
-const EDGE_CACHE_MAX_BYTES = 256 * 1024;
+const EDGE_CACHE_MAX_BYTES = 128 * 1024;
 const SYNC_MAX_AGE_SEC = 300;
 const RESOLVE_CACHE_TTL_MS = 25 * 60 * 1000;
 const RESOLVE_CACHE_MAX = 200;
