@@ -290,11 +290,11 @@ async def parallel_stream_generator(fallback_client, chat_id, msg_parts, start_b
     if not working_pool:
         working_pool = [fallback_client] if fallback_client else [app]
 
-    # Pipeline 2 concurrent GetFile RPCs per bot (min 6, capped at 12 for 0.9GB RAM safety)
-    target_conc = max(6, len(working_pool) * 2)
+    # Match Telegram-Stremio: max 1 concurrent 1MB GetFile per bot (cap 6) to avoid socket stalls & FloodWait
+    target_conc = max(1, len(working_pool))
     if concurrency is not None:
-        target_conc = min(max(2, int(concurrency)), target_conc)
-    max_parallel = min(12, target_conc)
+        target_conc = min(max(1, int(concurrency)), target_conc)
+    max_parallel = min(6, target_conc)
     logger.info(f"⚡ [TG RAW] chat={chat_id} bots={len(working_pool)} parallel={max_parallel} bytes={total_length}")
 
     range_start = int(start_byte)
@@ -357,18 +357,20 @@ async def parallel_stream_generator(fallback_client, chat_id, msg_parts, start_b
             bot_inflight[bot_idx] += 1
             try:
                 raw_bytes = await _tg_raw_get_file(
-                    client, chat_id, part["msg_id"], aligned_off, unit_sz, timeout_sec=12.0
+                    client, chat_id, part["msg_id"], aligned_off, unit_sz, timeout_sec=20.0
                 )
                 if not raw_bytes:
                     return unit_idx, b""
                 return unit_idx, raw_bytes[s_start:min(len(raw_bytes), s_end)]
             except _TgFloodWait as fw:
                 last_exc = fw
+                logger.warning(f"⚠️ [TG RAW] FloodWait {fw.value}s on bot#{bot_idx} chat={chat_id}")
                 bot_cooldown[bot_idx] = time.monotonic() + min(fw.value + 1.0, 60.0)
                 if n_bots == 1 or attempt >= n_bots:
                     await asyncio.sleep(min(fw.value + 0.5, 15.0))
             except Exception as exc:
                 last_exc = exc
+                logger.warning(f"⚠️ [TG RAW] Chunk err on bot#{bot_idx} chat={chat_id}: {type(exc).__name__}: {exc}")
                 bot_cooldown[bot_idx] = time.monotonic() + 3.0
                 err_u = str(exc).upper()
                 if n_bots > 1 and user_id and "_invalidate_tg_access" in globals() and any(t in err_u for t in access_err_tokens):
