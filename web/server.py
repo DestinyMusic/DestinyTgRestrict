@@ -45,6 +45,9 @@ API_SUCCESS_LOG_PATHS = {
     "/api/admin/workers/add", "/api/admin/workers/update",
     "/api/admin/workers/remove", "/api/admin/workers/refresh",
     "/api/admin/workers/select", "/api/admin/workers/sync",
+    "/api/gdrive/config", "/api/gdrive/accounts/upload-pickle",
+    "/api/gdrive/oauth/start", "/api/gdrive/oauth/complete",
+    "/api/gdrive/sync",
 }
 
 # 🟢 CRITICAL IMPORTS ADDED HERE TO PREVENT CRASHES
@@ -379,7 +382,11 @@ async def _web_auth_middleware(request, handler):
         except (TypeError, ValueError):
             return web.json_response({"status": "error", "message": "Invalid user ID."}, status=400)
 
-    if request.path.startswith("/api/admin/") or request.path == "/api/logs/download":
+    if (
+        request.path.startswith("/api/admin/")
+        or request.path.startswith("/api/gdrive/")
+        or request.path == "/api/logs/download"
+    ):
         if not await db.is_user_admin(user_id):
             return web.json_response({"status": "error", "message": "Administrator access required."}, status=403)
 
@@ -1776,7 +1783,8 @@ _I18N_PROTECTED_TERMS = (
     "Docker", "AMOLED", "WebGL", "Nuvio", "Laya", "Kodi", "VLC", "mpv",
     "M3U8", "M3U", "ZIP64", "SoX", "PWA", "TMDB", "OMDb", "IMDb", "MAL",
     "Cinemeta", "AniList", "Kitsu", "Jikan", "MyDramaList", "GoFile.io",
-    "Terabox", "HXFile", "YouTube", "RAM", "CPU", "NVMe", "OTP", "2FA", "QR",
+    "Google Drive", "GDrive", "Terabox", "HXFile", "YouTube", "RAM", "CPU",
+    "NVMe", "OTP", "2FA", "QR",
 )
 _I18N_PROTECTED_RX = re.compile(
     r"(?<!\w)(" + "|".join(re.escape(t) for t in sorted(_I18N_PROTECTED_TERMS, key=len, reverse=True)) + r")(?!\w)"
@@ -4473,6 +4481,8 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
                 await stop_music_scan(preserve_resume=True)
             if "stop_video_scan" in globals() and VIDEO_STATE.get("scanning"):
                 await stop_video_scan(preserve_resume=True)
+            if "stop_gdrive_sync" in globals() and GDRIVE_STATE.get("syncing"):
+                await stop_gdrive_sync()
             wp = getattr(builtins, "WORKER_POOL", None)
             if wp is not None:
                 await asyncio.wait_for(wp.stop(), timeout=3.0)
@@ -4901,12 +4911,17 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
     await site.start()
     logger.info(f"🌐 Full-Stack Destiny TG Portal started on port {PORT}...")
 
-    # Auto-restore saved Multi-Worker pool in background (never blocks web boot)
+    # Auto-restore saved Multi-Worker pool & Google Drive addon in background (never blocks web boot)
     async def _boot_saved_network_managers():
         try:
             await WORKER_POOL.init_and_boot(db=db)
         except Exception as exc:
             logger.warning(f"[WorkerPool] Boot warning: {exc}")
+        try:
+            if "init_gdrive_addon_service" in globals():
+                await init_gdrive_addon_service()
+        except Exception as exc:
+            logger.warning(f"[GDrive] Boot warning: {exc}")
 
     asyncio.create_task(_boot_saved_network_managers())
 
