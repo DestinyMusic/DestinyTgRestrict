@@ -219,6 +219,7 @@ async function gunzip(data: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
 class FramedTcpReader {
   private reader: ReadableStreamDefaultReader<Uint8Array>;
   private chunks: Uint8Array[] = [];
+  private headIdx = 0;
   private headOff = 0;
   private buffered = 0;
 
@@ -236,10 +237,21 @@ class FramedTcpReader {
       }
     }
 
+    const first = this.chunks[this.headIdx];
+    if (this.headOff === 0 && first.byteLength === n) {
+      this.headIdx += 1;
+      this.buffered -= n;
+      if (this.headIdx >= this.chunks.length) {
+        this.chunks.length = 0;
+        this.headIdx = 0;
+      }
+      return first as Uint8Array<ArrayBuffer>;
+    }
+
     const out = new Uint8Array(n);
     let written = 0;
     while (written < n) {
-      const head = this.chunks[0];
+      const head = this.chunks[this.headIdx];
       const avail = head.byteLength - this.headOff;
       const take = Math.min(avail, n - written);
       out.set(head.subarray(this.headOff, this.headOff + take), written);
@@ -247,9 +259,16 @@ class FramedTcpReader {
       this.buffered -= take;
       this.headOff += take;
       if (this.headOff >= head.byteLength) {
-        this.chunks.shift();
+        this.headIdx += 1;
         this.headOff = 0;
       }
+    }
+    if (this.headIdx >= this.chunks.length) {
+      this.chunks.length = 0;
+      this.headIdx = 0;
+    } else if (this.headIdx > 16) {
+      this.chunks = this.chunks.slice(this.headIdx);
+      this.headIdx = 0;
     }
     return out;
   }
@@ -266,6 +285,7 @@ class FramedTcpReader {
 
   close() {
     this.chunks.length = 0;
+    this.headIdx = 0;
     this.buffered = 0;
     this.headOff = 0;
     this.reader.cancel().catch(() => {});
@@ -505,7 +525,7 @@ class EphemeralDcSession {
         if (hit instanceof MtprotoRpcError) throw hit;
         return hit;
       }
-      if (this.saltRejected.delete(targetId) && resendFn && retries < 3) {
+      if (this.saltRejected.delete(targetId) && resendFn && retries < 2) {
         retries += 1;
         this.initialized = false;
         targetId = await resendFn();
@@ -513,7 +533,7 @@ class EphemeralDcSession {
       }
 
       const ev = await this.readOneEnvelope();
-      if (ev.retryTime && resendFn && retries < 3) {
+      if (ev.retryTime && resendFn && retries < 2) {
         retries += 1;
         this.initialized = false;
         targetId = await resendFn();
