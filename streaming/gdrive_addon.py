@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import pickle
+import random
 import re
 import secrets
 import time
@@ -280,7 +281,9 @@ async def _gd_api_get(account: dict, url: str, params: dict = None) -> dict:
                     resp.status == 403 and ("RateLimitExceeded" in text or "rateLimitExceeded" in text or "usageLimits" in text)
                 )
                 if (is_rate_limit or resp.status in (500, 502, 503, 504)) and attempt < 5:
-                    wait_s = min(45.0, (2.5 ** attempt) + 1.5)
+                    base_wait = min(60.0, (2.5 ** attempt) + 2.0)
+                    jitter = random.uniform(0.5, base_wait * 0.4)
+                    wait_s = round(base_wait + jitter, 1)
                     logger.warning(f"⏳ [GDrive] Rate limit / HTTP {resp.status} — cooling down {wait_s:.1f}s (attempt {attempt + 1}/6)...")
                     await asyncio.sleep(wait_s)
                     continue
@@ -290,7 +293,9 @@ async def _gd_api_get(account: dict, url: str, params: dict = None) -> dict:
         except (asyncio.TimeoutError, TimeoutError, aiohttp.ClientError) as exc:
             last_exc = exc
             if attempt < 5 and not GDRIVE_STATE["stop_requested"]:
-                await asyncio.sleep(min(30.0, 2.5 * (attempt + 1)))
+                base_wait = min(30.0, 2.5 * (attempt + 1))
+                jitter = random.uniform(0.25, 2.0)
+                await asyncio.sleep(base_wait + jitter)
                 continue
             raise RuntimeError(f"Drive API network timeout: {type(exc).__name__} {exc}".strip())
     raise RuntimeError(f"Drive API retries exhausted: {last_exc}")
@@ -393,7 +398,7 @@ async def _gd_paginate_files(
         page_token = data.get("nextPageToken")
         if not page_token or len(items) >= max_items:
             break
-        await asyncio.sleep(0.25)
+        await asyncio.sleep(random.uniform(0.2, 0.6))
     return items
 
 # ------------------------------------------------------------------------------
