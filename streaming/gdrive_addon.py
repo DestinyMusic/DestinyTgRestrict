@@ -266,24 +266,31 @@ async def _gd_get_access_token(account: dict, force_refresh: bool = False) -> st
 async def _gd_api_get(account: dict, url: str, params: dict = None) -> dict:
     sess = await _video_http()
     last_exc = None
-    for attempt in range(4):
+    for attempt in range(6):
+        if GDRIVE_STATE["stop_requested"]:
+            raise RuntimeError("Sync stopped by user.")
         try:
             tok = await _gd_get_access_token(account, force_refresh=(attempt > 0))
             headers = {"Authorization": f"Bearer {tok}"}
             async with sess.get(url, params=params, headers=headers, timeout=aiohttp.ClientTimeout(total=60, connect=15)) as resp:
                 if resp.status == 401 and attempt == 0:
                     continue
-                if resp.status in (429, 500, 502, 503, 504) and attempt < 3:
-                    await asyncio.sleep(2.0 * (attempt + 1))
-                    continue
                 text = await resp.text()
+                is_rate_limit = resp.status == 429 or (
+                    resp.status == 403 and ("RateLimitExceeded" in text or "rateLimitExceeded" in text or "usageLimits" in text)
+                )
+                if (is_rate_limit or resp.status in (500, 502, 503, 504)) and attempt < 5:
+                    wait_s = min(45.0, (2.5 ** attempt) + 1.5)
+                    logger.warning(f"⏳ [GDrive] Rate limit / HTTP {resp.status} — cooling down {wait_s:.1f}s (attempt {attempt + 1}/6)...")
+                    await asyncio.sleep(wait_s)
+                    continue
                 if resp.status != 200:
                     raise RuntimeError(f"Drive API HTTP {resp.status}: {text[:220]}")
                 return json.loads(text)
         except (asyncio.TimeoutError, TimeoutError, aiohttp.ClientError) as exc:
             last_exc = exc
-            if attempt < 3 and not GDRIVE_STATE["stop_requested"]:
-                await asyncio.sleep(2.0 * (attempt + 1))
+            if attempt < 5 and not GDRIVE_STATE["stop_requested"]:
+                await asyncio.sleep(min(30.0, 2.5 * (attempt + 1)))
                 continue
             raise RuntimeError(f"Drive API network timeout: {type(exc).__name__} {exc}".strip())
     raise RuntimeError(f"Drive API retries exhausted: {last_exc}")
@@ -386,6 +393,7 @@ async def _gd_paginate_files(
         page_token = data.get("nextPageToken")
         if not page_token or len(items) >= max_items:
             break
+        await asyncio.sleep(0.25)
     return items
 
 # ------------------------------------------------------------------------------
@@ -630,7 +638,7 @@ async def _gd_build_subtitle_item(account: dict, f: dict, path_parts: list) -> d
 
 async def _gd_resolve_parents_lazy(account: dict, seed_parent_ids: set, folder_map: dict, drive_names: dict, acc_label: str, max_depth: int = 4):
     """Fetches ONLY the parent folders of actual videos (up to 4 levels up) instead of scanning every folder in Drive."""
-    sem = asyncio.Semaphore(10)
+    sem = asyncio.Semaphore(4)
     frontier = {p for p in seed_parent_ids if p and p not in folder_map and p not in drive_names}
 
     async def _fetch_one(fid: str):
