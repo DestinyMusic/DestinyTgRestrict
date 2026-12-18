@@ -1050,6 +1050,14 @@
             padding: 5px; margin-bottom: 16px; border-radius: 14px;
             background: var(--surface-subtle); border: 1px solid var(--card-border);
         }
+        .srv-tabs[data-srv-tabs="video"] {
+            grid-template-columns: repeat(5, minmax(0, 1fr));
+        }
+        @media (max-width: 480px) {
+            .srv-tabs[data-srv-tabs="video"] {
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+            }
+        }
         .srv-tab {
             border: 1px solid transparent; background: transparent; color: var(--subtext);
             padding: 10px 6px; border-radius: 10px; font-size: 12px; font-weight: 700; cursor: pointer;
@@ -3270,7 +3278,8 @@
                 <div id="video-live-item" class="srv-ticker"></div>
 
                 <div class="srv-tabs" data-srv-tabs="video">
-                    <button type="button" class="srv-tab active" data-tab="sources" onclick="switchServerTab('video', 'sources', this)">📡 Sources</button>
+                    <button type="button" class="srv-tab active" data-tab="sources" onclick="switchServerTab('video', 'sources', this)">📡 TG Sources</button>
+                    <button type="button" class="srv-tab" data-tab="gdrive" onclick="switchServerTab('video', 'gdrive', this)">☁️ GDrive</button>
                     <button type="button" class="srv-tab" data-tab="connect" onclick="switchServerTab('video', 'connect', this)">🔗 Connect</button>
                     <button type="button" class="srv-tab" data-tab="settings" onclick="switchServerTab('video', 'settings', this)">⚙️ Settings</button>
                     <button type="button" class="srv-tab" data-tab="backup" onclick="switchServerTab('video', 'backup', this)">💾 Backup</button>
@@ -3304,6 +3313,163 @@
                             <button type="button" class="srv-cmd-btn accent" onclick="controlVideoScan('remeta')">✨ Refresh Meta</button>
                         </div>
                     </div>
+                </div>
+
+                <!-- TAB 1B: GOOGLE DRIVE MULTI-ACCOUNT (0% VPS BANDWIDTH) -->
+                <div id="video-panel-gdrive" class="srv-panel">
+                    <div class="card" style="margin-bottom: 14px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
+                            <div>
+                                <h3 style="margin: 0; font-size: 15px; color: var(--text);">☁️ Google Drive Multi-Account Engine</h3>
+                                <div style="font-size: 11.5px; color: var(--subtext); margin-top: 2px;">Smart folder-aware cataloging for Movies, Series, Anime &amp; Dramas • <b>0% VPS Bandwidth</b> (CF ON or OFF)</div>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                                <div class="srv-status-pill" id="gd-status-pill"><span class="live-dot idle"></span>Idle</div>
+                                <button type="button" class="srv-refresh-btn" onclick="loadGdriveStatus()">🔄 Refresh</button>
+                            </div>
+                        </div>
+
+                        <div class="srv-chips" id="gd-stats-chips" style="margin-top: 0; margin-bottom: 12px;">
+                            <span class="srv-chip ok" id="gd-stat-total">☁️ 0 Total</span>
+                            <span class="srv-chip info" id="gd-stat-movies">🎬 0 Movies</span>
+                            <span class="srv-chip purple" id="gd-stat-series">📺 0 Series</span>
+                            <span class="srv-chip warn" id="gd-stat-anime">🎌 0 Anime</span>
+                            <span class="srv-chip" id="gd-stat-dramas">🎭 0 Dramas</span>
+                        </div>
+
+                        <div id="gd-live-item" class="srv-ticker"></div>
+
+                        <div id="gd-accounts-list" style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px;">
+                            <div class="srv-empty-notice" style="padding: 18px;">No Google Drive accounts connected yet. Upload a <code>.pickle</code> file or authorize with <code>credentials.json</code> below.</div>
+                        </div>
+
+                        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                            <button type="button" class="srv-cmd-btn primary" style="flex: 2; min-width: 150px;" onclick="controlGdriveSync('sync')">🔄 Sync All Drives</button>
+                            <button type="button" class="srv-cmd-btn stop" style="flex: 1; min-width: 120px;" onclick="controlGdriveSync('stop')">⏹️ Stop Sync</button>
+                        </div>
+                    </div>
+
+                    <!-- ADD ACCOUNT: METHOD 1 (UPLOAD ANY .PICKLE) -->
+                    <details class="modern-drawer" id="gd-upload-drawer" open>
+                        <summary>📤 Add Account via .pickle File (token.pickle / custom name)</summary>
+                        <div class="modern-drawer-body" style="padding-top: 12px;">
+                            <p style="font-size: 11.5px; color: var(--subtext); margin: 0 0 12px;">Upload any named pickle (e.g. <code>sagara.pickle</code>, <code>token.pickle</code>). Each upload gets its own isolated ID in MongoDB so identical filenames never collide.</p>
+                            <div class="srv-form-grid">
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>Account Label (Optional — auto-uses email or filename)</label>
+                                    <input type="text" id="gd-pkl-label" placeholder="e.g. Sagara Main Drive">
+                                </div>
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>Select .pickle File</label>
+                                    <input type="file" id="gd-pkl-file" accept=".pickle,.pkl">
+                                </div>
+                            </div>
+                            <div class="srv-chips" style="margin: 12px 0;">
+                                <label class="filter-checkbox" style="padding: 7px 11px; font-size: 12px;"><input type="checkbox" id="gd-pkl-mydrive" checked> My Drive</label>
+                                <label class="filter-checkbox" style="padding: 7px 11px; font-size: 12px;"><input type="checkbox" id="gd-pkl-shared" checked> Shared Drives</label>
+                                <label class="filter-checkbox" style="padding: 7px 11px; font-size: 12px;"><input type="checkbox" id="gd-pkl-starred"> Starred</label>
+                            </div>
+                            <button type="button" id="gd-pkl-submit-btn" class="primary-btn" onclick="uploadGdrivePickle()">📤 Upload &amp; Verify .pickle</button>
+                        </div>
+                    </details>
+
+                    <!-- ADD ACCOUNT: METHOD 2 (CREDENTIALS.JSON / OAUTH + DOWNLOADABLE .PICKLE) -->
+                    <details class="modern-drawer" id="gd-oauth-drawer">
+                        <summary>🔑 Add Account via credentials.json / OAuth (Generates Portable .pickle)</summary>
+                        <div class="modern-drawer-body" style="padding-top: 12px;">
+                            <p style="font-size: 11.5px; color: var(--subtext); margin: 0 0 12px;">Works just like <code>/gengdrive1a</code>: upload <code>credentials.json</code> (or paste Client ID &amp; Secret), sign in, paste the redirected URL, and get a downloadable <code>.pickle</code> for any VM.</p>
+                            <div class="srv-form-grid">
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>Account Label (Optional)</label>
+                                    <input type="text" id="gd-oauth-label" placeholder="e.g. Anime Shared Drive">
+                                </div>
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>Save Pickle Filename</label>
+                                    <input type="text" id="gd-oauth-filename" data-no-i18n="1" placeholder="e.g. sagara.pickle (default: token.pickle)">
+                                </div>
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>Upload credentials.json</label>
+                                    <input type="file" id="gd-oauth-credfile" accept=".json">
+                                </div>
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>OR Client ID (Manual)</label>
+                                    <input type="text" id="gd-oauth-cid" data-no-i18n="1" placeholder="xxxx.apps.googleusercontent.com">
+                                </div>
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>Client Secret (Manual)</label>
+                                    <input type="password" id="gd-oauth-csec" data-no-i18n="1" placeholder="GOCSPX-...">
+                                </div>
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>Redirect URI</label>
+                                    <input type="text" id="gd-oauth-redirect" data-no-i18n="1" value="http://localhost:8080/">
+                                </div>
+                            </div>
+                            <button type="button" id="gd-oauth-start-btn" class="primary-btn" style="margin-top: 12px;" onclick="startGdriveOAuth()">🔗 Step 1: Generate Google Auth URL</button>
+
+                            <div id="gd-oauth-step2" style="display: none; margin-top: 14px; padding: 14px; border-radius: 14px; background: var(--surface-subtle); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--card-border));">
+                                <div style="font-size: 12px; font-weight: 700; color: var(--text); margin-bottom: 8px;">Step 2: Authorize &amp; Paste Redirect URL</div>
+                                <ol style="margin: 0 0 10px 18px; padding: 0; font-size: 11.5px; color: var(--subtext); line-height: 1.55;">
+                                    <li>Click <b>Open Google Login</b> and allow Drive access.</li>
+                                    <li>Your browser will show "Site can't be reached" (normal).</li>
+                                    <li>Copy the <b>full address bar URL</b> and paste it below.</li>
+                                </ol>
+                                <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+                                    <a id="gd-oauth-open-link" href="#" target="_blank" rel="noopener" class="primary-btn" style="flex: 1; text-align: center; text-decoration: none; padding: 10px;">🌐 Open Google Login ↗</a>
+                                    <button type="button" class="srv-refresh-btn" onclick="copyGdriveAuthUrl()">📋 Copy URL</button>
+                                </div>
+                                <div class="srv-inline-row">
+                                    <input type="text" id="gd-oauth-paste-url" data-no-i18n="1" placeholder="Paste http://localhost:8080/?code=... here">
+                                    <button type="button" id="gd-oauth-finish-btn" class="primary-btn srv-inline-btn" style="background: linear-gradient(135deg, #10b981, #059669);" onclick="completeGdriveOAuth()">✅ Save Token</button>
+                                </div>
+                            </div>
+
+                            <div id="gd-oauth-result-box" style="display: none; margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.4); align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+                                <span id="gd-oauth-result-text" style="font-size: 12px; font-weight: 700; color: #10b981;">Saved!</span>
+                                <a id="gd-oauth-dl-link" href="#" class="primary-btn" style="width: auto; padding: 8px 14px; font-size: 12px; text-decoration: none; background: linear-gradient(135deg, #0ea5e9, #2563eb);">📥 Download .pickle</a>
+                            </div>
+                        </div>
+                    </details>
+
+                    <!-- GLOBAL GDRIVE CATALOG & STREAMING SETTINGS -->
+                    <details class="modern-drawer">
+                        <summary>⚙️ Google Drive Catalog &amp; Zero-Bandwidth Playback Settings</summary>
+                        <div class="modern-drawer-body" style="padding-top: 12px;">
+                            <div class="srv-toggle-list">
+                                <label class="srv-toggle-row master">
+                                    <div class="srv-toggle-meta">
+                                        <div class="srv-toggle-title">Enable Google Drive Integration</div>
+                                        <div class="srv-toggle-desc">Include GDrive catalogs and streams inside this Stremio addon</div>
+                                    </div>
+                                    <span class="srv-switch"><input type="checkbox" id="gd-cfg-enabled" checked><span class="srv-slider"></span></span>
+                                </label>
+                                <label class="srv-toggle-row">
+                                    <div class="srv-toggle-meta">
+                                        <div class="srv-toggle-title">Separate GDrive Catalogs</div>
+                                        <div class="srv-toggle-desc">Creates separate GDrive Movies, Series, Anime, Anime Movies &amp; Asian Dramas rows alongside TG catalogs</div>
+                                    </div>
+                                    <span class="srv-switch"><input type="checkbox" id="gd-cfg-separate" checked><span class="srv-slider"></span></span>
+                                </label>
+                                <label class="srv-toggle-row">
+                                    <div class="srv-toggle-meta">
+                                        <div class="srv-toggle-title">Proxy via Cloudflare Worker (/http) Instead of Direct</div>
+                                        <div class="srv-toggle-desc">OFF = Direct Google Drive → Player (0% VPS BW, works with CF OFF) • ON = Google Drive → CF Edge (~1–2ms CPU, 0% VPS BW)</div>
+                                    </div>
+                                    <span class="srv-switch"><input type="checkbox" id="gd-cfg-proxied"><span class="srv-slider"></span></span>
+                                </label>
+                            </div>
+                            <div class="srv-form-grid">
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>GDrive Catalog Prefix</label>
+                                    <input type="text" id="gd-cfg-prefix" value="GDrive" maxlength="28" placeholder="GDrive">
+                                </div>
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>Auto-Sync Interval (Minutes, 0 = Manual Only)</label>
+                                    <input type="number" id="gd-cfg-interval" value="60" min="0" max="1440">
+                                </div>
+                            </div>
+                            <button type="button" class="primary-btn" style="margin-top: 12px;" onclick="saveGdriveConfig()">💾 Save GDrive Settings</button>
+                        </div>
+                    </details>
                 </div>
 
                 <!-- TAB 2: CONNECT PLAYERS -->
@@ -11103,10 +11269,13 @@
             if (bar) {
                 bar.querySelectorAll('.srv-tab').forEach(b => b.classList.toggle('active', b === btnEl || b.dataset.tab === tabName));
             }
-            ['sources', 'connect', 'settings', 'backup'].forEach(t => {
+            ['sources', 'gdrive', 'connect', 'settings', 'backup'].forEach(t => {
                 const panel = document.getElementById(`${prefix}-panel-${t}`);
                 if (panel) panel.classList.toggle('active', t === tabName);
             });
+            if (prefix === 'video' && tabName === 'gdrive' && typeof loadGdriveStatus === 'function') {
+                loadGdriveStatus();
+            }
         }
 
         function generateMusicSecret() {
@@ -11491,7 +11660,11 @@
                 setKeyBadge('video-mal-badge', d.mal_client_id_set, 'Using Public Jikan');
 
                 document.getElementById('video-total-count').innerText = d.total_videos || 0;
-                document.getElementById('video-type-breakdown').innerText = `🎬 ${d.movies_count || 0} Movies • 📺 ${d.series_count || 0} Series • 🎌 ${d.anime_count || 0} Anime • 🎭 ${d.asian_dramas_count || 0} Dramas • 📝 ${d.subtitles_count || 0} Subs`;
+                const gdBadge = (d.gdrive_count || 0) > 0 ? ` • ☁️ ${d.gdrive_count} GDrive` : '';
+                document.getElementById('video-type-breakdown').innerText = `🎬 ${d.movies_count || 0} Movies • 📺 ${d.series_count || 0} Series • 🎌 ${d.anime_count || 0} Anime • 🎭 ${d.asian_dramas_count || 0} Dramas • 📝 ${d.subtitles_count || 0} Subs${gdBadge}`;
+                if (typeof loadGdriveStatus === 'function' && document.getElementById('video-panel-gdrive')?.classList.contains('active')) {
+                    loadGdriveStatus();
+                }
                 document.getElementById('video-matched-count').innerText = d.matched_count || 0;
                 document.getElementById('video-unmatched-summary').innerText = `⚠️ ${d.unmatched_count || 0} Unmatched`;
                 document.getElementById('video-pool-count').innerText = `${d.stream_bots_count || 0} bots`;
@@ -12498,6 +12671,441 @@
                 showToast(d.message || 'Pool settings saved.', d.status === 'success' ? 'success' : 'error');
             } catch (_) {
                 showToast('Failed to save pool settings.', 'error');
+            }
+        }
+    </script>
+
+    <script>
+        // ======================================================================
+        // ☁️ GOOGLE DRIVE MULTI-ACCOUNT CONTROLLER (ZERO VPS BANDWIDTH)
+        // ======================================================================
+        let _gdPollTimer = null;
+        let _gdOAuthFlowId = '';
+        let _gdOAuthAuthUrl = '';
+        let _gdAccountsById = {};
+
+        function _gdFmtTime(ts) {
+            if (!ts) return 'Never synced';
+            try { return new Date(Number(ts) * 1000).toLocaleString(); } catch (_) { return 'Synced'; }
+        }
+
+        function _renderGdriveAccounts(accounts, activeId) {
+            const list = document.getElementById('gd-accounts-list');
+            if (!list) return;
+            _gdAccountsById = {};
+            (accounts || []).forEach(a => { _gdAccountsById[a.id] = a; });
+
+            if (!accounts || !accounts.length) {
+                list.innerHTML = '<div class="srv-empty-notice" style="padding: 18px;">No Google Drive accounts connected yet. Upload a <code>.pickle</code> file or authorize with <code>credentials.json</code> below.</div>';
+                return;
+            }
+
+            const upDrawer = document.getElementById('gd-upload-drawer');
+            if (upDrawer && !upDrawer.dataset.userToggled) {
+                upDrawer.open = false;
+                upDrawer.dataset.userToggled = '1';
+            }
+
+            list.innerHTML = accounts.map(a => {
+                const aid = _escHtml(a.id);
+                const isSyncing = a.id === activeId;
+                const dotCls = isSyncing ? 'scan' : (a.enabled ? (a.last_error ? 'off' : 'on') : 'idle');
+                const proxyVal = a.proxied_playback === null || a.proxied_playback === undefined
+                    ? 'inherit'
+                    : (a.proxied_playback ? 'proxy' : 'direct');
+                const scopeChips = [
+                    a.include_my_drive ? '<span class="srv-chip info">My Drive</span>' : '',
+                    a.include_shared_drives ? '<span class="srv-chip purple">Shared Drives</span>' : '',
+                    a.include_starred ? '<span class="srv-chip warn">⭐ Starred</span>' : '',
+                    (a.folder_ids && a.folder_ids.length) ? `<span class="srv-chip ok">📁 ${a.folder_ids.length} Folder(s)</span>` : '',
+                    (a.shared_drive_ids && a.shared_drive_ids.length) ? `<span class="srv-chip ok">💾 ${a.shared_drive_ids.length} Drive(s)</span>` : '',
+                ].filter(Boolean).join('');
+                const errHtml = a.last_error
+                    ? `<div style="font-size: 11px; color: #fca5a5; margin-top: 6px; font-family: 'JetBrains Mono', monospace;">⚠️ ${_escHtml(a.last_error)}</div>`
+                    : '';
+
+                return `
+                    <div class="srv-src-card">
+                        <div class="srv-src-head" style="align-items: center;">
+                            <div style="min-width: 0; flex: 1;">
+                                <div class="srv-src-title" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                    <span class="live-dot ${dotCls}" style="margin-right: 2px;"></span>
+                                    <span data-no-i18n="1">${_escHtml(a.label)}</span>
+                                    <span class="srv-chip ok">🎬 ${a.item_count || 0}</span>
+                                </div>
+                                <div class="srv-src-id" data-no-i18n="1">${_escHtml(a.email || a.id)} • ${_escHtml(a.original_filename || 'token.pickle')}</div>
+                            </div>
+                            <label class="srv-switch" title="Enable/Disable this GDrive account">
+                                <input type="checkbox" ${a.enabled ? 'checked' : ''} onchange="updateGdriveAccount('${aid}', { enabled: this.checked })">
+                                <span class="srv-slider"></span>
+                            </label>
+                        </div>
+
+                        <div class="srv-chips">
+                            ${scopeChips}
+                            <span class="srv-chip">🕒 ${_escHtml(_gdFmtTime(a.last_sync_at))}</span>
+                        </div>
+                        ${errHtml}
+
+                        <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px;">
+                            <button type="button" class="srv-refresh-btn" onclick="controlGdriveSync('sync', '${aid}')">🔄 Sync</button>
+                            <a href="${_escHtml(a.download_pickle_url)}" class="srv-refresh-btn" style="text-decoration: none;">📥 Download .pickle</a>
+                            <button type="button" class="srv-refresh-btn" onclick="toggleGdriveAccountEdit('${aid}')">📂 Folders &amp; Scope</button>
+                            <button type="button" class="srv-icon-btn del" style="margin-left: auto;" title="Delete Account &amp; Catalog" onclick="deleteGdriveAccount('${aid}')">🗑️</button>
+                        </div>
+
+                        <div class="wp-edit-panel" id="gd-edit-${aid}">
+                            <div class="srv-form-grid">
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>Display Label</label>
+                                    <input type="text" id="gd-ed-label-${aid}" value="${_escHtml(a.label)}">
+                                </div>
+                                <div class="input-group" style="margin-bottom: 0;">
+                                    <label>Playback Mode Override</label>
+                                    <select id="gd-ed-proxy-${aid}">
+                                        <option value="inherit" ${proxyVal === 'inherit' ? 'selected' : ''}>Inherit Global Setting</option>
+                                        <option value="direct" ${proxyVal === 'direct' ? 'selected' : ''}>🟢 Direct GDrive (0% VPS BW)</option>
+                                        <option value="proxy" ${proxyVal === 'proxy' ? 'selected' : ''}>☁️ CF Worker Proxy (/http)</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="srv-chips" style="margin: 10px 0;">
+                                <label class="filter-checkbox" style="padding: 7px 10px; font-size: 12px;"><input type="checkbox" id="gd-ed-mydrive-${aid}" ${a.include_my_drive ? 'checked' : ''}> My Drive</label>
+                                <label class="filter-checkbox" style="padding: 7px 10px; font-size: 12px;"><input type="checkbox" id="gd-ed-shared-${aid}" ${a.include_shared_drives ? 'checked' : ''}> Shared Drives</label>
+                                <label class="filter-checkbox" style="padding: 7px 10px; font-size: 12px;"><input type="checkbox" id="gd-ed-starred-${aid}" ${a.include_starred ? 'checked' : ''}> ⭐ Starred</label>
+                            </div>
+                            <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+                                <button type="button" class="srv-refresh-btn" onclick="loadGdriveAccountFolders('${aid}')">🔍 Load Shared Drives &amp; Folders</button>
+                                <button type="button" class="srv-refresh-btn" onclick="clearGdriveFolderFilter('${aid}')">🌐 Scan Entire Drive</button>
+                            </div>
+                            <div id="gd-folders-box-${aid}" style="display: none; max-height: 220px; overflow-y: auto; padding: 10px; border-radius: 10px; background: var(--surface-subtle); border: 1px solid var(--card-border); margin-bottom: 10px;"></div>
+                            <div style="display: flex; gap: 8px;">
+                                <button type="button" class="primary-btn" style="flex: 2; padding: 10px;" onclick="saveGdriveAccountEdit('${aid}')">💾 Save Account Scope</button>
+                                <button type="button" class="btn-cancel" style="flex: 1; padding: 10px;" onclick="toggleGdriveAccountEdit('${aid}')">Close</button>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        async function loadGdriveStatus() {
+            if (!currentUser) return;
+            try {
+                const res = await fetch('/api/gdrive/status', { cache: 'no-store' });
+                const d = await res.json();
+                if (d.status !== 'success') return;
+
+                const cfg = d.config || {};
+                const enEl = document.getElementById('gd-cfg-enabled');
+                if (enEl) enEl.checked = cfg.enabled !== false;
+                const sepEl = document.getElementById('gd-cfg-separate');
+                if (sepEl) sepEl.checked = cfg.show_separate_catalogs !== false;
+                const prxEl = document.getElementById('gd-cfg-proxied');
+                if (prxEl) prxEl.checked = Boolean(cfg.proxied_playback);
+                const preEl = document.getElementById('gd-cfg-prefix');
+                if (preEl && document.activeElement !== preEl) preEl.value = cfg.catalog_prefix || 'GDrive';
+                const intEl = document.getElementById('gd-cfg-interval');
+                if (intEl && document.activeElement !== intEl) intEl.value = cfg.auto_sync_interval_min ?? 60;
+
+                const st = d.stats || {};
+                if (document.getElementById('gd-stat-total')) document.getElementById('gd-stat-total').innerText = `☁️ ${st.total || 0} Total`;
+                if (document.getElementById('gd-stat-movies')) document.getElementById('gd-stat-movies').innerText = `🎬 ${st.movies || 0} Movies`;
+                if (document.getElementById('gd-stat-series')) document.getElementById('gd-stat-series').innerText = `📺 ${st.series || 0} Series`;
+                if (document.getElementById('gd-stat-anime')) document.getElementById('gd-stat-anime').innerText = `🎌 ${st.anime || 0} Anime`;
+                if (document.getElementById('gd-stat-dramas')) document.getElementById('gd-stat-dramas').innerText = `🎭 ${st.asian_dramas || 0} Dramas`;
+
+                const pill = document.getElementById('gd-status-pill');
+                const live = document.getElementById('gd-live-item');
+                if (d.syncing) {
+                    if (pill) pill.innerHTML = `<span class="live-dot scan"></span><span style="color:#f59e0b;">Syncing: ${_escHtml(d.active_account_label || '...')}</span>`;
+                    if (live) {
+                        const p = d.progress || {};
+                        live.style.display = 'block';
+                        live.innerText = `⚡ ${d.current_item || 'Syncing...'} (${p.indexed || 0} videos • ${p.subtitles || 0} subs)`;
+                    }
+                    if (!_gdPollTimer && document.getElementById('view-video')?.classList.contains('active')) {
+                        _gdPollTimer = setInterval(() => {
+                            if (document.getElementById('view-video')?.classList.contains('active')) loadGdriveStatus();
+                            else { clearInterval(_gdPollTimer); _gdPollTimer = null; }
+                        }, 3000);
+                    }
+                } else {
+                    if (_gdPollTimer) { clearInterval(_gdPollTimer); _gdPollTimer = null; }
+                    if (live) live.style.display = 'none';
+                    const accCount = (d.accounts || []).filter(a => a.enabled).length;
+                    if (pill) {
+                        pill.innerHTML = accCount > 0
+                            ? `<span class="live-dot on"></span><span style="color:#10b981;">${accCount} Drive(s) Ready</span>`
+                            : `<span class="live-dot idle"></span>No Drives`;
+                    }
+                }
+
+                _renderGdriveAccounts(d.accounts || [], d.active_account_id || '');
+            } catch (_) {}
+        }
+
+        async function saveGdriveConfig() {
+            const payload = {
+                enabled: Boolean(document.getElementById('gd-cfg-enabled')?.checked),
+                show_separate_catalogs: Boolean(document.getElementById('gd-cfg-separate')?.checked),
+                proxied_playback: Boolean(document.getElementById('gd-cfg-proxied')?.checked),
+                catalog_prefix: (document.getElementById('gd-cfg-prefix')?.value || 'GDrive').trim(),
+                auto_sync_interval_min: Number(document.getElementById('gd-cfg-interval')?.value || 60),
+            };
+            try {
+                const res = await fetch('/api/gdrive/config', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+                });
+                const d = await res.json();
+                showToast(d.message || 'GDrive settings saved.', d.status === 'success' ? 'success' : 'error');
+                loadGdriveStatus();
+            } catch (_) {
+                showToast('Failed to save GDrive settings.', 'error');
+            }
+        }
+
+        async function uploadGdrivePickle() {
+            const fileEl = document.getElementById('gd-pkl-file');
+            const file = fileEl?.files?.[0];
+            if (!file) return showToast('Select a .pickle file first.', 'error');
+            const btn = document.getElementById('gd-pkl-submit-btn');
+            if (btn) { btn.disabled = true; btn.innerText = '⏳ Verifying with Google...'; }
+
+            const fd = new FormData();
+            fd.append('file', file);
+            fd.append('label', (document.getElementById('gd-pkl-label')?.value || '').trim());
+            fd.append('include_my_drive', document.getElementById('gd-pkl-mydrive')?.checked ? 'true' : 'false');
+            fd.append('include_shared_drives', document.getElementById('gd-pkl-shared')?.checked ? 'true' : 'false');
+            fd.append('include_starred', document.getElementById('gd-pkl-starred')?.checked ? 'true' : 'false');
+
+            try {
+                const res = await fetch('/api/gdrive/accounts/upload-pickle', { method: 'POST', body: fd });
+                const d = await res.json();
+                showToast(d.message || 'Done', d.status === 'success' ? 'success' : 'error');
+                if (d.status === 'success') {
+                    fileEl.value = '';
+                    const lbl = document.getElementById('gd-pkl-label');
+                    if (lbl) lbl.value = '';
+                    loadGdriveStatus();
+                }
+            } catch (_) {
+                showToast('Upload failed.', 'error');
+            } finally {
+                if (btn) { btn.disabled = false; btn.innerText = '📤 Upload & Verify .pickle'; }
+            }
+        }
+
+        async function startGdriveOAuth() {
+            const btn = document.getElementById('gd-oauth-start-btn');
+            const credFile = document.getElementById('gd-oauth-credfile')?.files?.[0];
+            const cid = (document.getElementById('gd-oauth-cid')?.value || '').trim();
+            const csec = (document.getElementById('gd-oauth-csec')?.value || '').trim();
+            const redirectUri = (document.getElementById('gd-oauth-redirect')?.value || 'http://localhost:8080/').trim();
+            const label = (document.getElementById('gd-oauth-label')?.value || '').trim();
+            const filename = (document.getElementById('gd-oauth-filename')?.value || '').trim();
+
+            if (!credFile && (!cid || !csec)) {
+                return showToast('Upload credentials.json OR enter Client ID & Client Secret.', 'error');
+            }
+            if (btn) { btn.disabled = true; btn.innerText = '⏳ Generating Auth URL...'; }
+
+            try {
+                let res;
+                if (credFile) {
+                    const fd = new FormData();
+                    fd.append('file', credFile);
+                    fd.append('label', label);
+                    fd.append('filename', filename);
+                    res = await fetch('/api/gdrive/oauth/start', { method: 'POST', body: fd });
+                } else {
+                    res = await fetch('/api/gdrive/oauth/start', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ client_id: cid, client_secret: csec, redirect_uri: redirectUri, label, filename })
+                    });
+                }
+                const d = await res.json();
+                if (d.status !== 'success') {
+                    showToast(d.message || 'OAuth start failed.', 'error');
+                    return;
+                }
+                _gdOAuthFlowId = d.flow_id;
+                _gdOAuthAuthUrl = d.auth_url;
+                const openLink = document.getElementById('gd-oauth-open-link');
+                if (openLink) openLink.href = d.auth_url;
+                const step2 = document.getElementById('gd-oauth-step2');
+                if (step2) step2.style.display = 'block';
+                const resBox = document.getElementById('gd-oauth-result-box');
+                if (resBox) resBox.style.display = 'none';
+                showToast('Auth URL ready! Open Google Login, then paste the redirected URL.', 'success');
+            } catch (_) {
+                showToast('Failed to start OAuth.', 'error');
+            } finally {
+                if (btn) { btn.disabled = false; btn.innerText = '🔗 Step 1: Generate Google Auth URL'; }
+            }
+        }
+
+        function copyGdriveAuthUrl() {
+            if (!_gdOAuthAuthUrl) return;
+            navigator.clipboard.writeText(_gdOAuthAuthUrl)
+                .then(() => showToast('Google Auth URL copied!', 'success'))
+                .catch(() => showToast('Copy failed.', 'error'));
+        }
+
+        async function completeGdriveOAuth() {
+            const redirectUrl = (document.getElementById('gd-oauth-paste-url')?.value || '').trim();
+            if (!_gdOAuthFlowId) return showToast('Run Step 1 first.', 'error');
+            if (!redirectUrl) return showToast('Paste the redirected URL from your browser address bar.', 'error');
+
+            const btn = document.getElementById('gd-oauth-finish-btn');
+            if (btn) { btn.disabled = true; btn.innerText = '⏳ Saving...'; }
+
+            try {
+                const res = await fetch('/api/gdrive/oauth/complete', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        flow_id: _gdOAuthFlowId,
+                        redirect_url: redirectUrl,
+                        label: (document.getElementById('gd-oauth-label')?.value || '').trim(),
+                        filename: (document.getElementById('gd-oauth-filename')?.value || '').trim(),
+                    })
+                });
+                const d = await res.json();
+                showToast(d.message || 'Done', d.status === 'success' ? 'success' : 'error');
+                if (d.status === 'success') {
+                    _gdOAuthFlowId = '';
+                    _gdOAuthAuthUrl = '';
+                    document.getElementById('gd-oauth-paste-url').value = '';
+                    document.getElementById('gd-oauth-step2').style.display = 'none';
+                    const resBox = document.getElementById('gd-oauth-result-box');
+                    const resTxt = document.getElementById('gd-oauth-result-text');
+                    const dlLink = document.getElementById('gd-oauth-dl-link');
+                    if (resTxt) resTxt.innerText = `✅ ${d.message}`;
+                    if (dlLink && d.download_pickle_url) dlLink.href = d.download_pickle_url;
+                    if (resBox) resBox.style.display = 'flex';
+                    loadGdriveStatus();
+                }
+            } catch (_) {
+                showToast('OAuth completion failed.', 'error');
+            } finally {
+                if (btn) { btn.disabled = false; btn.innerText = '✅ Save Token'; }
+            }
+        }
+
+        function toggleGdriveAccountEdit(aid) {
+            document.getElementById(`gd-edit-${aid}`)?.classList.toggle('open');
+        }
+
+        async function loadGdriveAccountFolders(aid) {
+            const box = document.getElementById(`gd-folders-box-${aid}`);
+            if (!box) return;
+            box.style.display = 'block';
+            box.innerHTML = '<div style="font-size: 12px; color: var(--accent);">⏳ Fetching Shared Drives &amp; Folders from Google...</div>';
+            try {
+                const res = await fetch(`/api/gdrive/accounts/${encodeURIComponent(aid)}/folders`);
+                const d = await res.json();
+                if (d.status !== 'success') {
+                    box.innerHTML = `<div style="font-size: 12px; color: #fb7185;">❌ ${_escHtml(d.message || 'Failed')}</div>`;
+                    return;
+                }
+                const acc = _gdAccountsById[aid] || {};
+                const selDrives = new Set(acc.shared_drive_ids || []);
+                const selFolders = new Set(acc.folder_ids || []);
+                let html = '';
+
+                if (d.shared_drives && d.shared_drives.length) {
+                    html += '<div style="font-size: 11px; font-weight: 800; color: var(--accent); margin-bottom: 6px;">SHARED DRIVES (leave all unchecked to include all)</div>';
+                    html += '<div style="display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px;">' + d.shared_drives.map(dr => `
+                        <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer;">
+                            <input type="checkbox" class="gd-chk-drive-${aid}" value="${_escHtml(dr.id)}" ${selDrives.has(dr.id) ? 'checked' : ''} style="accent-color: var(--accent);">
+                            <span data-no-i18n="1">💾 ${_escHtml(dr.name)}</span>
+                        </label>
+                    `).join('') + '</div>';
+                }
+
+                if (d.folders && d.folders.length) {
+                    html += '<div style="font-size: 11px; font-weight: 800; color: var(--accent); margin-bottom: 6px;">SPECIFIC FOLDERS (optional — scans subfolders recursively)</div>';
+                    html += '<div style="display: flex; flex-direction: column; gap: 5px;">' + d.folders.map(fl => `
+                        <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer;">
+                            <input type="checkbox" class="gd-chk-folder-${aid}" value="${_escHtml(fl.id)}" ${selFolders.has(fl.id) ? 'checked' : ''} style="accent-color: var(--accent);">
+                            <span data-no-i18n="1">📁 ${_escHtml(fl.name)} <span style="color: var(--subtext); font-size: 10.5px;">(${_escHtml(fl.scope || 'Drive')})</span></span>
+                        </label>
+                    `).join('') + '</div>';
+                }
+
+                box.innerHTML = html || '<div style="font-size: 12px; color: var(--subtext);">No folders or shared drives found.</div>';
+            } catch (_) {
+                box.innerHTML = '<div style="font-size: 12px; color: #fb7185;">❌ Network error loading folders.</div>';
+            }
+        }
+
+        async function clearGdriveFolderFilter(aid) {
+            await updateGdriveAccount(aid, { folder_ids: [], shared_drive_ids: [] });
+            const box = document.getElementById(`gd-folders-box-${aid}`);
+            if (box) box.style.display = 'none';
+        }
+
+        async function saveGdriveAccountEdit(aid) {
+            const pMode = document.getElementById(`gd-ed-proxy-${aid}`)?.value || 'inherit';
+            const payload = {
+                label: (document.getElementById(`gd-ed-label-${aid}`)?.value || '').trim(),
+                include_my_drive: Boolean(document.getElementById(`gd-ed-mydrive-${aid}`)?.checked),
+                include_shared_drives: Boolean(document.getElementById(`gd-ed-shared-${aid}`)?.checked),
+                include_starred: Boolean(document.getElementById(`gd-ed-starred-${aid}`)?.checked),
+                proxied_playback: pMode === 'inherit' ? 'inherit' : (pMode === 'proxy'),
+            };
+            const driveChks = document.querySelectorAll(`.gd-chk-drive-${aid}`);
+            if (driveChks.length) {
+                payload.shared_drive_ids = Array.from(driveChks).filter(c => c.checked).map(c => c.value);
+            }
+            const folderChks = document.querySelectorAll(`.gd-chk-folder-${aid}`);
+            if (folderChks.length) {
+                payload.folder_ids = Array.from(folderChks).filter(c => c.checked).map(c => c.value);
+            }
+            await updateGdriveAccount(aid, payload);
+        }
+
+        async function updateGdriveAccount(aid, updates) {
+            try {
+                const res = await fetch(`/api/gdrive/accounts/${encodeURIComponent(aid)}/update`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(updates)
+                });
+                const d = await res.json();
+                showToast(d.message || 'Account updated.', d.status === 'success' ? 'success' : 'error');
+                loadGdriveStatus();
+            } catch (_) {
+                showToast('Update failed.', 'error');
+            }
+        }
+
+        async function deleteGdriveAccount(aid) {
+            const name = _gdAccountsById[aid]?.label || aid;
+            if (!confirm(`Delete Google Drive "${name}" and remove all its indexed movies/series from MongoDB?`)) return;
+            try {
+                const res = await fetch(`/api/gdrive/accounts/${encodeURIComponent(aid)}/delete`, { method: 'POST' });
+                const d = await res.json();
+                showToast(d.message || 'Deleted.', d.status === 'success' ? 'success' : 'error');
+                loadGdriveStatus();
+                loadVideoAddonConfig();
+            } catch (_) {
+                showToast('Delete failed.', 'error');
+            }
+        }
+
+        async function controlGdriveSync(action, accountId = '') {
+            try {
+                const res = await fetch('/api/gdrive/sync', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action, account_id: accountId || '' })
+                });
+                const d = await res.json();
+                showToast(d.message || 'Sync updated.', d.status === 'success' ? 'success' : 'error');
+                setTimeout(loadGdriveStatus, 600);
+            } catch (_) {
+                showToast('Sync request failed.', 'error');
             }
         }
     </script>
