@@ -1,3 +1,4 @@
+import { getAesBackend } from "./aes_ige";
 import {
   MtprotoRpcError,
   PhysicalSegment,
@@ -15,7 +16,7 @@ export interface Env {
 type TgPartTuple = [number, number];
 
 const WORKER_VERSION = 5;
-const DEFAULT_WINDOW_MB = 4; // Safe for Free-tier 10ms CPU; tune up to 6-8 MB via wrangler.toml
+const DEFAULT_WINDOW_MB = 2; // Keeps Free-tier CPU well below 10ms
 const EDGE_CACHE_MAX_BYTES = 1024 * 1024;
 const SYNC_MAX_AGE_SEC = 300;
 const RESOLVE_CACHE_TTL_MS = 25 * 60 * 1000;
@@ -50,7 +51,7 @@ function corsHeaders(extra: Record<string, string> = {}): Record<string, string>
     "Access-Control-Allow-Methods": "GET, HEAD, POST, PROPFIND, OPTIONS",
     "Access-Control-Allow-Headers": "Range, If-Range, Authorization, Depth, Content-Type, Accept, Origin",
     "Access-Control-Expose-Headers":
-      "Content-Range, Content-Length, Accept-Ranges, Content-Type, Content-Disposition, X-Destiny-Worker, X-Destiny-Cache",
+      "Content-Range, Content-Length, Accept-Ranges, Content-Type, Content-Disposition, X-Destiny-Worker, X-Destiny-Cache, X-Destiny-Crypto",
     "Access-Control-Max-Age": "86400",
     "X-Destiny-Worker": `v${WORKER_VERSION}-mtproto-stateless`,
     ...extra,
@@ -375,17 +376,19 @@ async function handleTgStateless(
   }
 
   const windowBytes = clampWindowBytes(payload.w, env);
+  const chunkSize = getChunkBytes(env);
   const rangeHdr = request.headers.get("Range") || "";
   const parsed = rangeHdr ? parseRange(rangeHdr, totalSize, windowBytes) : null;
   const cd = contentDispositionHeader(payload.n || "");
 
-  // Non-Range HEAD must report the full file size (200 OK), not the 4 MB window
+  // Non-Range HEAD must report the full file size (200 OK), not the clamped window
   if (request.method === "HEAD" && !parsed) {
     const headHeaders: Record<string, string> = {
       "Content-Type": payload.m || "application/octet-stream",
       "Accept-Ranges": "bytes",
       "Content-Length": String(totalSize),
       "Cache-Control": "private, max-age=3600",
+      "X-Destiny-Crypto": getAesBackend(),
     };
     if (cd) headHeaders["Content-Disposition"] = cd;
     return new Response(null, { status: 200, headers: corsHeaders(headHeaders) });
@@ -393,7 +396,15 @@ async function handleTgStateless(
 
   const start = parsed ? parsed.start : 0;
   // Clamp even non-Range GET requests to windowBytes so Free CPU never overflows
-  const end = parsed ? parsed.end : Math.min(totalSize - 1, windowBytes - 1);
+  let end = parsed ? parsed.end : Math.min(totalSize - 1, windowBytes - 1);
+
+  // Align window end to chunkSize so unaligned seeks never decrypt an extra chunk
+  const physStartAligned = Math.floor((innerOffset + start) / chunkSize) * chunkSize;
+  const maxAlignedLogicalEnd = physStartAligned + windowBytes - 1 - innerOffset;
+  if (end > maxAlignedLogicalEnd && maxAlignedLogicalEnd >= start) {
+    end = Math.min(totalSize - 1, maxAlignedLogicalEnd);
+  }
+
   const expectedLen = end - start + 1;
   const status: 200 | 206 = parsed || end < totalSize - 1 ? 206 : 200;
 
@@ -402,6 +413,7 @@ async function handleTgStateless(
     "Accept-Ranges": "bytes",
     "Content-Length": String(expectedLen),
     "Cache-Control": "private, max-age=3600",
+    "X-Destiny-Crypto": getAesBackend(),
   };
   if (status === 206) {
     baseHeaders["Content-Range"] = `bytes ${start}-${end}/${totalSize}`;
@@ -447,7 +459,6 @@ async function handleTgStateless(
     .filter((s) => s.end > physStart && s.start < physEndExcl)
     .map((s) => s.msgId);
 
-  const chunkSize = getChunkBytes(env);
   const excludeBots: string[] = [];
 
   // 3. Prime first chunk before sending HTTP headers so FILE_REFERENCE_EXPIRED / FLOOD_WAIT retry cleanly
@@ -455,7 +466,7 @@ async function handleTgStateless(
   let gen!: AsyncGenerator<Uint8Array>;
   let firstChunk!: Uint8Array;
 
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 2; attempt++) {
     gen = streamTelegramStateless(bundle, segments, physStart, expectedLen, chunkSize, request.signal);
     try {
       const first = await gen.next();
@@ -467,11 +478,11 @@ async function handleTgStateless(
     } catch (err: any) {
       gen.return(undefined).catch(() => {});
       const msg = String(err?.rpcMessage || err?.message || "").toUpperCase();
-      if (attempt < 2 && (msg.includes("FILE_REFERENCE") || msg.includes("LOCATION_INVALID") || msg.includes("AUTH_KEY") || msg.includes("TRANSPORT_ERROR_-404"))) {
+      if (attempt < 1 && (msg.includes("FILE_REFERENCE") || msg.includes("LOCATION_INVALID") || msg.includes("AUTH_KEY") || msg.includes("TRANSPORT_ERROR_-404"))) {
         bundle = await resolveViaPortal(env, chatId, neededMids, true, excludeBots);
         continue;
       }
-      if (attempt < 2 && msg.includes("FLOOD_WAIT")) {
+      if (attempt < 1 && msg.includes("FLOOD_WAIT")) {
         const m = msg.match(/FLOOD_WAIT_(\d+)/);
         const waitSec = m ? Math.max(15, Math.min(1800, Number(m[1]))) : 60;
         _botFloodUntil.set(bundle.botId, Date.now() + waitSec * 1000);
@@ -731,6 +742,8 @@ export default {
           supports_zip_split: true,
           parallel_bots: 1,
           max_window_mb: Math.max(1, Math.min(16, Number(env.MAX_WINDOW_MB || DEFAULT_WINDOW_MB))),
+          chunk_kb: getChunkBytes(env) / 1024,
+          crypto: getAesBackend(),
           utc_day: today,
           requests: _isolateReqCount,
           has_secret: Boolean(env.STREAM_SECRET),
