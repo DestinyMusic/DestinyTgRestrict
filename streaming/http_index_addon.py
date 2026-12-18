@@ -115,22 +115,84 @@ def _hi_clean_urls(raw) -> list:
 
 
 async def _hi_fetch_html(url: str, timeout_sec: int = 25) -> tuple:
-    """Returns (html_text, final_effective_url) so 301/302 domain redirects update links automatically."""
+    """Returns (html_text, final_effective_url). Auto-bypasses 403 via HTTP/2 curl or CF Worker."""
     sess = await _video_http()
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+        "User-Agent": ua,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Upgrade-Insecure-Requests": "1",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "none",
     }
+
+    last_status = 0
+    # 1. Direct aiohttp
     async with sess.get(
         url,
         headers=headers,
         allow_redirects=True,
         timeout=aiohttp.ClientTimeout(total=timeout_sec, connect=10),
     ) as resp:
-        if resp.status != 200:
-            raise RuntimeError(f"HTTP {resp.status} for {url}")
-        return await resp.text(errors="ignore"), str(resp.url)
+        last_status = resp.status
+        if resp.status == 200:
+            return await resp.text(errors="ignore"), str(resp.url)
 
+    # 2. Fallback on 403: HTTP/2 curl (bypasses Python aiohttp TLS/HTTP1.1 blocks)
+    if last_status == 403:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "curl", "-sSL", "--http2", "--compressed",
+                "--max-time", str(timeout_sec),
+                "-A", ua,
+                "-H", "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "-H", "Accept-Language: en-US,en;q=0.9",
+                "-w", "\n__HI_META__%{http_code}__HI_SEP__%{url_effective}",
+                url,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_sec + 5)
+            raw = stdout.decode("utf-8", errors="ignore")
+            if "__HI_META__" in raw:
+                body, meta = raw.rsplit("\n__HI_META__", 1)
+                code_str, eff_url = (meta.split("__HI_SEP__", 1) + [url])[:2]
+                if code_str.strip() == "200" and body:
+                    return body, (eff_url.strip() or url)
+                if code_str.strip().isdigit():
+                    last_status = int(code_str.strip())
+        except Exception:
+            pass
+
+    # 3. Fallback on 403: Cloudflare Worker /http proxy (bypasses VPS datacenter IP blocks)
+    if last_status == 403:
+        wp = globals().get("WORKER_POOL") or getattr(__import__("builtins"), "WORKER_POOL", None)
+        if wp is not None:
+            cf_u = wp.build_http_stream_url(
+                target_url=url,
+                filename="index.html",
+                mime="text/html",
+                file_size=0,
+                feature="direct_stream",
+                ttl=300,
+                count_dispatch=False,
+            )
+            if cf_u:
+                async with sess.get(
+                    cf_u,
+                    headers={"User-Agent": ua},
+                    allow_redirects=True,
+                    timeout=aiohttp.ClientTimeout(total=timeout_sec, connect=10),
+                ) as cresp:
+                    if cresp.status == 200:
+                        text = await cresp.text(errors="ignore")
+                        if text and ("data-entry" in text or "<a " in text):
+                            return text, url
+                    last_status = cresp.status
+
+    raise RuntimeError(f"HTTP {last_status} for {url}")
 
 def _hi_parse_directory_rows(raw_html: str, page_url: str) -> list:
     """
