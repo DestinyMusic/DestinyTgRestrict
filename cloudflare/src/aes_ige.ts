@@ -15,7 +15,14 @@ try {
   );
 }
 
+let preferWasm = true;
+
+export function configureAesBackend(mode?: string) {
+  preferWasm = String(mode || "wasm").toLowerCase() !== "js";
+}
+
 export function getAesBackend(): string {
+  if (!preferWasm) return "js-ttable";
   return wasmReady ? (SIMD_AVAILABLE ? "wasm-simd" : "wasm") : "js-fallback";
 }
 
@@ -156,6 +163,7 @@ export function aes256IgeEncrypt(
   iv: Uint8Array
 ): Uint8Array<ArrayBuffer> {
   if (
+    preferWasm &&
     wasmReady &&
     input.byteLength > 0 &&
     (input.byteLength & 15) === 0 &&
@@ -226,6 +234,7 @@ export function aes256IgeDecrypt(
   iv: Uint8Array
 ): Uint8Array<ArrayBuffer> {
   if (
+    preferWasm &&
     wasmReady &&
     input.byteLength > 0 &&
     (input.byteLength & 15) === 0 &&
