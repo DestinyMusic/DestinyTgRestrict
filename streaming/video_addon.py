@@ -3388,6 +3388,25 @@ async def _v_stream_handler(request):
                 },
             })
 
+    hi_lookup = globals().get("http_index_lookup_streams")
+    if hi_lookup:
+        try:
+            hi_streams = await asyncio.wait_for(
+                hi_lookup(
+                    req_type=req_type,
+                    base_id=base_id,
+                    season_filter=season_filter,
+                    ep_filter=ep_filter,
+                    addon_name=addon_name,
+                    preset=preset,
+                ),
+                timeout=12.0,
+            )
+            if hi_streams:
+                streams.extend(hi_streams)
+        except Exception as exc:
+            logger.debug(f"[HttpIndex] Stream lookup skipped for {raw_id}: {exc}")
+
     return web.json_response({"streams": streams}, headers=_v_cors_headers({"Cache-Control": "no-cache"}))
 
 async def _v_subtitles_handler(request):
@@ -4272,3 +4291,6 @@ def register_video_addon_routes(app_web):
     gd_reg = globals().get("register_gdrive_addon_routes")
     if gd_reg:
         gd_reg(app_web)
+    hi_reg = globals().get("register_http_index_routes")
+    if hi_reg:
+        hi_reg(app_web)
