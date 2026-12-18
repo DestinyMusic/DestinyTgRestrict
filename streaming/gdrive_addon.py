@@ -344,12 +344,21 @@ async def _gd_list_top_folders(account: dict) -> dict:
     return {"shared_drives": drives, "folders": folders}
 
 
-async def _gd_paginate_files(account: dict, query: str, fields: str, extra_params: dict = None, max_items: int = 15000):
+async def _gd_paginate_files(
+    account: dict,
+    query: str,
+    fields: str,
+    extra_params: dict = None,
+    max_items: int = 15000,
+    status_prefix: str = "",
+):
     items = []
     page_token = None
+    page_num = 0
     while True:
         if GDRIVE_STATE["stop_requested"]:
             break
+        page_num += 1
         params = {
             "q": query,
             "corpora": "allDrives",
@@ -365,11 +374,12 @@ async def _gd_paginate_files(account: dict, query: str, fields: str, extra_param
         data = await _gd_api_get(account, GDRIVE_FILES_URL, params)
         batch = data.get("files") or []
         items.extend(batch)
+        if status_prefix:
+            GDRIVE_STATE["current_item"] = f"{status_prefix} ({len(items)} found, page {page_num})..."
         page_token = data.get("nextPageToken")
         if not page_token or len(items) >= max_items:
             break
     return items
-
 
 # ------------------------------------------------------------------------------
 # Folder-Aware Smart Release Parser (Handles Anime, Dramas, Series, Movies)
@@ -613,130 +623,263 @@ async def _gd_build_subtitle_item(account: dict, f: dict, path_parts: list) -> d
 # Multi-Account Recursive Indexer (My Drive + Shared Drives + Starred + Folders)
 # ------------------------------------------------------------------------------
 
+async def _gd_resolve_parents_lazy(account: dict, seed_parent_ids: set, folder_map: dict, drive_names: dict, acc_label: str, max_depth: int = 4):
+    """Fetches ONLY the parent folders of actual videos (up to 4 levels up) instead of scanning every folder in Drive."""
+    sem = asyncio.Semaphore(10)
+    frontier = {p for p in seed_parent_ids if p and p not in folder_map and p not in drive_names}
+
+    async def _fetch_one(fid: str):
+        async with sem:
+            if GDRIVE_STATE["stop_requested"]:
+                return
+            try:
+                info = await _gd_api_get(
+                    account,
+                    f"{GDRIVE_FILES_URL}/{fid}",
+                    {"fields": "id,name,parents,driveId", "supportsAllDrives": "true"},
+                )
+                folder_map[fid] = {
+                    "name": info.get("name") or "",
+                    "parents": info.get("parents") or [],
+                    "driveId": info.get("driveId") or "",
+                }
+            except Exception:
+                folder_map[fid] = {"name": "", "parents": [], "driveId": ""}
+
+    for depth in range(max_depth):
+        if not frontier or GDRIVE_STATE["stop_requested"]:
+            break
+        batch = list(frontier)[:400]
+        GDRIVE_STATE["current_item"] = f"[{acc_label}] Resolving {len(batch)} folder path(s) (level {depth + 1})..."
+        await asyncio.gather(*(_fetch_one(fid) for fid in batch), return_exceptions=True)
+        next_frontier = set()
+        for fid in batch:
+            for p in (folder_map.get(fid) or {}).get("parents") or []:
+                if p and p not in folder_map and p not in drive_names:
+                    next_frontier.add(p)
+        frontier = next_frontier
+
+
+async def _gd_walk_selected_folders(account: dict, root_folder_ids: list, folder_map: dict, acc_label: str):
+    """Fast recursive BFS strictly inside user-selected folders (ignores the rest of Drive)."""
+    videos_by_id = {}
+    subs_by_id = {}
+    seen_folders = set()
+    queue = [fid for fid in root_folder_ids if fid]
+
+    # Resolve names of the root selected folders so category/title hints work
+    await _gd_resolve_parents_lazy(account, set(queue), folder_map, {}, acc_label, max_depth=2)
+
+    fields = "id,name,size,mimeType,parents,driveId,starred,thumbnailLink,createdTime,modifiedTime,videoMediaMetadata"
+    while queue and not GDRIVE_STATE["stop_requested"]:
+        chunk = []
+        while queue and len(chunk) < 15:
+            fid = queue.pop(0)
+            if fid not in seen_folders:
+                seen_folders.add(fid)
+                chunk.append(fid)
+        if not chunk:
+            break
+
+        parents_clause = " or ".join(f"'{fid}' in parents" for fid in chunk)
+        q = (
+            f"trashed=false and ({parents_clause}) and ("
+            "mimeType='application/vnd.google-apps.folder' "
+            "or mimeType contains 'video/' "
+            "or name contains '.mkv' or name contains '.ts' "
+            "or name contains '.srt' or name contains '.vtt' or name contains '.ass')"
+        )
+        rows = await _gd_paginate_files(
+            account,
+            q,
+            fields,
+            max_items=10000,
+            status_prefix=f"[{acc_label}] Scanning selected folders ({len(videos_by_id)} videos)",
+        )
+        for f in rows:
+            fid = str(f.get("id") or "")
+            if not fid:
+                continue
+            if f.get("mimeType") == "application/vnd.google-apps.folder":
+                folder_map[fid] = {
+                    "name": f.get("name") or "",
+                    "parents": f.get("parents") or [],
+                    "driveId": f.get("driveId") or "",
+                }
+                if fid not in seen_folders:
+                    queue.append(fid)
+            elif _gd_is_video_file(f):
+                videos_by_id[fid] = f
+            elif _v_is_subtitle_filename(f.get("name") or "") and int(f.get("size") or 0) <= 10_000_000:
+                subs_by_id[fid] = f
+
+    return list(videos_by_id.values()), list(subs_by_id.values())
+
+
 async def _gd_sync_single_account(account: dict):
     acc_id = str(account["id"])
     acc_label = str(account.get("label") or acc_id)
     source_key = f"gdrive:{acc_id}"
     GDRIVE_STATE["active_account_id"] = acc_id
     GDRIVE_STATE["active_account_label"] = acc_label
-    GDRIVE_STATE["current_item"] = f"Mapping folders for {acc_label}..."
+    GDRIVE_STATE["current_item"] = f"[{acc_label}] Loading Drive metadata..."
 
     try:
-        # 1. Fetch Shared Drives map
-        shared_drives = await _gd_list_shared_drives(account)
-        drive_names = {d["id"]: d["name"] for d in shared_drives}
-        allowed_drive_ids = set(account.get("shared_drive_ids") or [])
         include_my_drive = bool(account.get("include_my_drive", True))
         include_shared = bool(account.get("include_shared_drives", True))
         include_starred = bool(account.get("include_starred", False))
-        selected_folders = set(account.get("folder_ids") or [])
+        allowed_drive_ids = [d for d in (account.get("shared_drive_ids") or []) if d]
+        selected_folders = [f for f in (account.get("folder_ids") or []) if f]
 
-        # 2. Fetch all folders once to build full path tree & recursive subfolder descendants
-        all_folders = await _gd_paginate_files(
-            account,
-            "mimeType='application/vnd.google-apps.folder' and trashed=false",
-            "id,name,parents,driveId",
-            max_items=20000,
-        )
+        shared_drives = await _gd_list_shared_drives(account) if include_shared else []
+        drive_names = {d["id"]: d["name"] for d in shared_drives}
         folder_map = {}
-        children_map = {}
-        for fl in all_folders:
-            fid = fl["id"]
-            ps = fl.get("parents") or []
-            folder_map[fid] = {"name": fl.get("name") or "", "parents": ps, "driveId": fl.get("driveId") or ""}
-            for p in ps:
-                children_map.setdefault(p, []).append(fid)
 
-        # Compute recursive allowed folder set if specific folders were selected
-        allowed_folder_set = None
+        vid_fields = "id,name,size,mimeType,parents,driveId,starred,thumbnailLink,createdTime,modifiedTime,videoMediaMetadata"
+        sub_fields = "id,name,size,parents,driveId,starred"
+        video_q = "trashed=false and (mimeType contains 'video/' or name contains '.mkv' or name contains '.ts')"
+        sub_q = "trashed=false and (name contains '.srt' or name contains '.vtt' or name contains '.ass')"
+
+        # 1. Fast video + subtitle discovery (NO upfront 20,000-folder global scan!)
         if selected_folders:
-            allowed_folder_set = set()
-            stack = list(selected_folders)
-            while stack:
-                cur = stack.pop()
-                if cur in allowed_folder_set:
-                    continue
-                allowed_folder_set.add(cur)
-                for ch in children_map.get(cur, []):
-                    if ch not in allowed_folder_set:
-                        stack.append(ch)
+            filtered_videos, filtered_subs = await _gd_walk_selected_folders(account, selected_folders, folder_map, acc_label)
+            if include_starred and not GDRIVE_STATE["stop_requested"]:
+                starred_v = await _gd_paginate_files(
+                    account,
+                    f"starred=true and {video_q}",
+                    vid_fields,
+                    max_items=5000,
+                    status_prefix=f"[{acc_label}] Listing Starred videos",
+                )
+                seen_v = {v["id"] for v in filtered_videos}
+                for sv in starred_v:
+                    if _gd_is_video_file(sv) and sv["id"] not in seen_v:
+                        filtered_videos.append(sv)
+                        seen_v.add(sv["id"])
+        else:
+            raw_videos = []
+            raw_subs = []
+            if include_shared and allowed_drive_ids:
+                if include_my_drive:
+                    raw_videos.extend(await _gd_paginate_files(
+                        account, video_q, vid_fields,
+                        extra_params={"corpora": "user"},
+                        status_prefix=f"[{acc_label}] Listing My Drive videos",
+                    ))
+                    raw_subs.extend(await _gd_paginate_files(
+                        account, sub_q, sub_fields,
+                        extra_params={"corpora": "user"}, max_items=5000,
+                        status_prefix=f"[{acc_label}] Listing My Drive subtitles",
+                    ))
+                for did in allowed_drive_ids:
+                    if GDRIVE_STATE["stop_requested"]:
+                        break
+                    dname = drive_names.get(did, did[:12])
+                    ep = {"corpora": "drive", "driveId": did}
+                    raw_videos.extend(await _gd_paginate_files(
+                        account, video_q, vid_fields, extra_params=ep,
+                        status_prefix=f"[{acc_label}] Listing '{dname}' videos",
+                    ))
+                    raw_subs.extend(await _gd_paginate_files(
+                        account, sub_q, sub_fields, extra_params=ep, max_items=5000,
+                        status_prefix=f"[{acc_label}] Listing '{dname}' subtitles",
+                    ))
+            else:
+                corpora = "allDrives" if (include_shared or include_starred) else "user"
+                ep = {"corpora": corpora}
+                raw_videos = await _gd_paginate_files(
+                    account, video_q, vid_fields, extra_params=ep,
+                    status_prefix=f"[{acc_label}] Listing videos",
+                )
+                raw_subs = await _gd_paginate_files(
+                    account, sub_q, sub_fields, extra_params=ep, max_items=5000,
+                    status_prefix=f"[{acc_label}] Listing subtitles",
+                )
 
-        # 3. Query all video + subtitle files
-        GDRIVE_STATE["current_item"] = f"Listing video files in {acc_label}..."
-        video_q = (
-            "trashed=false and ("
-            "mimeType contains 'video/' "
-            "or name contains '.mkv' or name contains '.mp4' or name contains '.m4v' "
-            "or name contains '.avi' or name contains '.mov' or name contains '.webm' "
-            "or name contains '.ts' or name contains '.m2ts')"
-        )
-        raw_videos = await _gd_paginate_files(
-            account,
-            video_q,
-            "id,name,size,mimeType,parents,driveId,starred,thumbnailLink,createdTime,modifiedTime,videoMediaMetadata",
-            max_items=15000,
-        )
-        raw_subs = await _gd_paginate_files(
-            account,
-            "trashed=false and (name contains '.srt' or name contains '.vtt' or name contains '.ass' or name contains '.ssa')",
-            "id,name,size,parents,driveId,starred",
-            max_items=5000,
-        )
+            allowed_set = set(allowed_drive_ids)
+            def _in_scope(f: dict) -> bool:
+                if include_starred and f.get("starred"):
+                    return True
+                did = f.get("driveId") or ""
+                if did:
+                    if not include_shared:
+                        return False
+                    if allowed_set and did not in allowed_set:
+                        return False
+                    return True
+                return include_my_drive
 
-        def _in_scope(f: dict) -> bool:
-            if include_starred and f.get("starred"):
-                return True
-            parents = f.get("parents") or []
-            did = f.get("driveId") or ""
-            if allowed_folder_set is not None:
-                return any(p in allowed_folder_set for p in parents)
-            if did:
-                if not include_shared:
-                    return False
-                if allowed_drive_ids and did not in allowed_drive_ids:
-                    return False
-                return True
-            return include_my_drive
+            seen_vids, filtered_videos = set(), []
+            for f in raw_videos:
+                fid = f.get("id")
+                if fid and fid not in seen_vids and _gd_is_video_file(f) and _in_scope(f):
+                    seen_vids.add(fid)
+                    filtered_videos.append(f)
 
-        filtered_videos = [f for f in raw_videos if _gd_is_video_file(f) and _in_scope(f)]
-        filtered_subs = [
-            f for f in raw_subs
-            if _v_is_subtitle_filename(f.get("name") or "") and int(f.get("size") or 0) <= 10_000_000 and _in_scope(f)
-        ]
+            seen_sids, filtered_subs = set(), []
+            for f in raw_subs:
+                fid = f.get("id")
+                if fid and fid not in seen_sids and _v_is_subtitle_filename(f.get("name") or "") and int(f.get("size") or 0) <= 10_000_000 and _in_scope(f):
+                    seen_sids.add(fid)
+                    filtered_subs.append(f)
 
-        # 4. Build items (reusing existing matched items by ID for fast incremental sync)
+            # 2. Lazily resolve ONLY the parent folders of videos/subs we actually found
+            parent_ids = {
+                (f.get("parents") or [None])[0]
+                for f in (filtered_videos + filtered_subs)
+                if f.get("parents")
+            }
+            parent_ids.discard(None)
+            await _gd_resolve_parents_lazy(account, parent_ids, folder_map, drive_names, acc_label, max_depth=4)
+
+        # 3. Enrich & catalog videos concurrently in batches of 10 (live DB + UI updates)
         new_items = []
         seen_ids = set()
-        batch_upsert = []
+        total_v = len(filtered_videos)
+        logger.info(f"☁️ [GDrive] '{acc_label}': discovered {total_v} video(s), {len(filtered_subs)} subtitle(s). Enriching...")
 
-        for idx, f in enumerate(filtered_videos, start=1):
-            if GDRIVE_STATE["stop_requested"]:
-                break
-            GDRIVE_STATE["progress"]["scanned"] += 1
+        async def _process_video(f: dict):
             iid = _gd_make_item_id(acc_id, str(f["id"]))
-            seen_ids.add(iid)
             existing = VIDEO_BY_ID.get(iid)
             if existing and existing.get("matched") and int(existing.get("sizeBytes") or 0) == int(f.get("size") or 0):
-                new_items.append(existing)
-                GDRIVE_STATE["progress"]["indexed"] += 1
-                continue
-
-            GDRIVE_STATE["current_item"] = f"[{acc_label}] {idx}/{len(filtered_videos)} • {str(f.get('name') or '')[:48]}"
+                return existing, False
             path_parts = _gd_resolve_folder_path(f.get("parents") or [], folder_map, drive_names, f.get("driveId") or "")
             item = await _gd_build_catalog_item(account, f, path_parts)
-            new_items.append(item)
-            batch_upsert.append(_v_strip_internal(item))
-            GDRIVE_STATE["progress"]["indexed"] += 1
+            return item, True
 
-            if len(batch_upsert) >= 25:
+        batch_upsert = []
+        for start_i in range(0, total_v, 10):
+            if GDRIVE_STATE["stop_requested"]:
+                break
+            slice_v = filtered_videos[start_i:start_i + 10]
+            GDRIVE_STATE["current_item"] = (
+                f"[{acc_label}] Cataloging {min(start_i + len(slice_v), total_v)}/{total_v} • "
+                f"{str(slice_v[0].get('name') or '')[:44]}"
+            )
+            results = await asyncio.gather(*(_process_video(f) for f in slice_v), return_exceptions=True)
+            for res in results:
+                GDRIVE_STATE["progress"]["scanned"] += 1
+                if isinstance(res, Exception) or not res:
+                    continue
+                item, is_dirty = res
+                seen_ids.add(item["id"])
+                new_items.append(item)
+                GDRIVE_STATE["progress"]["indexed"] += 1
+                if is_dirty:
+                    batch_upsert.append(_v_strip_internal(item))
+
+            if len(batch_upsert) >= 20:
                 await db.bulk_upsert_video_items(batch_upsert)
+                # Update in-memory index live so dashboard counts climb during sync
+                by_new = {x["id"]: x for x in new_items}
+                VIDEO_INDEX[:] = [v for v in VIDEO_INDEX if v["id"] not in by_new] + list(by_new.values())
+                _v_sync_memory_structures()
                 batch_upsert.clear()
 
         if batch_upsert:
             await db.bulk_upsert_video_items(batch_upsert)
             batch_upsert.clear()
 
-        # Remove deleted/out-of-scope Drive files for this account if scan completed
         if not GDRIVE_STATE["stop_requested"]:
             stale_ids = [
                 v["id"] for v in VIDEO_INDEX
@@ -748,18 +891,31 @@ async def _gd_sync_single_account(account: dict):
             VIDEO_INDEX[:] = [v for v in VIDEO_INDEX if v.get("source_key") != source_key]
             VIDEO_INDEX.extend(new_items)
 
-        # 5. Subtitles
+        # 4. Subtitles
         new_subs = []
         sub_upsert = []
-        for sf in filtered_subs:
+        for start_i in range(0, len(filtered_subs), 10):
             if GDRIVE_STATE["stop_requested"]:
                 break
-            path_parts = _gd_resolve_folder_path(sf.get("parents") or [], folder_map, drive_names, sf.get("driveId") or "")
-            sub_doc = await _gd_build_subtitle_item(account, sf, path_parts)
-            if sub_doc:
-                new_subs.append(sub_doc)
-                sub_upsert.append(_v_strip_internal(sub_doc))
-                GDRIVE_STATE["progress"]["subtitles"] += 1
+            slice_s = filtered_subs[start_i:start_i + 10]
+            GDRIVE_STATE["current_item"] = f"[{acc_label}] Matching subtitles {min(start_i + len(slice_s), len(filtered_subs))}/{len(filtered_subs)}..."
+            s_results = await asyncio.gather(
+                *(
+                    _gd_build_subtitle_item(
+                        account,
+                        sf,
+                        _gd_resolve_folder_path(sf.get("parents") or [], folder_map, drive_names, sf.get("driveId") or ""),
+                    )
+                    for sf in slice_s
+                ),
+                return_exceptions=True,
+            )
+            for sub_doc in s_results:
+                if isinstance(sub_doc, dict) and sub_doc:
+                    new_subs.append(sub_doc)
+                    sub_upsert.append(_v_strip_internal(sub_doc))
+                    GDRIVE_STATE["progress"]["subtitles"] += 1
+
         if sub_upsert:
             await db.delete_video_subtitles_by_source(source_key)
             await db.bulk_upsert_video_subtitles(sub_upsert)
@@ -776,7 +932,6 @@ async def _gd_sync_single_account(account: dict):
     except Exception as exc:
         logger.error(f"[GDrive] Sync failed for '{acc_label}': {exc}", exc_info=True)
         await db.update_gdrive_account(acc_id, {"last_error": str(exc)[:220]})
-
 
 async def run_gdrive_sync(account_id: str = None) -> dict:
     if GDRIVE_STATE["syncing"]:
