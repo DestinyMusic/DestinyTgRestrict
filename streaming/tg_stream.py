@@ -290,12 +290,12 @@ async def parallel_stream_generator(fallback_client, chat_id, msg_parts, start_b
     if not working_pool:
         working_pool = [fallback_client] if fallback_client else [app]
 
-    # Pipeline 2 concurrent GetFile RPCs per bot (min 4 even with 1 bot, capped at 10 for 0.9GB RAM safety)
-    target_conc = max(4, len(working_pool) * 2)
+    # Pipeline 2 concurrent GetFile RPCs per bot (min 6, capped at 12 for 0.9GB RAM safety)
+    target_conc = max(6, len(working_pool) * 2)
     if concurrency is not None:
         target_conc = min(max(2, int(concurrency)), target_conc)
-    prefetch_ahead = min(10, target_conc)
-    logger.info(f"⚡ [TG RAW] chat={chat_id} bots={len(working_pool)} prefetch={prefetch_ahead} bytes={total_length}")
+    max_parallel = min(12, target_conc)
+    logger.info(f"⚡ [TG RAW] chat={chat_id} bots={len(working_pool)} parallel={max_parallel} bytes={total_length}")
 
     range_start = int(start_byte)
     range_end = range_start + int(total_length)
@@ -332,64 +332,136 @@ async def parallel_stream_generator(fallback_client, chat_id, msg_parts, start_b
     if not units:
         return
 
-    inflight = _tg_deque()
-    next_idx = 0
-    current_task = None
+    n_bots = len(working_pool)
+    bot_inflight = [0] * n_bots
+    bot_cooldown = [0.0] * n_bots
     access_err_tokens = ("CHANNEL_PRIVATE", "CHANNEL_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT")
+
+    def _pick_bot(tried_set, tie_break):
+        now = time.monotonic()
+        candidates = [i for i in range(n_bots) if i not in tried_set] or list(range(n_bots))
+        return min(
+            candidates,
+            key=lambda i: (1 if bot_cooldown[i] > now else 0, bot_inflight[i], (i + tie_break) % n_bots),
+        )
 
     async def _fetch_unit(unit_idx, unit):
         part, aligned_off, unit_sz, s_start, s_end = unit
-        n_bots = len(working_pool)
+        tried = set()
         last_exc = None
 
-        # Rotate immediately across bots on timeout/FloodWait instead of stalling 6x20s on one bot
         for attempt in range(max(3, n_bots * 2)):
-            client = working_pool[(unit_idx + attempt) % n_bots]
+            bot_idx = _pick_bot(tried, unit_idx + attempt)
+            tried.add(bot_idx)
+            client = working_pool[bot_idx]
+            bot_inflight[bot_idx] += 1
             try:
                 raw_bytes = await _tg_raw_get_file(
                     client, chat_id, part["msg_id"], aligned_off, unit_sz, timeout_sec=12.0
                 )
                 if not raw_bytes:
-                    return b""
-                return raw_bytes[s_start:min(len(raw_bytes), s_end)]
+                    return unit_idx, b""
+                return unit_idx, raw_bytes[s_start:min(len(raw_bytes), s_end)]
             except _TgFloodWait as fw:
                 last_exc = fw
+                bot_cooldown[bot_idx] = time.monotonic() + min(fw.value + 1.0, 60.0)
                 if n_bots == 1 or attempt >= n_bots:
                     await asyncio.sleep(min(fw.value + 0.5, 15.0))
             except Exception as exc:
                 last_exc = exc
+                bot_cooldown[bot_idx] = time.monotonic() + 3.0
                 err_u = str(exc).upper()
-                # Only evict bot on real permission errors, NOT transient network timeouts
                 if n_bots > 1 and user_id and "_invalidate_tg_access" in globals() and any(t in err_u for t in access_err_tokens):
                     await _invalidate_tg_access(user_id, chat_id, part["msg_id"], client)
                 if attempt >= n_bots:
                     await asyncio.sleep(min(0.5 * (attempt - n_bots + 1), 3.0))
+            finally:
+                bot_inflight[bot_idx] = max(0, bot_inflight[bot_idx] - 1)
 
         raise last_exc or RuntimeError("Telegram chunk fetch failed across all bots")
 
-    def _fill_queue():
-        nonlocal next_idx
-        while next_idx < len(units) and len(inflight) < prefetch_ahead:
-            idx = next_idx
-            next_idx += 1
-            inflight.append(asyncio.create_task(_fetch_unit(idx, units[idx])))
+    # Fast path for single-chunk probes (instant TTFB without queue overhead)
+    if len(units) == 1:
+        _, data = await _fetch_unit(0, units[0])
+        if data:
+            yield data
+        return
 
+    # Decoupled FIRST_COMPLETED producer + bounded asyncio.Queue (matches Telegram-Stremio without OOM risk)
+    total_units = len(units)
+    max_in_memory = max_parallel + 4
+    q = asyncio.Queue(maxsize=4)
+    scheduled = {}
+    results_buffer = {}
+    next_to_schedule = 0
+    next_to_put = 0
+
+    def _schedule_more():
+        nonlocal next_to_schedule
+        while (
+            next_to_schedule < total_units
+            and len(scheduled) < max_parallel
+            and (len(scheduled) + len(results_buffer)) < max_in_memory
+        ):
+            seq = next_to_schedule
+            next_to_schedule += 1
+            scheduled[seq] = asyncio.create_task(_fetch_unit(seq, units[seq]))
+
+    async def _producer():
+        nonlocal next_to_put
+        try:
+            _schedule_more()
+            while next_to_put < total_units:
+                if not scheduled:
+                    _schedule_more()
+                    if not scheduled:
+                        break
+                done, _ = await asyncio.wait(scheduled.values(), return_when=asyncio.FIRST_COMPLETED)
+                for t in done:
+                    seq_idx, chunk_bytes = t.result()
+                    scheduled.pop(seq_idx, None)
+                    results_buffer[seq_idx] = chunk_bytes
+                while next_to_put in results_buffer:
+                    chunk_bytes = results_buffer.pop(next_to_put)
+                    next_to_put += 1
+                    if not chunk_bytes:
+                        next_to_put = total_units
+                        break
+                    await q.put((chunk_bytes, None))
+                _schedule_more()
+            await q.put((None, None))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            while q.full():
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+            await q.put((None, exc))
+        finally:
+            for t in scheduled.values():
+                if not t.done():
+                    t.cancel()
+            scheduled.clear()
+            results_buffer.clear()
+
+    producer_task = asyncio.create_task(_producer())
     try:
-        _fill_queue()
-        while inflight:
-            current_task = inflight.popleft()
-            result = await current_task
-            current_task = None
-            _fill_queue()
-            if result:
-                yield result
+        while True:
+            chunk_bytes, err = await q.get()
+            if err is not None:
+                raise err
+            if chunk_bytes is None:
+                break
+            yield chunk_bytes
     finally:
-        if current_task is not None and not current_task.done():
-            current_task.cancel()
-        for task in inflight:
-            if not task.done():
-                task.cancel()
-        inflight.clear()
+        if not producer_task.done():
+            producer_task.cancel()
+            try:
+                await producer_task
+            except (asyncio.CancelledError, Exception):
+                pass
 
 async def _api_tg_stream_handler(request):
     """High-speed Telegram Range proxy with multi-bot routing, user fallback, split files and ZIP extraction."""
