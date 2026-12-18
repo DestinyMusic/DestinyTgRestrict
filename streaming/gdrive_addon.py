@@ -265,21 +265,28 @@ async def _gd_get_access_token(account: dict, force_refresh: bool = False) -> st
 
 async def _gd_api_get(account: dict, url: str, params: dict = None) -> dict:
     sess = await _video_http()
-    for attempt in range(3):
-        tok = await _gd_get_access_token(account, force_refresh=(attempt > 0))
-        headers = {"Authorization": f"Bearer {tok}"}
-        async with sess.get(url, params=params, headers=headers, timeout=aiohttp.ClientTimeout(total=25)) as resp:
-            if resp.status == 401 and attempt == 0:
+    last_exc = None
+    for attempt in range(4):
+        try:
+            tok = await _gd_get_access_token(account, force_refresh=(attempt > 0))
+            headers = {"Authorization": f"Bearer {tok}"}
+            async with sess.get(url, params=params, headers=headers, timeout=aiohttp.ClientTimeout(total=60, connect=15)) as resp:
+                if resp.status == 401 and attempt == 0:
+                    continue
+                if resp.status in (429, 500, 502, 503, 504) and attempt < 3:
+                    await asyncio.sleep(2.0 * (attempt + 1))
+                    continue
+                text = await resp.text()
+                if resp.status != 200:
+                    raise RuntimeError(f"Drive API HTTP {resp.status}: {text[:220]}")
+                return json.loads(text)
+        except (asyncio.TimeoutError, TimeoutError, aiohttp.ClientError) as exc:
+            last_exc = exc
+            if attempt < 3 and not GDRIVE_STATE["stop_requested"]:
+                await asyncio.sleep(2.0 * (attempt + 1))
                 continue
-            if resp.status in (429, 500, 502, 503, 504) and attempt < 2:
-                await asyncio.sleep(1.5 * (attempt + 1))
-                continue
-            text = await resp.text()
-            if resp.status != 200:
-                raise RuntimeError(f"Drive API HTTP {resp.status}: {text[:220]}")
-            return json.loads(text)
-    raise RuntimeError("Drive API retries exhausted.")
-
+            raise RuntimeError(f"Drive API network timeout: {type(exc).__name__} {exc}".strip())
+    raise RuntimeError(f"Drive API retries exhausted: {last_exc}")
 
 async def _gd_fetch_account_profile(account: dict) -> dict:
     data = await _gd_api_get(account, GDRIVE_ABOUT_URL, {"fields": "user(displayName,emailAddress)"})
@@ -364,7 +371,7 @@ async def _gd_paginate_files(
             "corpora": "allDrives",
             "includeItemsFromAllDrives": "true",
             "supportsAllDrives": "true",
-            "pageSize": "1000",
+            "pageSize": "500",
             "fields": f"nextPageToken,files({fields})",
         }
         if extra_params:
@@ -930,8 +937,9 @@ async def _gd_sync_single_account(account: dict):
         })
         logger.info(f"☁️ [GDrive] Synced '{acc_label}': {len(new_items)} video(s), {len(new_subs)} subtitle(s).")
     except Exception as exc:
-        logger.error(f"[GDrive] Sync failed for '{acc_label}': {exc}", exc_info=True)
-        await db.update_gdrive_account(acc_id, {"last_error": str(exc)[:220]})
+        err_msg = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+        logger.error(f"[GDrive] Sync failed for '{acc_label}': {err_msg}", exc_info=True)
+        await db.update_gdrive_account(acc_id, {"last_error": err_msg[:220]})
 
 async def run_gdrive_sync(account_id: str = None) -> dict:
     if GDRIVE_STATE["syncing"]:
