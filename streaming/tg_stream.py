@@ -26,93 +26,246 @@ async def get_client_msg(client, chat_id, msg_id):
                 pass
         return msg
 
-async def fetch_single_chunk(client, chat_id, msg_id, offset, limit):
-    """Fetches a chunk continuously. Translates raw bytes into Pyrogram Chunk Indexes."""
-    import math
-    import asyncio
-    CHUNK_SIZE = 1048576
-    
-    # 🟢 CRITICAL FIX: Pyrogram offset expects CHUNK INDEX, not raw bytes!
-    chunk_index = offset // CHUNK_SIZE
-    skip_bytes = offset % CHUNK_SIZE
-    
-    target_bytes = limit
-    # Calculate how many 1MB chunks we need to fetch to satisfy the request
-    total_bytes_to_fetch = skip_bytes + target_bytes
-    chunk_limit = math.ceil(total_bytes_to_fetch / CHUNK_SIZE)
-    
-    for attempt in range(6): 
-        if not getattr(client, "is_connected", False):
-            try: await client.connect()
-            except Exception: pass
+from collections import deque as _tg_deque
+from pyrogram import raw as _tg_raw
+from pyrogram.file_id import FileId as _TgFileId, FileType as _TgFileType
+from pyrogram.session import Auth as _TgAuth, Session as _TgSession
+from pyrogram.errors import AuthBytesInvalid as _TgAuthBytesInvalid, FloodWait as _TgFloodWait
 
-        current_skip = skip_bytes
+_TG_MEDIA_SESSION_LOCKS = {}
+_TG_FILE_LOC_CACHE = {}
+_TG_FILE_LOC_CACHE_MAX = 4096
+
+
+def _tg_session_alive(sess) -> bool:
+    if sess is None:
+        return False
+    started = getattr(sess, "is_started", None)
+    if started is not None:
+        if callable(getattr(started, "is_set", None)):
+            if not started.is_set():
+                return False
+        elif not started:
+            return False
+    if getattr(sess, "is_connected", True) is False:
+        return False
+    return True
+
+
+async def _tg_safe_stop_session(sess):
+    try:
+        await sess.stop()
+    except Exception:
+        pass
+
+
+async def _tg_get_media_session(client, dc_id: int):
+    """Persistent DC media session cache (matches Telegram-Stremio ByteStreamer)."""
+    if not getattr(client, "is_connected", False):
+        await client.connect()
+
+    sessions = getattr(client, "media_sessions", None)
+    if sessions is None:
+        sessions = {}
+        client.media_sessions = sessions
+
+    sess = sessions.get(dc_id)
+    if _tg_session_alive(sess):
+        return sess
+
+    lock = _TG_MEDIA_SESSION_LOCKS.setdefault((id(client), dc_id), asyncio.Lock())
+    async with lock:
+        sess = sessions.get(dc_id)
+        if _tg_session_alive(sess):
+            return sess
+
+        current_dc = await client.storage.dc_id()
+        test_mode = await client.storage.test_mode()
+
+        if dc_id != current_dc:
+            auth_key = await _TgAuth(client, dc_id, test_mode).create()
+            sess = _TgSession(client, dc_id, auth_key, test_mode, is_media=True)
+            await sess.start()
+            send_fn = getattr(sess, "send", None) or sess.invoke
+            for _ in range(6):
+                exported = await client.invoke(_tg_raw.functions.auth.ExportAuthorization(dc_id=dc_id))
+                try:
+                    await send_fn(
+                        _tg_raw.functions.auth.ImportAuthorization(id=exported.id, bytes=exported.bytes)
+                    )
+                    break
+                except _TgAuthBytesInvalid:
+                    continue
+            else:
+                await _tg_safe_stop_session(sess)
+                raise RuntimeError(f"Failed to import auth for DC {dc_id}")
+        else:
+            auth_key = await client.storage.auth_key()
+            sess = _TgSession(client, dc_id, auth_key, test_mode, is_media=True)
+            await sess.start()
+
+        sessions[dc_id] = sess
+        return sess
+
+
+async def _tg_get_file_location(client, chat_id, msg_id, force_refresh: bool = False):
+    """Cached (dc_id, InputFileLocation) per (client, chat_id, msg_id)."""
+    key = (id(client), chat_id, int(msg_id))
+    if not force_refresh:
+        cached = _TG_FILE_LOC_CACHE.get(key)
+        if cached is not None:
+            return cached
+    else:
+        _TG_FILE_LOC_CACHE.pop(key, None)
+        CLIENT_MSG_CACHE.pop(key, None)
+
+    msg = await get_client_msg(client, chat_id, msg_id)
+    media = (
+        msg.document
+        or msg.video
+        or msg.audio
+        or getattr(msg, "voice", None)
+        or getattr(msg, "animation", None)
+        or getattr(msg, "photo", None)
+    )
+    if not media:
+        raise ValueError(f"Empty Message for client {getattr(client, 'name', 'Unknown')}")
+
+    fid = _TgFileId.decode(media.file_id)
+    if not fid:
+        raise ValueError("Unable to decode FileId")
+
+    if fid.file_type in (_TgFileType.PHOTO, _TgFileType.THUMBNAIL):
+        loc = _tg_raw.types.InputPhotoFileLocation(
+            id=fid.media_id,
+            access_hash=fid.access_hash,
+            file_reference=fid.file_reference,
+            thumb_size=fid.thumbnail_size or "",
+        )
+    else:
+        loc = _tg_raw.types.InputDocumentFileLocation(
+            id=fid.media_id,
+            access_hash=fid.access_hash,
+            file_reference=fid.file_reference,
+            thumb_size=fid.thumbnail_size or "",
+        )
+
+    res = (int(fid.dc_id), loc)
+    _TG_FILE_LOC_CACHE[key] = res
+    if len(_TG_FILE_LOC_CACHE) > _TG_FILE_LOC_CACHE_MAX:
         try:
-            msg = await get_client_msg(client, chat_id, msg_id)
-            data = bytearray()
-            
-            async def fetch_continuous():
-                nonlocal current_skip
-                # 🟢 Pass the correct Chunk Index (e.g. 1) and Chunk Limit (e.g. 4)
-                async for chunk in client.stream_media(msg, offset=chunk_index, limit=chunk_limit):
-                    if current_skip > 0:
-                        if len(chunk) <= current_skip:
-                            current_skip -= len(chunk)
-                            continue
-                        else:
-                            chunk = chunk[current_skip:]
-                            current_skip = 0
-                            
-                    data.extend(chunk)
-                    if len(data) >= target_bytes:
-                        break
-                        
-            # 🟢 DYNAMIC TIMEOUT ENGINE: Calculates exact wait time based on requested chunk size and minimum network speed
-            min_speed_bps = 50 * 1024  # Assume a worst-case network speed of 50 KB/s
-            calculated_time = target_bytes / min_speed_bps
-            
-            # Always give Telegram at least 20 seconds to physically find the file on their servers (Seek Overhead)
-            dynamic_timeout = max(20.0, calculated_time) 
-            
-            try:
-                await asyncio.wait_for(fetch_continuous(), timeout=dynamic_timeout)
-            except asyncio.TimeoutError:
-                raise TimeoutError(f"Chunk fetch timed out (Expected {target_bytes} bytes at >50KB/s)")
-                    
-            if not data: 
-                raise ValueError("EOF Reached or Empty Chunk")
-            return bytes(data[:target_bytes])
-            
-        except FloodWait as e:
-            await asyncio.sleep(e.value + 1)
-        except (TimeoutError, asyncio.TimeoutError):
-            logger.debug(f"Chunk timeout on {getattr(client, 'name', 'bot')}, retrying...")
-            await asyncio.sleep(0.5)
+            _TG_FILE_LOC_CACHE.pop(next(iter(_TG_FILE_LOC_CACHE)))
+        except Exception:
+            pass
+    return res
+
+
+async def _tg_raw_get_file(client, chat_id, msg_id, aligned_offset: int, chunk_limit: int, timeout_sec: float = 12.0) -> bytes:
+    """Direct raw upload.GetFile RPC over a persistent DC media session."""
+    refreshed = False
+    override_dc = None
+
+    for attempt in range(2):
+        dc_id, loc = await _tg_get_file_location(client, chat_id, msg_id, force_refresh=refreshed)
+        if override_dc is not None:
+            dc_id = override_dc
+        sess = await _tg_get_media_session(client, dc_id)
+        send_fn = getattr(sess, "send", None) or sess.invoke
+        try:
+            r = await asyncio.wait_for(
+                send_fn(
+                    _tg_raw.functions.upload.GetFile(
+                        location=loc,
+                        offset=aligned_offset,
+                        limit=chunk_limit,
+                    )
+                ),
+                timeout=timeout_sec,
+            )
+            return getattr(r, "bytes", b"") or b""
+        except _TgFloodWait as e:
+            if e.value <= 4 and attempt == 0:
+                await asyncio.sleep(e.value + 0.5)
+                continue
+            raise
         except Exception as e:
-            err_str = str(e).upper()
-            # 🟢 FIX: Do not retry 6 times (15s delay) if a worker bot lacks channel access!
-            if isinstance(e, ValueError) or any(x in err_str for x in ("CHANNEL_PRIVATE", "CHANNEL_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT", "AUTH_KEY")):
-                raise e
-            if "Connection closed" in str(e):
-                logger.debug(f"Connection dropped by Telegram. Retrying...")
-            if attempt == 5: raise e
-            await asyncio.sleep(1.0 + attempt) 
-            
-    raise TimeoutError("Exceeded max retries for chunk")
+            err_u = str(e).upper()
+            if "FILE_REFERENCE" in err_u and not refreshed:
+                refreshed = True
+                continue
+            if "FILE_MIGRATE" in err_u:
+                new_dc = getattr(e, "value", None)
+                if not isinstance(new_dc, int):
+                    m = re.search(r"FILE_MIGRATE_(\d+)", err_u)
+                    new_dc = int(m.group(1)) if m else None
+                if new_dc and attempt == 0:
+                    override_dc = int(new_dc)
+                    continue
+            if any(x in err_u for x in ("AUTH_KEY", "CONNECTION", "BROKEN PIPE", "RESET BY PEER", "CLOSED", "EOF")):
+                sessions = getattr(client, "media_sessions", None)
+                if isinstance(sessions, dict) and sessions.get(dc_id) is sess:
+                    sessions.pop(dc_id, None)
+                asyncio.create_task(_tg_safe_stop_session(sess))
+                if attempt == 0:
+                    continue
+            raise
+    return b""
+
+
+async def fetch_single_chunk(client, chat_id, msg_id, offset, limit):
+    """Fetches [offset, offset + limit) via aligned raw upload.GetFile calls."""
+    if limit <= 0:
+        return b""
+    part_start = int(offset)
+    part_end = part_start + int(limit)
+
+    if limit <= 65536 and (part_start // 65536) == ((part_end - 1) // 65536):
+        chunk_sz = 65536
+    elif limit <= 262144 and (part_start // 262144) == ((part_end - 1) // 262144):
+        chunk_sz = 262144
+    else:
+        chunk_sz = 1048576
+
+    aligned_off = (part_start // chunk_sz) * chunk_sz
+    out = bytearray()
+
+    while aligned_off < part_end:
+        raw_bytes = await _tg_raw_get_file(client, chat_id, msg_id, aligned_off, chunk_sz, timeout_sec=15.0)
+        if not raw_bytes:
+            break
+        s_start = max(0, part_start - aligned_off)
+        s_end = min(len(raw_bytes), part_end - aligned_off)
+        if s_end > s_start:
+            out.extend(raw_bytes[s_start:s_end])
+        if len(raw_bytes) < chunk_sz:
+            break
+        aligned_off += chunk_sz
+
+    if not out:
+        raise ValueError("EOF Reached or Empty Chunk")
+    return bytes(out[:limit])
+
 
 async def parallel_stream_generator(fallback_client, chat_id, msg_parts, start_byte, total_length, chunk_size=1 * 1024 * 1024, concurrency=None, valid_pool=None):
-    """Fast Telegram range generator with 1MB sweet-spot chunks to prevent server drops."""
+    """Aligned raw upload.GetFile pipelined generator with multi-bot striping & persistent DC sessions."""
     if total_length <= 0:
         return
 
     working_pool = []
     user_id = 0
-    if fallback_client in USER_CLIENTS.values():
-        for uid, candidate in USER_CLIENTS.items():
-            if candidate is fallback_client:
-                user_id = uid; break
+    for uid, candidate in USER_CLIENTS.items():
+        if candidate is fallback_client:
+            user_id = uid
+            break
+    if not user_id and fallback_client is not None:
+        for pool_dict in (USER_STREAM_BOTS, globals().get("USER_TASK_BOTS") or {}):
+            for uid, bots in pool_dict.items():
+                if fallback_client in bots:
+                    user_id = uid
+                    break
+            if user_id:
+                break
 
-    # 🟢 FIX: Use the pre-validated pool from _get_working_tg_pool so unauthorized bots aren't used on private channels!
     if valid_pool:
         for c in valid_pool:
             try:
@@ -121,68 +274,96 @@ async def parallel_stream_generator(fallback_client, chat_id, msg_parts, start_b
             except Exception:
                 pass
     else:
-        user_worker_bots = list(USER_STREAM_BOTS.get(user_id, []))
-        for c in user_worker_bots:
+        for c in list(USER_STREAM_BOTS.get(user_id, [])):
             try:
-                if getattr(c, "is_connected", False): working_pool.append(c)
-            except Exception: pass
-                
+                if getattr(c, "is_connected", False) and c not in working_pool:
+                    working_pool.append(c)
+            except Exception:
+                pass
         if fallback_client:
             try:
                 if getattr(fallback_client, "is_connected", False) and fallback_client not in working_pool:
                     working_pool.append(fallback_client)
-            except Exception: pass
+            except Exception:
+                pass
 
     if not working_pool:
         working_pool = [fallback_client] if fallback_client else [app]
-    
-    safe_concurrency = len(working_pool)
-    if concurrency is not None:
-        safe_concurrency = min(concurrency, safe_concurrency)
-    safe_concurrency = max(1, safe_concurrency)
 
-    # 🟢 Locked back to 1MB. This is the exact size that avoids "upload.GetFile" rate limits.
-    actual_chunk_size = 1 * 1024 * 1024
+    # Pipeline 2 concurrent GetFile RPCs per bot (min 4 even with 1 bot, capped at 10 for 0.9GB RAM safety)
+    target_conc = max(4, len(working_pool) * 2)
+    if concurrency is not None:
+        target_conc = min(max(2, int(concurrency)), target_conc)
+    prefetch_ahead = min(10, target_conc)
 
     range_start = int(start_byte)
     range_end = range_start + int(total_length)
     units = []
-    
+
     for part in msg_parts:
         p_start = int(part["start"])
         p_end = int(part["end"])
         if p_end <= range_start or p_start >= range_end:
             continue
-        cursor = max(range_start, p_start)
-        limit_end = min(range_end, p_end)
-        while cursor < limit_end:
-            take = min(int(actual_chunk_size), limit_end - cursor)
-            units.append((part, cursor - p_start, take))
-            cursor += take
+
+        part_start = max(range_start, p_start) - p_start
+        part_end = min(range_end, p_end) - p_start
+        part_need = part_end - part_start
+        if part_need <= 0:
+            continue
+
+        # Small aligned blocks for header/tail probes (instant FLAC/MKV start); 1MB for bulk
+        if part_need <= 65536 and (part_start // 65536) == ((part_end - 1) // 65536):
+            unit_sz = 65536
+        elif part_need <= 262144 and (part_start // 262144) == ((part_end - 1) // 262144):
+            unit_sz = 262144
+        else:
+            unit_sz = 1048576
+
+        # Align ONCE to unit_sz boundary so ZIP/seek offsets never double-fetch 2MB per 1MB
+        aligned_off = (part_start // unit_sz) * unit_sz
+        while aligned_off < part_end:
+            s_start = max(0, part_start - aligned_off)
+            s_end = min(unit_sz, part_end - aligned_off)
+            units.append((part, aligned_off, unit_sz, s_start, s_end))
+            aligned_off += unit_sz
 
     if not units:
         return
 
-    from collections import deque
-
-    # Continuous sliding-window pipeline: keeps Telegram pipe saturated while player reads
-    prefetch_ahead = max(2, safe_concurrency)
-    inflight = deque()
+    inflight = _tg_deque()
     next_idx = 0
     current_task = None
+    access_err_tokens = ("CHANNEL_PRIVATE", "CHANNEL_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT")
 
-    async def _fetch_with_failover(unit_idx, unit):
-        part, internal_offset, internal_limit = unit
-        preferred = working_pool[unit_idx % len(working_pool)]
-        candidates = [preferred] + [c for c in working_pool if c is not preferred]
+    async def _fetch_unit(unit_idx, unit):
+        part, aligned_off, unit_sz, s_start, s_end = unit
+        n_bots = len(working_pool)
         last_exc = None
-        for client in candidates:
+
+        # Rotate immediately across bots on timeout/FloodWait instead of stalling 6x20s on one bot
+        for attempt in range(max(3, n_bots * 2)):
+            client = working_pool[(unit_idx + attempt) % n_bots]
             try:
-                return await fetch_single_chunk(client, chat_id, part["msg_id"], internal_offset, internal_limit)
+                raw_bytes = await _tg_raw_get_file(
+                    client, chat_id, part["msg_id"], aligned_off, unit_sz, timeout_sec=12.0
+                )
+                if not raw_bytes:
+                    return b""
+                return raw_bytes[s_start:min(len(raw_bytes), s_end)]
+            except _TgFloodWait as fw:
+                last_exc = fw
+                if n_bots == 1 or attempt >= n_bots:
+                    await asyncio.sleep(min(fw.value + 0.5, 15.0))
             except Exception as exc:
                 last_exc = exc
-                if len(candidates) > 1 and "_invalidate_tg_access" in globals():
+                err_u = str(exc).upper()
+                # Only evict bot on real permission errors, NOT transient network timeouts
+                if n_bots > 1 and user_id and "_invalidate_tg_access" in globals() and any(t in err_u for t in access_err_tokens):
                     await _invalidate_tg_access(user_id, chat_id, part["msg_id"], client)
+                if attempt >= n_bots:
+                    await asyncio.sleep(min(0.5 * (attempt - n_bots + 1), 3.0))
+
         raise last_exc or RuntimeError("Telegram chunk fetch failed across all bots")
 
     def _fill_queue():
@@ -190,7 +371,7 @@ async def parallel_stream_generator(fallback_client, chat_id, msg_parts, start_b
         while next_idx < len(units) and len(inflight) < prefetch_ahead:
             idx = next_idx
             next_idx += 1
-            inflight.append(asyncio.create_task(_fetch_with_failover(idx, units[idx])))
+            inflight.append(asyncio.create_task(_fetch_unit(idx, units[idx])))
 
     try:
         _fill_queue()
@@ -257,20 +438,23 @@ async def _api_tg_stream_handler(request):
         parts_map = []
         global_offset = 0
 
-        # 🟢 FIX: Directly utilize the perfectly parsed msg_range for seamless multi-part chunking!
+        # 🟢 FIX: Fetch all msg_range parts concurrently instead of sequentially!
         if msg_range:
             start_id, end_id = msg_range[0], msg_range[1]
-            for mid in range(start_id, end_id + 1):
-                try:
-                    m = await get_client_msg(primary_client, chat_id, mid)
-                    doc = m.document or m.video or m.audio
-                    if doc:
-                        psz = int(doc.file_size or 0)
-                        if psz > 0:
-                            parts_map.append({"msg_id": m.id, "start": global_offset, "end": global_offset + psz, "size": psz})
-                            global_offset += psz
-                except Exception:
+            mids = list(range(start_id, end_id + 1))
+            fetched = await asyncio.gather(
+                *(get_client_msg(primary_client, chat_id, mid) for mid in mids),
+                return_exceptions=True,
+            )
+            for m in fetched:
+                if isinstance(m, Exception) or m is None:
                     continue
+                doc = m.document or m.video or m.audio
+                if doc:
+                    psz = int(doc.file_size or 0)
+                    if psz > 0:
+                        parts_map.append({"msg_id": m.id, "start": global_offset, "end": global_offset + psz, "size": psz})
+                        global_offset += psz
         else:
             match = re.search(r'\.(\d{2,3})$', filename)
             if match and int(match.group(1)) == 1:
