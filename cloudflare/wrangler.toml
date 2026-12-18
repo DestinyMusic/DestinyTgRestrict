@@ -12,8 +12,9 @@ tag = "v2"
 deleted_classes = ["TgStreamDO"]
 
 [vars]
-MAX_WINDOW_MB = "2"
+MAX_WINDOW_KB = "512"
 TG_CHUNK_KB = "512"
+AES_BACKEND = "js"
 
 [observability]
 enabled = true
