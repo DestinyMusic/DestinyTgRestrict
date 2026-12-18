@@ -2671,6 +2671,9 @@ async def init_video_addon_service():
     _v_refresh_source_chat_set()
     VIDEO_STATE["ready"] = True
     await _v_bind_listeners()
+    gd_init = globals().get("init_gdrive_addon_service")
+    if gd_init:
+        await gd_init()
     logger.info(f"🎬 [VideoAddon] Ready ({len(cfg['sources'])} source(s)) | /stremio/{cfg['url_secret']}/manifest.json")
     if cfg.get("scan_wanted"):
         asyncio.create_task(_auto_resume_video_scan(cfg.get("scan_target_key")))
@@ -2896,11 +2899,19 @@ def _v_build_catalogs_list():
     base_extra = [{"name": "search", "isRequired": False}, {"name": "skip", "isRequired": False}]
     extra_g = base_extra + ([{"name": "genre", "isRequired": False, "options": genres}] if genres else [])
 
-    has_movies = any(v.get("media_type") == "movie" for v in VIDEO_INDEX)
-    has_series = any(v.get("media_type") == "series" for v in VIDEO_INDEX)
-    has_anime = any(v.get("media_type") == "anime" and not v.get("is_anime_movie") for v in VIDEO_INDEX)
-    has_anime_mov = any(v.get("media_type") == "anime" and v.get("is_anime_movie") for v in VIDEO_INDEX)
-    has_asian = any(v.get("media_type") == "asian_drama" for v in VIDEO_INDEX)
+    gd_cfg = (globals().get("GDRIVE_STATE") or {}).get("config") or {}
+    gd_enabled = bool(gd_cfg.get("enabled", True))
+    gd_sep = gd_enabled and bool(gd_cfg.get("show_separate_catalogs", True))
+    gd_prefix = (gd_cfg.get("catalog_prefix") or "GDrive").strip()
+
+    tg_items = [v for v in VIDEO_INDEX if v.get("provider") != "gdrive"] if gd_sep else list(VIDEO_INDEX)
+    gd_items = [v for v in VIDEO_INDEX if v.get("provider") == "gdrive"] if gd_sep else []
+
+    has_movies = any(v.get("media_type") == "movie" for v in tg_items)
+    has_series = any(v.get("media_type") == "series" for v in tg_items)
+    has_anime = any(v.get("media_type") == "anime" and not v.get("is_anime_movie") for v in tg_items)
+    has_anime_mov = any(v.get("media_type") == "anime" and v.get("is_anime_movie") for v in tg_items)
+    has_asian = any(v.get("media_type") == "asian_drama" for v in tg_items)
 
     catalogs = []
     if has_movies or not VIDEO_INDEX:
@@ -2913,6 +2924,20 @@ def _v_build_catalogs_list():
         catalogs.append({"type": "movie", "id": "destiny_anime_movies", "name": f"{addon_name} Anime Movies", "extra": base_extra})
     if has_asian:
         catalogs.append({"type": "series", "id": "destiny_asian_dramas", "name": f"{addon_name} Asian Dramas", "extra": extra_g})
+
+    if gd_items:
+        gd_genres = sorted({g for v in gd_items for g in (v.get("genres") or []) if g})[:30]
+        gd_extra_g = base_extra + ([{"name": "genre", "isRequired": False, "options": gd_genres}] if gd_genres else [])
+        if any(v.get("media_type") == "movie" for v in gd_items):
+            catalogs.append({"type": "movie", "id": "gdrive_movies", "name": f"{gd_prefix} Movies", "extra": gd_extra_g})
+        if any(v.get("media_type") == "series" for v in gd_items):
+            catalogs.append({"type": "series", "id": "gdrive_series", "name": f"{gd_prefix} Series", "extra": gd_extra_g})
+        if any(v.get("media_type") == "anime" and not v.get("is_anime_movie") for v in gd_items):
+            catalogs.append({"type": "series", "id": "gdrive_anime", "name": f"{gd_prefix} Anime", "extra": gd_extra_g})
+        if any(v.get("media_type") == "anime" and v.get("is_anime_movie") for v in gd_items):
+            catalogs.append({"type": "movie", "id": "gdrive_anime_movies", "name": f"{gd_prefix} Anime Movies", "extra": base_extra})
+        if any(v.get("media_type") == "asian_drama" for v in gd_items):
+            catalogs.append({"type": "series", "id": "gdrive_asian_dramas", "name": f"{gd_prefix} Asian Dramas", "extra": gd_extra_g})
 
     if cfg.get("auto_catalogs_enabled", True) and VIDEO_INDEX:
         populated_m, populated_s = set(), set()
@@ -2969,21 +2994,43 @@ async def _v_nuvio_collection_handler(request):
     )
 
 def _v_group_catalog_entries(cat_id: str):
+    gd_cfg = (globals().get("GDRIVE_STATE") or {}).get("config") or {}
+    gd_sep = bool(gd_cfg.get("enabled", True)) and bool(gd_cfg.get("show_separate_catalogs", True))
     groups = OrderedDict()
     for item in VIDEO_INDEX:
+        is_gd = item.get("provider") == "gdrive"
+        if is_gd and not gd_cfg.get("enabled", True):
+            continue
         mtype = (item.get("media_type") or "movie").lower()
         is_ani_mov = bool(item.get("is_anime_movie"))
         is_mov = (mtype == "movie") or is_ani_mov
-        if cat_id == "destiny_movies" and mtype != "movie":
-            continue
-        elif cat_id == "destiny_series" and mtype != "series":
-            continue
-        elif cat_id == "destiny_anime" and not (mtype == "anime" and not is_ani_mov):
-            continue
-        elif cat_id == "destiny_anime_movies" and not (mtype == "anime" and is_ani_mov):
-            continue
-        elif cat_id == "destiny_asian_dramas" and mtype != "asian_drama":
-            continue
+
+        if cat_id.startswith("gdrive_"):
+            if not is_gd:
+                continue
+            if cat_id == "gdrive_movies" and mtype != "movie":
+                continue
+            elif cat_id == "gdrive_series" and mtype != "series":
+                continue
+            elif cat_id == "gdrive_anime" and not (mtype == "anime" and not is_ani_mov):
+                continue
+            elif cat_id == "gdrive_anime_movies" and not (mtype == "anime" and is_ani_mov):
+                continue
+            elif cat_id == "gdrive_asian_dramas" and mtype != "asian_drama":
+                continue
+        elif cat_id.startswith("destiny_"):
+            if gd_sep and is_gd:
+                continue
+            if cat_id == "destiny_movies" and mtype != "movie":
+                continue
+            elif cat_id == "destiny_series" and mtype != "series":
+                continue
+            elif cat_id == "destiny_anime" and not (mtype == "anime" and not is_ani_mov):
+                continue
+            elif cat_id == "destiny_anime_movies" and not (mtype == "anime" and is_ani_mov):
+                continue
+            elif cat_id == "destiny_asian_dramas" and mtype != "asian_drama":
+                continue
         elif cat_id.startswith("auto_"):
             want_mov = cat_id.endswith("_m")
             tag_key = cat_id[:-2] if cat_id.endswith(("_m", "_s")) else cat_id
@@ -2993,18 +3040,19 @@ def _v_group_catalog_entries(cat_id: str):
         cid = item.get("canonical_id") or item["id"]
         if cid not in groups:
             stremio_type = "movie" if (mtype == "movie" or is_ani_mov) else "series"
+            prov_lbl = "Google Drive" if is_gd else "Telegram"
             groups[cid] = {
                 "id": cid,
                 "type": stremio_type,
                 "name": item.get("title") or item.get("clean_title") or "Untitled",
                 "poster": item.get("poster") or None,
                 "background": item.get("background") or None,
-                "description": item.get("description") or f"Telegram {mtype.title()} • {item.get('sourceFolder', '')}",
+                "description": item.get("description") or f"{prov_lbl} {mtype.title()} • {item.get('sourceFolder', '')}",
                 "releaseInfo": str(item["year"]) if item.get("year") else None,
                 "imdbRating": item.get("rating") or None,
                 "genres": item.get("genres") or [],
                 "_added": int(item.get("added_at") or item.get("msg_id") or 0),
-                "_search": f"{item.get('title', '')} {item.get('clean_title', '')} {item.get('fileName', '')}".lower(),
+                "_search": f"{item.get('title', '')} {item.get('clean_title', '')} {item.get('fileName', '')} {item.get('gdrive_folder_path', '')}".lower(),
             }
         else:
             g = groups[cid]
@@ -3243,16 +3291,33 @@ async def _v_stream_handler(request):
             rows.append(f"📁 {fname}")
             desc = "\n".join(rows)
 
+        is_web_ready = fname.lower().endswith((".mp4", ".webm")) and not any(
+            t in str(c.get("audio") or "").lower() for t in ("ac3", "dd+", "dts", "truehd", "atmos")
+        )
+
+        if c.get("provider") == "gdrive":
+            gd_builder = globals().get("gdrive_build_stream_entries")
+            if gd_builder:
+                gd_streams = await gd_builder(
+                    item=c,
+                    s_name=s_name,
+                    desc=desc,
+                    base_id=base_id,
+                    res=res,
+                    fname=fname,
+                    sz_bytes=sz_bytes,
+                    is_web_ready=is_web_ready,
+                    fallback_url=stream_url,
+                )
+                streams.extend(gd_streams)
+            continue
+
         wp = globals().get("WORKER_POOL") or getattr(__import__("builtins"), "WORKER_POOL", None)
         worker_only_mode = bool(
             wp is not None
             and getattr(wp, "get_stream_mode", lambda: getattr(wp, "_cfg", {}).get("stream_mode", "both"))() == "worker_only"
         )
         direct_worker_url = _v_direct_worker_url(c, count_dispatch=False)
-
-        is_web_ready = fname.lower().endswith((".mp4", ".webm")) and not any(
-            t in str(c.get("audio") or "").lower() for t in ("ac3", "dd+", "dts", "truehd", "atmos")
-        )
 
         if direct_worker_url:
             cf_name = s_name if worker_only_mode else f"⚡ {s_name}"
@@ -3331,17 +3396,28 @@ async def _v_sub_file_handler(request):
         return web.Response(status=404, text="Subtitle not found", headers=_v_cors_headers())
     raw_bytes = VIDEO_SUB_BYTES_CACHE.get(sid)
     if raw_bytes is None:
-        owner_id = int(VIDEO_STATE.get("owner_user_id") or 0)
-        pool, _ = await _get_working_tg_pool(owner_id, int(sub["chat_id"]), int(sub["msg_id"]))
-        client = pool[0] if pool else (await _v_get_history_client() or app)
-        try:
-            msg = await get_client_msg(client, int(sub["chat_id"]), int(sub["msg_id"]))
-            bio = await client.download_media(msg, in_memory=True)
-            raw_bytes = bio.getvalue() if hasattr(bio, "getvalue") else bytes(bio)
-            if raw_bytes:
-                VIDEO_SUB_BYTES_CACHE.set(sid, raw_bytes)
-        except Exception:
-            return web.Response(status=502, text="Failed to fetch subtitle", headers=_v_cors_headers())
+        if sub.get("provider") == "gdrive":
+            gd_fetch = globals().get("gdrive_fetch_file_bytes")
+            if not gd_fetch:
+                return web.Response(status=503, text="GDrive engine unavailable", headers=_v_cors_headers())
+            try:
+                raw_bytes = await gd_fetch(sub["gdrive_account_id"], sub["gdrive_file_id"])
+                if raw_bytes:
+                    VIDEO_SUB_BYTES_CACHE.set(sid, raw_bytes)
+            except Exception:
+                return web.Response(status=502, text="Failed to fetch GDrive subtitle", headers=_v_cors_headers())
+        else:
+            owner_id = int(VIDEO_STATE.get("owner_user_id") or 0)
+            pool, _ = await _get_working_tg_pool(owner_id, int(sub["chat_id"]), int(sub["msg_id"]))
+            client = pool[0] if pool else (await _v_get_history_client() or app)
+            try:
+                msg = await get_client_msg(client, int(sub["chat_id"]), int(sub["msg_id"]))
+                bio = await client.download_media(msg, in_memory=True)
+                raw_bytes = bio.getvalue() if hasattr(bio, "getvalue") else bytes(bio)
+                if raw_bytes:
+                    VIDEO_SUB_BYTES_CACHE.set(sid, raw_bytes)
+            except Exception:
+                return web.Response(status=502, text="Failed to fetch subtitle", headers=_v_cors_headers())
     ext = (sub.get("ext") or ".srt").lower()
     ctype = "text/vtt; charset=utf-8" if ext == ".vtt" else "text/plain; charset=utf-8"
     return web.Response(body=raw_bytes or b"", headers=_v_cors_headers({"Content-Type": ctype, "Cache-Control": "public, max-age=86400"}))
@@ -3355,6 +3431,12 @@ async def _v_stream_video(item_id: str, request):
     item = VIDEO_BY_ID.get(iid)
     if not item:
         return web.Response(status=404, text="Video not found", headers=_v_cors_headers())
+
+    if item.get("provider") == "gdrive":
+        gd_redirect = globals().get("gdrive_handle_video_redirect")
+        if gd_redirect:
+            return await gd_redirect(item, request)
+        return web.Response(status=503, text="GDrive engine unavailable", headers=_v_cors_headers())
 
     chat_id, msg_id = int(item["chat_id"]), int(item["msg_id"])
     owner_id = int(VIDEO_STATE.get("owner_user_id") or 0)
@@ -3775,6 +3857,7 @@ async def _api_video_get_config(request):
         "current_item": VIDEO_STATE.get("current_item", ""),
         "flood_wait_sec": max(0, int(VIDEO_STATE.get("flood_wait_until", 0.0) - time.time())),
         "total_videos": len(VIDEO_INDEX),
+        "gdrive_count": sum(1 for v in VIDEO_INDEX if v.get("provider") == "gdrive"),
         "movies_count": sum(1 for v in VIDEO_INDEX if v.get("media_type") == "movie"),
         "series_count": sum(1 for v in VIDEO_INDEX if v.get("media_type") == "series"),
         "anime_count": sum(1 for v in VIDEO_INDEX if v.get("media_type") == "anime"),
@@ -4060,7 +4143,13 @@ async def _api_video_backup_restore(request):
         VIDEO_STATE["config"] = rcfg
         _v_refresh_source_chat_set()
 
-    clean = [_v_strip_internal(i) for i in items if isinstance(i, dict) and i.get("id") and i.get("chat_id") and i.get("msg_id")]
+    clean = [
+        _v_strip_internal(i)
+        for i in items
+        if isinstance(i, dict)
+        and i.get("id")
+        and ((i.get("chat_id") and i.get("msg_id")) or (i.get("provider") == "gdrive" and i.get("gdrive_file_id")))
+    ]
     if clean:
         await db.clear_video_items()
         for i in range(0, len(clean), 500):
@@ -4083,7 +4172,13 @@ async def _api_video_backup_restore(request):
     
     restored_subs = parsed.get("subtitles")
     if isinstance(restored_subs, list) and restored_subs:
-        clean_subs = [_v_strip_internal(s) for s in restored_subs if isinstance(s, dict) and s.get("id") and s.get("chat_id") and s.get("msg_id")]
+        clean_subs = [
+            _v_strip_internal(s)
+            for s in restored_subs
+            if isinstance(s, dict)
+            and s.get("id")
+            and ((s.get("chat_id") and s.get("msg_id")) or (s.get("provider") == "gdrive" and s.get("gdrive_file_id")))
+        ]
         if clean_subs:
             await db.clear_video_subtitles()
             for i in range(0, len(clean_subs), 500):
@@ -4135,3 +4230,6 @@ def register_video_addon_routes(app_web):
     app_web.router.add_post("/api/video/scan", _api_video_scan_control)
     app_web.router.add_get("/api/video/backup", _api_video_backup_download)
     app_web.router.add_post("/api/video/restore", _api_video_backup_restore)
+    gd_reg = globals().get("register_gdrive_addon_routes")
+    if gd_reg:
+        gd_reg(app_web)
