@@ -295,6 +295,7 @@ async def parallel_stream_generator(fallback_client, chat_id, msg_parts, start_b
     if concurrency is not None:
         target_conc = min(max(2, int(concurrency)), target_conc)
     prefetch_ahead = min(10, target_conc)
+    logger.info(f"⚡ [TG RAW] chat={chat_id} bots={len(working_pool)} prefetch={prefetch_ahead} bytes={total_length}")
 
     range_start = int(start_byte)
     range_end = range_start + int(total_length)
