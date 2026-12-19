@@ -4424,11 +4424,14 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
         if token and repo.startswith("https://") and "@" not in repo.split("//", 1)[1]:
             auth_url = repo.replace("https://", f"https://{token}@", 1)
 
+        proc = None
         try:
+            git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
             proc = await asyncio.create_subprocess_exec(
                 "git", "ls-remote", "--heads", auth_url,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                env=git_env,
             )
             out, err = await asyncio.wait_for(proc.communicate(), timeout=12)
             if proc.returncode != 0:
@@ -4441,8 +4444,23 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
                     branches.append(line.split("\trefs/heads/", 1)[1].strip())
             return web.json_response({"status": "success", "branches": branches})
         except asyncio.TimeoutError:
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                try:
+                    await proc.wait()
+                except Exception:
+                    pass
             return web.json_response({"status": "error", "message": "Timed out fetching branches."}, status=504)
         except Exception as e:
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.kill()
+                    await proc.wait()
+                except Exception:
+                    pass
             return web.json_response({"status": "error", "message": str(e)}, status=500)
 
     async def _api_admin_update_config(request):
