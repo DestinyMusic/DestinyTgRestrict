@@ -12102,11 +12102,14 @@
 
         let _portalLang = localStorage.getItem('portal_ui_lang') || _detectBrowserPortalLang();
         let _i18nApplying = false;
+        let _i18nRunning = false;
+        let _i18nNeedsRescan = false;
         let _i18nScanTimer = null;
-        let _i18nSeq = 0;
+        let _i18nLangSeq = 0;
+        const _i18nFailedUntil = {};
 
         const _I18N_SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'CODE', 'PRE', 'SVG', 'CANVAS', 'VIDEO', 'AUDIO', 'TEXTAREA']);
-        const _I18N_SKIP_SELECTOR = '#log-terminal, #sync-debugger, #global-glass-select-menu, #upd-current-commit, #stream-preset-preview-box, #nav-brand-name, #home-brand-title, #profile-name, #profile-id, #c-time, #c-date, [data-no-i18n="1"]';
+        const _I18N_SKIP_SELECTOR = '#log-terminal, #sync-debugger, #global-glass-select-menu, #upd-current-commit, #stream-preset-preview-box, #nav-brand-name, #home-brand-title, #profile-name, #profile-id, #c-time, #c-date, #uptime, #hardware, #active-tasks, #active-watchers, #hud-time, #wp-kpi-reset, #wp-kpi-day, [data-no-i18n="1"]';
 
         function _i18nLoadLocalDict(lang) {
             if (_i18nDicts[lang]) return _i18nDicts[lang];
@@ -12122,9 +12125,9 @@
         function _i18nSaveLocalDict(lang, dict) {
             try {
                 const keys = Object.keys(dict);
-                if (keys.length > 1500) {
+                if (keys.length > 2500) {
                     const trimmed = {};
-                    for (const k of keys.slice(-1200)) trimmed[k] = dict[k];
+                    for (const k of keys.slice(-2000)) trimmed[k] = dict[k];
                     _i18nDicts[lang] = trimmed;
                     dict = trimmed;
                 }
@@ -12139,13 +12142,13 @@
         }
 
         function _i18nShouldTranslate(core) {
-            if (!core || core.length < 2 || core.length > 240) return false;
+            if (!core || core.length < 2 || core.length > 280) return false;
             if (!/[A-Za-z]{2,}/.test(core)) return false;
             if (/^(https?:\/\/|t\.me\/|telegram\.me\/|\/api\/|\/music\/|\/stremio\/|stremio:\/\/)/i.test(core)) return false;
             if (/^[\w.-]+\.(mkv|mp4|webm|avi|flac|mp3|m4a|wav|dsf|zip|rar|7z|srt|vtt|ass|lrc|txt|json|gz|py|html|css|js|svg|png|jpg)$/i.test(core)) return false;
             if (/^-?\d+(\.\d+)?(\s*\/\s*\d+)?\s*(B|KB|MB|GB|TB|Mbps|ms|px|s|m|h|d|Hz|kHz|dB|LUFS|%)$/i.test(core)) return false;
             if (/^(\d+d,\s*)?\d{1,2}h:\s*\d{1,2}m$/i.test(core)) return false;
-            if (/^(ID:\s*-?\d+|Commit:\s*[a-f0-9]+|UTC[+-]\d{2}:\d{2})$/i.test(core)) return false;
+            if (/^(ID:\s*-?\d+|Commit:\s*[a-f0-9]+|UTC[+-]\d{2}:\d{2}|P\d+)$/i.test(core)) return false;
             return true;
         }
 
@@ -12154,6 +12157,11 @@
             if (_I18N_SKIP_TAGS.has(el.tagName)) return true;
             if (el.closest && el.closest(_I18N_SKIP_SELECTOR)) return true;
             return false;
+        }
+
+        function _i18nIsInActiveSurface(el) {
+            if (!el || !el.closest) return true;
+            return !el.closest('.view-section:not(.active), .srv-panel:not(.active), .modal:not(.show)');
         }
 
         function _populatePortalLangPickers() {
@@ -12200,117 +12208,179 @@
             }
         }
 
+        function _schedulePortalTranslate(delay = 160) {
+            if (_portalLang === 'en') return;
+            if (_i18nRunning) {
+                _i18nNeedsRescan = true;
+                return;
+            }
+            clearTimeout(_i18nScanTimer);
+            _i18nScanTimer = setTimeout(() => _applyPortalTranslations(_portalLang, false), delay);
+        }
+
         async function _applyPortalTranslations(lang, notify = false) {
-            const seq = ++_i18nSeq;
             if (lang === 'en') {
                 _restoreEnglishDom();
                 return;
             }
-
-            const dict = _i18nLoadLocalDict(lang);
-            const textTargets = [];
-            const attrTargets = [];
-            const missingSet = new Set();
-
-            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-            let node;
-            while ((node = walker.nextNode())) {
-                const parent = node.parentElement;
-                if (_i18nIsSkippedEl(parent)) continue;
-                const cur = node.nodeValue || '';
-                if (!cur.trim()) continue;
-
-                let orig = _i18nOrigText.get(node);
-                if (orig === undefined || (cur !== _i18nAppliedText.get(node) && cur !== orig)) {
-                    orig = cur;
-                    _i18nOrigText.set(node, orig);
-                }
-                const parts = _i18nSplitDecor(orig);
-                if (!_i18nShouldTranslate(parts.core)) continue;
-                textTargets.push({ node, parts });
-                if (!dict[parts.core]) missingSet.add(parts.core);
+            if (_i18nRunning) {
+                _i18nNeedsRescan = true;
+                return;
             }
 
-            document.querySelectorAll('input[placeholder], textarea[placeholder], [title]').forEach(el => {
-                if (_i18nIsSkippedEl(el)) return;
-                if (el.placeholder) {
-                    if (!el.dataset.i18nOrigPh) el.dataset.i18nOrigPh = el.placeholder;
-                    const pParts = _i18nSplitDecor(el.dataset.i18nOrigPh);
-                    if (_i18nShouldTranslate(pParts.core)) {
-                        attrTargets.push({ el, attr: 'placeholder', parts: pParts });
-                        if (!dict[pParts.core]) missingSet.add(pParts.core);
-                    }
-                }
-                if (el.title) {
-                    if (!el.dataset.i18nOrigTitle) el.dataset.i18nOrigTitle = el.title;
-                    const tParts = _i18nSplitDecor(el.dataset.i18nOrigTitle);
-                    if (_i18nShouldTranslate(tParts.core)) {
-                        attrTargets.push({ el, attr: 'title', parts: tParts });
-                        if (!dict[tParts.core]) missingSet.add(tParts.core);
-                    }
-                }
-            });
+            const langSeq = _i18nLangSeq;
+            _i18nRunning = true;
+            _i18nNeedsRescan = false;
 
-            const paintAll = () => {
-                _i18nApplying = true;
-                try {
-                    for (const item of textTargets) {
-                        const tr = dict[item.parts.core];
-                        if (tr) {
-                            const nextVal = `${item.parts.pre}${tr}${item.parts.post}`;
-                            if (item.node.nodeValue !== nextVal) item.node.nodeValue = nextVal;
-                            _i18nAppliedText.set(item.node, nextVal);
+            try {
+                const dict = _i18nLoadLocalDict(lang);
+                const now = Date.now();
+                const textTargets = [];
+                const attrTargets = [];
+                const missingSet = new Set();
+
+                const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+                let node;
+                while ((node = walker.nextNode())) {
+                    const parent = node.parentElement;
+                    if (_i18nIsSkippedEl(parent) || !_i18nIsInActiveSurface(parent)) continue;
+                    const cur = node.nodeValue || '';
+                    if (!cur.trim()) continue;
+
+                    let orig = _i18nOrigText.get(node);
+                    if (orig === undefined || (cur !== _i18nAppliedText.get(node) && cur !== orig)) {
+                        orig = cur;
+                        _i18nOrigText.set(node, orig);
+                    }
+                    const parts = _i18nSplitDecor(orig);
+                    if (!_i18nShouldTranslate(parts.core)) continue;
+                    textTargets.push({ node, parts });
+                    const failKey = `${lang}:${parts.core}`;
+                    if (dict[parts.core] === undefined && (!(_i18nFailedUntil[failKey] > now))) {
+                        missingSet.add(parts.core);
+                    }
+                }
+
+                document.querySelectorAll('input[placeholder], textarea[placeholder], [title]').forEach(el => {
+                    if (_i18nIsSkippedEl(el) || !_i18nIsInActiveSurface(el)) return;
+                    if (el.placeholder) {
+                        if (!el.dataset.i18nOrigPh) el.dataset.i18nOrigPh = el.placeholder;
+                        const pParts = _i18nSplitDecor(el.dataset.i18nOrigPh);
+                        if (_i18nShouldTranslate(pParts.core)) {
+                            attrTargets.push({ el, attr: 'placeholder', parts: pParts });
+                            const failKey = `${lang}:${pParts.core}`;
+                            if (dict[pParts.core] === undefined && (!(_i18nFailedUntil[failKey] > now))) {
+                                missingSet.add(pParts.core);
+                            }
                         }
                     }
-                    for (const item of attrTargets) {
-                        const tr = dict[item.parts.core];
-                        if (tr) {
-                            const nextVal = `${item.parts.pre}${tr}${item.parts.post}`;
-                            if (item.el[item.attr] !== nextVal) item.el[item.attr] = nextVal;
+                    if (el.title) {
+                        if (!el.dataset.i18nOrigTitle) el.dataset.i18nOrigTitle = el.title;
+                        const tParts = _i18nSplitDecor(el.dataset.i18nOrigTitle);
+                        if (_i18nShouldTranslate(tParts.core)) {
+                            attrTargets.push({ el, attr: 'title', parts: tParts });
+                            const failKey = `${lang}:${tParts.core}`;
+                            if (dict[tParts.core] === undefined && (!(_i18nFailedUntil[failKey] > now))) {
+                                missingSet.add(tParts.core);
+                            }
                         }
                     }
-                    _syncAllGlassDropdowns();
-                } finally {
-                    _i18nApplying = false;
+                });
+
+                const paintAll = () => {
+                    _i18nApplying = true;
+                    try {
+                        for (const item of textTargets) {
+                            const tr = dict[item.parts.core];
+                            if (tr) {
+                                const nextVal = `${item.parts.pre}${tr}${item.parts.post}`;
+                                if (item.node.nodeValue !== nextVal) item.node.nodeValue = nextVal;
+                                _i18nAppliedText.set(item.node, nextVal);
+                            }
+                        }
+                        for (const item of attrTargets) {
+                            const tr = dict[item.parts.core];
+                            if (tr) {
+                                const nextVal = `${item.parts.pre}${tr}${item.parts.post}`;
+                                if (item.el[item.attr] !== nextVal) item.el[item.attr] = nextVal;
+                            }
+                        }
+                        _syncAllGlassDropdowns();
+                    } finally {
+                        _i18nApplying = false;
+                    }
+                };
+
+                // Paint cached strings immediately
+                paintAll();
+
+                const missing = Array.from(missingSet);
+                if (!missing.length) return;
+                if (notify && typeof showToast === 'function') {
+                    showToast('🌐 Translating portal interface...', 'info');
                 }
-            };
 
-            // Paint immediately from localStorage cache first (0ms)
-            paintAll();
+                // Smart char-capped chunks (max 25 strings or 1800 chars) so backend translator never truncates
+                const chunks = [];
+                let curBatch = [];
+                let curChars = 0;
+                for (const txt of missing) {
+                    if (curBatch.length >= 25 || (curBatch.length > 0 && curChars + txt.length > 1800)) {
+                        chunks.push(curBatch);
+                        curBatch = [];
+                        curChars = 0;
+                    }
+                    curBatch.push(txt);
+                    curChars += txt.length;
+                }
+                if (curBatch.length) chunks.push(curBatch);
 
-            const missing = Array.from(missingSet);
-            if (!missing.length) return;
-            if (notify && typeof showToast === 'function') {
-                showToast('🌐 Translating portal interface...', 'info');
+                for (const batch of chunks) {
+                    if (langSeq !== _i18nLangSeq) return;
+                    try {
+                        const res = await fetch('/api/i18n/translate', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ lang, texts: batch }),
+                        });
+                        if (!res.ok) {
+                            const until = Date.now() + 30000;
+                            batch.forEach(k => { _i18nFailedUntil[`${lang}:${k}`] = until; });
+                            if (res.status === 429) break;
+                            continue;
+                        }
+                        const data = await res.json();
+                        if (langSeq !== _i18nLangSeq) return;
+                        if (data.status === 'success' && data.translations) {
+                            let batchUpdated = false;
+                            for (const [k, v] of Object.entries(data.translations)) {
+                                if (typeof v === 'string' && v.trim()) {
+                                    dict[k] = v; // Cache brand terms (v === k) too so we never re-fetch them
+                                    batchUpdated = true;
+                                }
+                            }
+                            if (batchUpdated) {
+                                _i18nSaveLocalDict(lang, dict);
+                                paintAll();
+                            }
+                        }
+                    } catch (_) {
+                        const until = Date.now() + 15000;
+                        batch.forEach(k => { _i18nFailedUntil[`${lang}:${k}`] = until; });
+                    }
+                }
+            } finally {
+                _i18nRunning = false;
+                if (_i18nNeedsRescan && _portalLang !== 'en') {
+                    _i18nNeedsRescan = false;
+                    _schedulePortalTranslate(200);
+                }
             }
-
-            // Fetch uncached strings in chunks of 60 and cache in localStorage + MongoDB
-            let updated = false;
-            for (let i = 0; i < missing.length; i += 60) {
-                if (seq !== _i18nSeq) return;
-                const batch = missing.slice(i, i + 60);
-                try {
-                    const res = await fetch('/api/i18n/translate', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ lang, texts: batch }),
-                    });
-                    if (!res.ok) continue;
-                    const data = await res.json();
-                    if (seq !== _i18nSeq) return;
-                    if (data.status === 'success' && data.translations) {
-                        for (const [k, v] of Object.entries(data.translations)) {
-                            if (v && v !== k) { dict[k] = v; updated = true; }
-                        }
-                        paintAll();
-                    }
-                } catch (_) {}
-            }
-            if (updated) _i18nSaveLocalDict(lang, dict);
         }
 
         function setPortalLanguage(langCode, notify = true, persist = true) {
             const code = String(langCode || 'en').trim();
+            _i18nLangSeq++;
             _portalLang = code;
             if (persist) localStorage.setItem('portal_ui_lang', code);
 
@@ -12322,7 +12392,6 @@
                 if (typeof sel._syncGlassDisplay === 'function') sel._syncGlassDisplay();
             });
 
-            // Sync Bharat Dev Note: use native handcrafted copy when available, auto-translate for extra languages
             const indiaBox = document.getElementById('india-content');
             const indiaKey = code === 'zh-CN' ? 'zh' : code;
             if (typeof indiaTranslations !== 'undefined' && indiaTranslations[indiaKey]) {
@@ -12338,6 +12407,7 @@
                 if (typeof switchIndiaLanguage === 'function') switchIndiaLanguage('en');
             }
 
+            _i18nRunning = false;
             _applyPortalTranslations(code, notify);
         }
 
@@ -12346,15 +12416,31 @@
                 if (k.startsWith(_I18N_CACHE_PREFIX)) localStorage.removeItem(k);
             }
             for (const k of Object.keys(_i18nDicts)) delete _i18nDicts[k];
+            for (const k of Object.keys(_i18nFailedUntil)) delete _i18nFailedUntil[k];
             if (typeof showToast === 'function') showToast('Translation cache cleared — reloading...', 'success');
             if (_portalLang !== 'en') _applyPortalTranslations(_portalLang, true);
         }
 
+        // Re-translate immediately whenever switching views, sub-tabs, or opening modals
+        ['switchView', 'switchServerTab', 'switchSettingsTab', 'openTaskModal', 'openNavCustomizer'].forEach(fnName => {
+            const orig = window[fnName];
+            if (typeof orig === 'function') {
+                window[fnName] = function (...args) {
+                    const out = orig.apply(this, args);
+                    _schedulePortalTranslate(80);
+                    return out;
+                };
+            }
+        });
+
         if (typeof MutationObserver !== 'undefined') {
-            new MutationObserver(() => {
+            new MutationObserver((mutations) => {
                 if (_i18nApplying || _portalLang === 'en') return;
-                clearTimeout(_i18nScanTimer);
-                _i18nScanTimer = setTimeout(() => _applyPortalTranslations(_portalLang, false), 140);
+                const relevant = mutations.some(m => {
+                    const el = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+                    return el && !_i18nIsSkippedEl(el) && _i18nIsInActiveSurface(el);
+                });
+                if (relevant) _schedulePortalTranslate(180);
             }).observe(document.body, { childList: true, subtree: true, characterData: true });
         }
 
