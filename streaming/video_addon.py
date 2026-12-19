@@ -114,7 +114,8 @@ VIDEO_META_CACHE = _VideoLRU(200 if _V_LOW_RAM else 500)
 VIDEO_SUBTITLE_EXTS = (".srt", ".vtt", ".ass", ".ssa", ".sub")
 _V_SPLIT_EXTS_RX = r"mkv|mp4|avi|ts|m4v|mov|wmv|webm|flv|m2ts|mts|mpg|mpeg|zip"
 _V_TRAILING_SPLIT_RE = re.compile(rf"(?i)\.({_V_SPLIT_EXTS_RX})\.(\d{{2,3}})(?=$|\D)")
-_V_PART_BEFORE_EXT_RE = re.compile(rf"(?i)[._\-\s]part(\d{{2,3}})\.({_V_SPLIT_EXTS_RX})$")
+# Only stitch pre-extension part001 for ZIPs; standalone part001.mkv / part002.mkv stay separate Part 1 / Part 2
+_V_PART_BEFORE_EXT_RE = re.compile(r"(?i)[._\-\s]part(\d{2,3})\.(zip)$")
 _V_NORM_SPLIT_RE = re.compile(r"[\.\-_ ]+")
 _V_SEGMENT_PART_RE = re.compile(
     r"(?:^|[\s._-])(?:part|cd|disc|disk)[\s._-]*0*(\d{1,3})(?=[\s._-]|\.\w+$|$)", re.I
@@ -1252,6 +1253,15 @@ def _v_rebuild_webdav_tree():
         title_dir = f"{title} ({yr})" if yr else title
 
         raw_fname = _v_sanitize_dav(item.get("fileName") or f"{title}.mkv")
+        seg_p = int(item["segment_part"]) if item.get("segment_part") else 0
+        if seg_p:
+            if "." in raw_fname:
+                _stem, _ext = raw_fname.rsplit(".", 1)
+                _stem_clean = re.sub(r"(?i)[\s._-]*(?:part|cd|disc|disk)[\s._-]*0*\d{1,3}$", "", _stem).strip(" .-_")
+                if _stem_clean != _stem or not re.search(rf"(?i)\b(?:part|cd|disc|disk)[\s._-]*0*{seg_p}\b", _stem):
+                    raw_fname = f"{_stem_clean or _stem} - Part {seg_p}.{_ext}"
+            elif not re.search(rf"(?i)\b(?:part|cd|disc|disk)[\s._-]*0*{seg_p}\b", raw_fname):
+                raw_fname = f"{raw_fname} - Part {seg_p}"
         if mtype == "movie" or is_ani_mov:
             cat_dir = "03 - Anime Movies" if is_ani_mov else "01 - Movies"
             sub_dir = _v_quality_bucket(item)
@@ -2110,7 +2120,6 @@ async def _v_purge_stale_split_docs(chat_id: int, anchor_msg_id: int, parts_map:
             VIDEO_BY_ID.pop(sid, None)
         await db.delete_video_items(found)
 
-
 async def _v_consolidate_existing_splits():
     """Auto-stitches unstitched consecutive split video parts already stored in MongoDB."""
     groups = {}
@@ -2184,6 +2193,181 @@ async def _v_consolidate_existing_splits():
     await _video_save_config_safe(cfg)
     return len(updated_anchors)
 
+_V_STANDALONE_PART_VIDEO_RE = re.compile(
+    r"(?i)[._\-\s](?:part|cd|disc|disk)[\s._-]*0*(\d{1,3})\.(?:mkv|mp4|avi|ts|m4v|mov|wmv|webm|flv|m2ts|mts|mpg|mpeg)$"
+)
+
+
+async def _v_repair_existing_part_videos():
+    """
+    One-time startup repair for already-indexed items in MongoDB:
+      1. Un-stitches previously stitched standalone part001.mkv / part002.mkv items
+         back into separate Part 1 / Part 2 docs (keeping all TMDB/IMDb posters & metadata).
+      2. Marks genuine .mkv.001 raw byte-splits as split_verified=True so future boots skip them.
+      3. Backfills segment_part on standalone TG/GDrive part001.mkv / CD1.mkv files.
+    """
+    await asyncio.sleep(3)
+    try:
+        # 1. Inspect only unverified stitched non-ZIP video items
+        candidates = [
+            v for v in list(VIDEO_INDEX)
+            if v.get("is_split_video")
+            and not v.get("is_zip_entry")
+            and not v.get("split_verified")
+            and isinstance(v.get("zip_parts"), list)
+            and len(v["zip_parts"]) >= 2
+            and int(v.get("chat_id") or 0) != 0
+        ]
+
+        to_delete_ids = []
+        to_upsert = []
+        new_in_mem = []
+        unpacked_count = 0
+
+        if candidates:
+            owner_id = int(VIDEO_STATE.get("owner_user_id") or 0)
+            uclient = await _v_get_history_client()
+
+            by_chat = {}
+            for item in candidates:
+                by_chat.setdefault(int(item["chat_id"]), []).append(item)
+
+            for chat_id, items in by_chat.items():
+                all_mids = sorted({
+                    int(p["msg_id"])
+                    for it in items
+                    for p in it["zip_parts"]
+                    if p.get("msg_id")
+                })
+                client = uclient
+                if client is None and all_mids:
+                    pool, _ = await _get_working_tg_pool(owner_id, chat_id, all_mids[0])
+                    client = pool[0] if pool else None
+                if client is None:
+                    continue
+
+                msg_map = {}
+                for off in range(0, len(all_mids), 100):
+                    batch_ids = all_mids[off:off + 100]
+                    try:
+                        msgs = await client.get_messages(chat_id, batch_ids)
+                        if not isinstance(msgs, list):
+                            msgs = [msgs]
+                        for m in msgs:
+                            if m and getattr(m, "id", None) and not getattr(m, "empty", False):
+                                msg_map[int(m.id)] = m
+                    except Exception as exc:
+                        logger.warning(f"[VideoAddon] Split-repair lookup failed for {chat_id}: {exc}")
+
+                for anchor in items:
+                    parts = anchor["zip_parts"]
+                    has_trailing_raw = False
+                    has_pre_ext_video = False
+                    part_infos = []
+
+                    for idx, p in enumerate(parts):
+                        pmid = int(p.get("msg_id") or 0)
+                        m = msg_map.get(pmid)
+                        media = (getattr(m, "document", None) or getattr(m, "video", None)) if m else None
+                        orig_fn = (getattr(media, "file_name", None) or "").strip() if media else ""
+                        cap = (getattr(m, "caption", None) or "").strip() if m else ""
+                        dur = int(getattr(media, "duration", 0) or 0) or None if media else None
+                        sz = int(p.get("size") or (getattr(media, "file_size", 0) if media else 0) or 0)
+
+                        texts = [orig_fn, *cap.splitlines()]
+                        for t in texts:
+                            if not t:
+                                continue
+                            if _V_TRAILING_SPLIT_RE.search(t):
+                                has_trailing_raw = True
+                            pm = _V_STANDALONE_PART_VIDEO_RE.search(t.strip())
+                            if pm:
+                                has_pre_ext_video = True
+
+                        seg_num = None
+                        for t in texts:
+                            pm = _V_STANDALONE_PART_VIDEO_RE.search((t or "").strip())
+                            if pm and int(pm.group(1)) > 0:
+                                seg_num = int(pm.group(1))
+                                break
+
+                        part_infos.append({
+                            "msg_id": pmid,
+                            "size": sz,
+                            "file_name": orig_fn,
+                            "duration": dur,
+                            "seg_num": seg_num or (idx + 1),
+                        })
+
+                    if has_trailing_raw or not has_pre_ext_video:
+                        # Real raw binary split (.mkv.001) — keep stitched and skip on future boots
+                        if any(msg_map.get(int(p.get("msg_id") or 0)) for p in parts):
+                            anchor["split_verified"] = True
+                            to_upsert.append(_v_strip_internal(anchor))
+                        continue
+
+                    # Standalone part001.mkv / part002.mkv — un-stitch into separate Part 1 / Part 2 docs
+                    to_delete_ids.append(str(anchor["id"]))
+                    base_fn = anchor.get("fileName") or f"{anchor.get('title') or 'video'}.mkv"
+                    stem, ext = base_fn.rsplit(".", 1) if "." in base_fn else (base_fn, "mkv")
+
+                    for info in part_infos:
+                        if not info["msg_id"] or info["size"] <= 0:
+                            continue
+                        doc = dict(_v_strip_internal(anchor))
+                        doc.pop("is_split_video", None)
+                        doc.pop("split_parts_count", None)
+                        doc.pop("zip_parts", None)
+                        doc.pop("split_verified", None)
+                        doc["id"] = _v_make_item_id(chat_id, info["msg_id"])
+                        doc["msg_id"] = info["msg_id"]
+                        doc["sizeBytes"] = info["size"]
+                        doc["fileName"] = info["file_name"] or f"{stem}.part{info['seg_num']:03d}.{ext}"
+                        doc["segment_part"] = info["seg_num"]
+                        if info["duration"]:
+                            doc["duration"] = info["duration"]
+                        to_upsert.append(doc)
+                        new_in_mem.append(doc)
+
+                    unpacked_count += 1
+                    logger.info(f"✂️ [VideoAddon] Un-stitched {len(part_infos)} standalone parts -> {base_fn} (Part 1..{len(part_infos)})")
+
+        # 2. Backfill segment_part on already-indexed standalone files (TG + GDrive)
+        backfilled = 0
+        for item in VIDEO_INDEX:
+            if item.get("is_split_video") or item.get("segment_part"):
+                continue
+            fn = item.get("fileName") or ""
+            m = _V_STANDALONE_PART_VIDEO_RE.search(fn)
+            if m and int(m.group(1)) > 0:
+                item["segment_part"] = int(m.group(1))
+                to_upsert.append(_v_strip_internal(item))
+                backfilled += 1
+
+        if to_delete_ids or to_upsert:
+            if to_delete_ids:
+                del_set = set(to_delete_ids)
+                # Delete old stitched docs first so MongoDB drops is_split_video / zip_parts cleanly
+                await db.delete_video_items(list(del_set))
+                VIDEO_INDEX[:] = [v for v in VIDEO_INDEX if v["id"] not in del_set]
+            if new_in_mem:
+                existing_ids = {v["id"] for v in VIDEO_INDEX}
+                for doc in new_in_mem:
+                    if doc["id"] not in existing_ids:
+                        VIDEO_INDEX.append(doc)
+                        existing_ids.add(doc["id"])
+            if to_upsert:
+                # Deduplicate by id before bulk upsert
+                dedup = {d["id"]: d for d in to_upsert}
+                await db.bulk_upsert_video_items(list(dedup.values()))
+            _v_sync_memory_structures()
+            cfg = VIDEO_STATE.get("config") or {}
+            for s in cfg.get("sources", []):
+                _v_recalc_source_counts(s)
+            if unpacked_count or backfilled:
+                logger.info(f"✅ [VideoAddon] Part-file repair complete: un-stitched {unpacked_count} movie(s), backfilled {backfilled} standalone item(s).")
+    except Exception as exc:
+        logger.warning(f"[VideoAddon] Part-file repair skipped/error: {exc}")
 
 async def _v_scan_single_source(client, src: dict, mode: str = "resume"):
     chat_id = int(src["chat_id"])
@@ -2674,10 +2858,10 @@ async def init_video_addon_service():
     gd_init = globals().get("init_gdrive_addon_service")
     if gd_init:
         await gd_init()
+    asyncio.create_task(_v_repair_existing_part_videos())
     logger.info(f"🎬 [VideoAddon] Ready ({len(cfg['sources'])} source(s)) | /stremio/{cfg['url_secret']}/manifest.json")
     if cfg.get("scan_wanted"):
         asyncio.create_task(_auto_resume_video_scan(cfg.get("scan_target_key")))
-
 
 # ------------------------------------------------------------------------------
 # Secret Verification, Username/Password Auth & Base URL Helpers
@@ -3256,13 +3440,16 @@ async def _v_stream_handler(request):
         dur_txt = _v_format_duration(c.get("duration"))
         src_name = c.get("sourceFolder") or "Telegram"
 
+        seg_part = int(c["segment_part"]) if c.get("segment_part") else 0
+        part_tag = f" • Part {seg_part}" if seg_part else ""
+
         badges = []
         if c.get("is_split_video") and c.get("split_parts_count"):
             badges.append(f"🧩 {c['split_parts_count']} Parts" + (" (ZIP)" if c.get("is_zip_entry") else ""))
         elif c.get("is_zip_entry"):
             badges.append("📦 ZIP")
-        if c.get("segment_part"):
-            badges.append(f"🧩 Part {c['segment_part']}")
+        if seg_part:
+            badges.append(f"🧩 Part {seg_part}")
         if c.get("episode_end"):
             badges.append(f"📚 E{int(c.get('episode') or 1):02d}-E{int(c['episode_end']):02d}")
         if c.get("subbed"):
@@ -3270,24 +3457,24 @@ async def _v_stream_handler(request):
 
         if preset == "prism":
             res_map = {"2160p": "🔥 4K UHD", "1440p": "✨ QHD", "1080p": "🚀 FHD", "720p": "💿 HD", "480p": "📺 SD", "SD": "📺 SD"}
-            s_name = f"{res_map.get(res, res)}{hdr_tag}"
+            s_name = f"{res_map.get(res, res)}{hdr_tag}{part_tag}"
             r1 = " | ".join(x for x in [f"🎥 {c['rip']}" if c.get("rip") else "", f"📺 {vis_str}" if vis_str else "", f"🎞️ {c['vcodec']}" if c.get("vcodec") else "", f"⏱️ {dur_txt}" if dur_txt else ""] if x)
             r2 = " | ".join(x for x in [f"🎧 {c['audio']}" if c.get("audio") else "", f"🗣️ {lang_emojis or ', '.join(langs)}" if langs else ""] if x)
             r3 = " | ".join(x for x in [f"📦 {sz_str}", f"📡 {src_name}", *badges] if x)
             desc = "\n".join(x for x in [f"🎬 {c.get('title') or fname}", r1, r2, r3, f"📁 {fname}"] if x)
         elif preset == "torrentio":
-            s_name = f"{addon_name} {res}\n{vis_str}" if vis_str else f"{addon_name} {res}"
+            s_name = f"{addon_name} {res}{part_tag}\n{vis_str}" if vis_str else f"{addon_name} {res}{part_tag}"
             meta_line = " ".join(x for x in [f"💾 {sz_str}", f"⏱️ {dur_txt}" if dur_txt else "", f"⚙️ {src_name}", *badges] if x)
             desc = "\n".join(x for x in [fname, meta_line, lang_emojis or (", ".join(langs) if langs else "")] if x)
         elif preset == "minimalistic":
             res_map = {"2160p": "✨ 4K", "1440p": "📀 2K", "1080p": "🧿 1080p", "720p": "💿 720p"}
-            s_name = f"{res_map.get(res, res)} ⚡\n{(c.get('rip') or '').upper()}".strip()
+            s_name = f"{res_map.get(res, res)} ⚡{part_tag}\n{(c.get('rip') or '').upper()}".strip()
             r1 = " • ".join(x for x in [f"🔆 {vis_str}" if vis_str else "", f"🔊 {c['audio']}" if c.get("audio") else ""] if x)
             r2 = " • ".join(x for x in [f"📦 {sz_str}", *badges] if x)
             r3 = f"🌎 {' • '.join(langs)}" if langs else ""
             desc = "\n".join(x for x in [r1, r2, r3] if x)
         elif preset == "torbox":
-            s_name = f"{addon_name} ({res})"
+            s_name = f"{addon_name} ({res}){part_tag}"
             desc = "\n".join(x for x in [
                 f"Quality: {' • '.join(x for x in [c.get('rip'), c.get('vcodec'), vis_str] if x) or res}",
                 f"Name: {fname}",
@@ -3296,14 +3483,14 @@ async def _v_stream_handler(request):
                 " | ".join(badges) if badges else "",
             ] if x)
         elif preset == "lightgdrive":
-            s_name = f"[{addon_name}⚡] {res}{hdr_tag}"
+            s_name = f"[{addon_name}⚡] {res}{hdr_tag}{part_tag}"
             r1 = " • ".join(x for x in [f"🎥 {c['rip']}" if c.get("rip") else "", f"🎞️ {c['vcodec']}" if c.get("vcodec") else "", f"📡 {c['network']}" if c.get("network") else ""] if x)
             r2 = " • ".join(x for x in [f"📺 {vis_str}" if vis_str else "", f"🎧 {c['audio']}" if c.get("audio") else ""] if x)
             r3 = " • ".join(x for x in [f"📦 {sz_str}", f"⏱️ {dur_txt}" if dur_txt else "", f"🔍 {src_name}", *badges] if x)
             r4 = f"🌐 {lang_emojis or ', '.join(langs)}" if langs else ""
             desc = "\n".join(x for x in [r1, r2, r3, r4] if x)
         else:  # "gdrive" (default — matches Nuvio GDrive 5.2 card)
-            s_name = f"[{addon_name}] {res}{hdr_tag}"
+            s_name = f"[{addon_name}] {res}{hdr_tag}{part_tag}"
             line1 = [x for x in [
                 f"🎬 {c['rip']}" if c.get("rip") else "",
                 f"🎞️ {c['vcodec']}" if c.get("vcodec") else "",
@@ -3669,14 +3856,16 @@ async def _v_m3u_handler(request):
             str(v.get("title") or "").lower(),
             int(v.get("season") or 0),
             int(v.get("episode") or 0),
+            int(v.get("segment_part") or 0),
         ),
     )
     for v in ordered:
         grp = f"{v.get('sourceFolder') or 'Cinema'} / {(v.get('media_type') or 'movie').title()}"
         logo = f' tvg-logo="{v["poster"]}"' if v.get("poster") else ""
         ep_tag = f" S{int(v['season']):02d}E{int(v['episode']):02d}" if (v.get("season") and v.get("episode")) else ""
-        label = f"{v.get('title') or v.get('clean_title')}{ep_tag} [{v.get('resolution') or 'HD'}]"
-        safe_fn = quote(v.get("fileName") or f"{v['id']}.mkv", safe="-_.~(),'!+;=@")
+        part_tag = f" - Part {int(v['segment_part'])}" if v.get("segment_part") else ""
+        label = f"{v.get('title') or v.get('clean_title')}{ep_tag}{part_tag} [{v.get('resolution') or 'HD'}]"
+        safe_fn = quote(v.get("_dav_filename") or v.get("fileName") or f"{v['id']}.mkv", safe="-_.~(),'!+;=@")
         lines.append(f'#EXTINF:-1{logo} group-title="{grp}",{label}')
         lines.append(f"{base}/video/{v['id']}/{safe_fn}")
     return web.Response(
@@ -3774,7 +3963,7 @@ async def _v_webdav_handler(request):
                             f"<D:getcontenttype>text/xml; charset=utf-8</D:getcontenttype>"
                             f"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>\n"
                         )
-                    for it in sorted(node, key=lambda x: str(x.get("_dav_filename") or "").lower()):
+                    for it in sorted(node, key=lambda x: (int(x.get("segment_part") or 0), str(x.get("_dav_filename") or "").lower())):
                         fn = it.get("_dav_filename") or it.get("fileName") or f"{it['id']}.mkv"
                         parts.append(_v_dav_file_xml(_v_dav_href(base_prefix, *cur_segs, fn), fn, it))
                 elif isinstance(node, dict):
