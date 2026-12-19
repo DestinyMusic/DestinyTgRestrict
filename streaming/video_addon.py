@@ -2778,13 +2778,9 @@ def _video_root_url(request):
     cfg = VIDEO_STATE.get("config") or {}
     pub = (cfg.get("public_url") or os.environ.get("VIDEO_PUBLIC_URL") or "").strip().rstrip("/")
     if not pub:
-        m_pub = ((MUSIC_STATE.get("config") or {}).get("public_url") or "").strip().rstrip("/") if "MUSIC_STATE" in globals() else ""
-        if m_pub:
-            pub = m_pub
-        else:
-            proto = request.headers.get("X-Forwarded-Proto", request.scheme or "http").split(",")[0].strip()
-            host = request.headers.get("X-Forwarded-Host") or request.host
-            pub = f"{proto}://{host}"
+        proto = request.headers.get("X-Forwarded-Proto", request.scheme or "http").split(",")[0].strip()
+        host = request.headers.get("X-Forwarded-Host") or request.host
+        pub = f"{proto}://{host}"
     return f"{pub}/stremio"
 
 def _video_base_url(request):
