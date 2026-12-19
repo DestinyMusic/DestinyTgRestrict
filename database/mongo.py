@@ -8,13 +8,14 @@ class Database:
     def __init__(self, uri, database_name):
         client_kwargs = {
             "serverSelectionTimeoutMS": 30000,
-            "connectTimeoutMS": 20000,
-            "socketTimeoutMS": 30000,
+            "connectTimeoutMS": 25000,
+            "socketTimeoutMS": 90000,
             "maxIdleTimeMS": 45000,
             "retryWrites": True,
             "retryReads": True,
             "readPreference": "primaryPreferred",
-            "maxPoolSize": 50,
+            "maxPoolSize": 15,
+            "compressors": ["zlib"],
         }
         if uri.startswith("mongodb+srv://") or "tls=true" in uri.lower() or "ssl=true" in uri.lower():
             try:
@@ -408,12 +409,40 @@ class Database:
         clean = {k: v for k, v in cfg.items() if k != "_id"}
         await self.db.config.replace_one({"_id": "music_addon_config"}, {"_id": "music_addon_config", **clean}, upsert=True)
 
+    async def _find_all_paginated(self, collection, page_size=4000, retries=4):
+        docs = []
+        last_oid = None
+        while True:
+            query = {"_id": {"$gt": last_oid}} if last_oid is not None else {}
+            batch = None
+            for attempt in range(1, retries + 1):
+                try:
+                    cursor = (
+                        collection.find(query)
+                        .sort("_id", 1)
+                        .limit(page_size)
+                        .batch_size(2000)
+                    )
+                    batch = await cursor.to_list(length=page_size)
+                    break
+                except Exception as exc:
+                    if attempt == retries:
+                        raise
+                    logger.warning(f"MongoDB read retry {attempt}/{retries} on {collection.name}: {exc}")
+                    await asyncio.sleep(2 * attempt)
+            if not batch:
+                break
+            last_oid = batch[-1]["_id"]
+            for doc in batch:
+                doc.pop("_id", None)
+                docs.append(doc)
+            if len(batch) < page_size:
+                break
+            await asyncio.sleep(0)  # Yield to asyncio so Pyrogram sockets never starve
+        return docs
+
     async def get_all_music_tracks(self):
-        tracks = []
-        async for doc in self.db.music_tracks.find({}):
-            doc.pop("_id", None)
-            tracks.append(doc)
-        return tracks
+        return await self._find_all_paginated(self.db.music_tracks)
 
     async def upsert_music_track(self, track: dict):
         clean = {k: v for k, v in track.items() if k != "_id"}
@@ -458,11 +487,7 @@ class Database:
         await self.db.config.replace_one({"_id": "video_addon_config"}, {"_id": "video_addon_config", **clean}, upsert=True)
 
     async def get_all_video_items(self):
-        items = []
-        async for doc in self.db.video_items.find({}):
-            doc.pop("_id", None)
-            items.append(doc)
-        return items
+        return await self._find_all_paginated(self.db.video_items)
 
     async def upsert_video_item(self, item: dict):
         clean = {k: v for k, v in item.items() if k != "_id"}
