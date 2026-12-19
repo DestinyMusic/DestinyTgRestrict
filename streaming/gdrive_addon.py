@@ -1132,13 +1132,31 @@ async def gdrive_build_stream_entries(
 
 async def gdrive_handle_video_redirect(item: dict, request):
     """
-    Handles WebDAV / M3U playback for GDrive items with 0% VPS bandwidth:
-      - If CF Worker is enabled: 302 to signed CF Worker /http pass-through (~1-2ms CPU).
-      - If CF Worker is disabled: 302 directly to Google Drive with short-lived access_token.
+    Handles WebDAV / M3U playback for GDrive items:
+      - Fast local HEAD response when file size is known (saves API/Worker calls for Infuse/VidHub probes).
+      - If CF Worker is enabled: 302 to signed CF Worker /http pass-through (0% VPS bandwidth).
+      - If CF Worker is disabled: streams via VPS with Authorization: Bearer header
+        (Google Drive API v3 returns 403 for ?access_token= query params on alt=media).
     """
     acc = await db.get_gdrive_account(item.get("gdrive_account_id") or "")
     if not acc or not acc.get("enabled", True):
         return web.Response(status=404, text="GDrive account disabled or missing", headers=_v_cors_headers())
+
+    fname = item.get("fileName") or f"{item['id']}.mkv"
+    mime = item.get("mimeType") or "video/x-matroska"
+    sz = int(item.get("sizeBytes") or 0)
+
+    if request.method == "HEAD" and sz > 0 and not request.headers.get("Range"):
+        return web.Response(
+            status=200,
+            headers=_v_cors_headers({
+                "Content-Type": mime,
+                "Content-Length": str(sz),
+                "Accept-Ranges": "bytes",
+                "Cache-Control": "no-store",
+            }),
+        )
+
     try:
         access_token = await _gd_get_access_token(acc)
     except Exception as exc:
@@ -1147,22 +1165,72 @@ async def gdrive_handle_video_redirect(item: dict, request):
     drive_url = GDRIVE_STREAM_URL.format(file_id=item["gdrive_file_id"])
     wp = globals().get("WORKER_POOL") or getattr(__import__("builtins"), "WORKER_POOL", None)
     if wp is not None:
-        cf_url = wp.build_http_stream_url(
-            target_url=drive_url,
-            headers={"Authorization": f"Bearer {access_token}"},
-            filename=item.get("fileName") or f"{item['id']}.mkv",
-            mime=item.get("mimeType") or "video/x-matroska",
-            file_size=int(item.get("sizeBytes") or 0),
-            feature="stremio",
-            ttl=3300,
-            count_dispatch=True,
-        )
-        if cf_url:
-            return web.Response(status=302, headers=_v_cors_headers({"Location": cf_url, "Cache-Control": "no-store"}))
+        try:
+            cf_url = wp.build_http_stream_url(
+                target_url=drive_url,
+                headers={"Authorization": f"Bearer {access_token}"},
+                filename=fname,
+                mime=mime,
+                file_size=sz,
+                feature="stremio",
+                ttl=3300,
+                count_dispatch=True,
+            )
+            if cf_url:
+                return web.Response(status=302, headers=_v_cors_headers({"Location": cf_url, "Cache-Control": "no-store"}))
+        except Exception as exc:
+            logger.warning(f"[GDrive] CF Worker URL build failed, falling back to VPS stream: {exc}")
 
-    direct_with_token = f"{drive_url}&access_token={quote(access_token, safe='')}"
-    return web.Response(status=302, headers=_v_cors_headers({"Location": direct_with_token, "Cache-Control": "no-store"}))
+    sess = await _video_http()
+    req_range = request.headers.get("Range")
+    timeout = aiohttp.ClientTimeout(total=None, sock_connect=15, sock_read=60)
 
+    for attempt in range(2):
+        tok = access_token if attempt == 0 else await _gd_get_access_token(acc, force_refresh=True)
+        up_headers = {"Authorization": f"Bearer {tok}"}
+        if req_range:
+            up_headers["Range"] = req_range
+
+        try:
+            async with sess.request(request.method, drive_url, headers=up_headers, timeout=timeout) as up:
+                if up.status == 401 and attempt == 0:
+                    continue
+                if up.status >= 400:
+                    err_txt = await up.text()
+                    logger.warning(f"[GDrive] WebDAV/M3U stream HTTP {up.status} for {item.get('id')}: {err_txt[:200]}")
+                    return web.Response(status=up.status, text=err_txt[:500], headers=_v_cors_headers())
+
+                out_headers = {
+                    "Content-Type": up.headers.get("Content-Type") or mime,
+                    "Accept-Ranges": "bytes",
+                    "Cache-Control": "no-store",
+                }
+                for hk in ("Content-Length", "Content-Range"):
+                    if up.headers.get(hk):
+                        out_headers[hk] = up.headers[hk]
+
+                resp = web.StreamResponse(status=up.status, headers=_v_cors_headers(out_headers))
+                await resp.prepare(request)
+                if request.method != "HEAD":
+                    try:
+                        async for chunk in up.content.iter_chunked(256 * 1024):
+                            await resp.write(chunk)
+                    except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError, aiohttp.ClientError):
+                        pass
+                try:
+                    await resp.write_eof()
+                except Exception:
+                    pass
+                return resp
+        except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError):
+            return web.Response(status=499)
+        except Exception as exc:
+            if attempt == 0:
+                continue
+            logger.warning(f"[GDrive] WebDAV/M3U proxy error for {item.get('id')}: {exc}")
+            return web.Response(status=502, text=f"GDrive stream error: {exc}", headers=_v_cors_headers())
+
+    return web.Response(status=502, text="GDrive stream failed", headers=_v_cors_headers())
 
 # ------------------------------------------------------------------------------
 # Startup & Auto-Sync Scheduler
