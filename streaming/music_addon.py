@@ -3524,10 +3524,22 @@ async def init_music_addon_service():
         MUSIC_SOURCE_CHAT_IDS.clear()
         return
 
-    stored = await db.get_all_music_tracks()
+    stored = None
+    for attempt in range(1, 6):
+        try:
+            stored = await db.get_all_music_tracks()
+            break
+        except Exception as exc:
+            logger.warning(f"⚠️ [MusicAddon] MongoDB catalog load failed (attempt {attempt}/5): {exc}")
+            if attempt < 5:
+                await asyncio.sleep(min(30, 5 * attempt))
+            else:
+                logger.error("❌ [MusicAddon] Could not load tracks after 5 attempts; starting with empty RAM cache.")
+                stored = []
+
     if stored:
         MUSIC_TRACK_INDEX[:] = stored
-        _music_sync_memory_structures()
+        await asyncio.to_thread(_music_sync_memory_structures)
         for src in cfg.get("sources", []):
             _music_recalc_source_counts(src)
         logger.info(f"🎵 [MusicAddon] Loaded {len(MUSIC_TRACK_INDEX)} tracks from MongoDB.")
