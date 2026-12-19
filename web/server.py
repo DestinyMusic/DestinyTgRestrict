@@ -1069,21 +1069,49 @@ async def _api_cancel_watcher(request):
     except: pass
     return web.json_response({"status": "error"}, status=400)
 
-def _read_logs_sync():
-    """Reads logs safely in a background thread so the server doesn't freeze."""
-    if not os.path.exists("bot.log"): return "Log file not created yet."
-    with open("bot.log", "r", encoding="utf-8", errors="ignore") as f:
-        lines = f.readlines()
-    return "".join(lines[-150:])
+from collections import deque
+
+_LOG_ERR_RE = re.compile(r"( - ERROR - | - WARNING - |Traceback|Exception|Error:)", re.I)
+_LOG_MEDIA_RE = re.compile(r"(\[VideoAddon\]|\[MusicAddon\]|\[GDrive\]|\[HttpIndex\]|\[TG RAW\]|/stremio/|/music/)", re.I)
+
+def _read_logs_sync(level="all", limit=200):
+    """Streams bot.log with low RAM and filters server-side so tracebacks don't wipe out media logs."""
+    if not os.path.exists("bot.log"):
+        return "Log file not created yet."
+    limit = max(50, min(500, int(limit or 200)))
+    lvl = (level or "all").strip().lower()
+    rx = _LOG_MEDIA_RE if lvl == "media" else (_LOG_ERR_RE if lvl == "err" else None)
+
+    max_scan_bytes = (512 * 1024) if rx is None else (15 * 1024 * 1024)
+    buf = deque(maxlen=limit)
+    with open("bot.log", "rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        if size > max_scan_bytes:
+            f.seek(size - max_scan_bytes)
+            f.readline()  # discard partial first line
+        else:
+            f.seek(0)
+        for raw_line in f:
+            line = raw_line.decode("utf-8", errors="ignore")
+            if rx is None or rx.search(line):
+                buf.append(line)
+    return "".join(buf)
 
 async def _api_logs_handler(request):
     uid = request["authenticated_user_id"]
-        
+
     if not await db.is_user_admin(uid):
         return web.json_response({"logs": "⚠️ ACCESS DENIED: You must be a Bot Admin to view server logs."})
-        
+
+    level = (request.query.get("level") or "all").strip().lower()
     try:
-        logs = await asyncio.to_thread(_read_logs_sync)
+        limit = int(request.query.get("limit") or 200)
+    except ValueError:
+        limit = 200
+
+    try:
+        logs = await asyncio.to_thread(_read_logs_sync, level, limit)
         return web.json_response({"logs": logs})
     except Exception as e:
         return web.json_response({"logs": f"Error reading logs: {e}"})
@@ -1099,6 +1127,32 @@ async def _api_download_log_handler(request):
         return web.Response(text="Log file not found.", status=404)
     except Exception:
         return web.Response(text="Error downloading logs.", status=500)
+
+async def _api_clear_logs_handler(request):
+    uid = request["authenticated_user_id"]
+    if not await db.is_user_admin(uid):
+        return web.json_response({"status": "error", "message": "Admin access required."}, status=403)
+
+    try:
+        def _truncate_log_sync():
+            import logging
+            for h in logging.getLogger().handlers:
+                if isinstance(h, logging.FileHandler):
+                    try:
+                        h.flush()
+                    except Exception:
+                        pass
+            if os.path.exists("bot.log"):
+                with open("bot.log", "r+", encoding="utf-8", errors="ignore") as f:
+                    f.truncate(0)
+            else:
+                open("bot.log", "a", encoding="utf-8").close()
+
+        await asyncio.to_thread(_truncate_log_sync)
+        logger.info(f"🧹 [Logs] Cleared by admin {uid}.")
+        return web.json_response({"status": "success", "message": "Logs cleared & reset cleanly!"})
+    except Exception as e:
+        return web.json_response({"status": "error", "message": str(e)}, status=500)
 
 import base64
 import uuid
@@ -4283,6 +4337,7 @@ async def start_koyeb_health_check(host: str = "0.0.0.0"):
     app_web.router.add_get("/api/stats", _api_stats_handler)
     app_web.router.add_get("/api/logs", _api_logs_handler)
     app_web.router.add_get("/api/logs/download", _api_download_log_handler)
+    app_web.router.add_post("/api/logs/clear", _api_clear_logs_handler)
     app_web.router.add_get("/api/network", _api_network_stats)
     app_web.router.add_post("/api/network/clear", _api_network_clear)
     app_web.router.add_get("/api/sos", _api_sos_handler)
