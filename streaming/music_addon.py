@@ -3534,8 +3534,9 @@ async def init_music_addon_service():
             if attempt < 5:
                 await asyncio.sleep(min(30, 5 * attempt))
             else:
-                logger.error("❌ [MusicAddon] Could not load tracks after 5 attempts; starting with empty RAM cache.")
-                stored = []
+                logger.error("❌ [MusicAddon] Could not load tracks after 5 attempts; keeping Music Server inactive.")
+                MUSIC_STATE["ready"] = False
+                return
 
     if stored:
         MUSIC_TRACK_INDEX[:] = stored
