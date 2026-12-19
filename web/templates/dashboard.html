@@ -2796,8 +2796,9 @@
                         </div>
                     </div>
                     <div class="srv-hero-right">
-                        <button type="button" class="srv-refresh-btn" onclick="fetchLogs()">🔄 Refresh</button>
+                        <button type="button" class="srv-refresh-btn" onclick="fetchLogs(true)">🔄 Refresh</button>
                         <button type="button" class="srv-refresh-btn" onclick="copyLogs()">📋 Copy</button>
+                        <button type="button" class="srv-refresh-btn" onclick="clearServerLogs()">🗑️ Clear</button>
                         <a id="download-log-btn" href="#" onclick="downloadLogsAuth(event)" class="srv-refresh-btn" style="text-decoration: none;">📥 Download</a>
                     </div>
                 </div>
@@ -5101,6 +5102,7 @@
             if (viewId === 'chats') loadWebChats();
             if (viewId === 'network') fetchNetworkStats();
             if (viewId === 'sos') loadSosStats();
+            if (viewId === 'logs') fetchLogs(true);
             if (viewId === 'settings') {
                 loadWorkerTokens();
                 const qrSection = document.getElementById('tg-login-qr-section');
@@ -6534,6 +6536,7 @@
             currentLogLevelFilter = lvl;
             document.querySelectorAll('#log-filter-pills .log-pill').forEach(b => b.classList.toggle('active', b === btnEl));
             renderFilteredLogs();
+            fetchLogs(true);
         }
 
         function renderFilteredLogs() {
@@ -6549,7 +6552,7 @@
             const lines = rawLogsCache.split('\n');
             const filtered = lines.filter(line => {
                 if (currentLogLevelFilter === 'err' && !/( - ERROR - | - WARNING - |Traceback|Exception|Error:)/i.test(line)) return false;
-                if (currentLogLevelFilter === 'media' && !/(\[VideoAddon\]|\[MusicAddon\]|\/stremio\/|\/music\/)/i.test(line)) return false;
+                if (currentLogLevelFilter === 'media' && !/(\[VideoAddon\]|\[MusicAddon\]|\[GDrive\]|\[HttpIndex\]|\[TG RAW\]|\/stremio\/|\/music\/)/i.test(line)) return false;
                 if (q && !line.toLowerCase().includes(q)) return false;
                 return true;
             });
@@ -6569,14 +6572,17 @@
             if (wasAtBottom) term.scrollTop = term.scrollHeight;
         }
         
-        async function fetchLogs() {
-            if (isFetchingLogs) return;
+        async function fetchLogs(force = false) {
+            if (isFetchingLogs && !force) return;
             isFetchingLogs = true;
+            const reqLevel = currentLogLevelFilter || 'all';
             try {
-                const res = await fetch(`/api/logs?user_id=${currentUser}`);
+                const res = await fetch(`/api/logs?user_id=${currentUser}&level=${encodeURIComponent(reqLevel)}`);
                 const data = await res.json();
-                rawLogsCache = data.logs || '';
-                renderFilteredLogs();
+                if (reqLevel === (currentLogLevelFilter || 'all')) {
+                    rawLogsCache = data.logs || '';
+                    renderFilteredLogs();
+                }
             } catch(e) {} finally {
                 isFetchingLogs = false;
             }
@@ -6598,6 +6604,25 @@
             navigator.clipboard.writeText(textToCopy)
                 .then(() => showToast("Logs copied to clipboard!", "success"))
                 .catch(() => showToast("Failed to copy logs.", "error"));
+        }
+
+        async function clearServerLogs() {
+            if (!confirm("Clear bot.log and start fresh?")) return;
+            try {
+                const res = await fetch('/api/logs/clear', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ user_id: currentUser })
+                });
+                const data = await res.json();
+                showToast(data.message || "Logs cleared!", data.status === 'success' ? "success" : "error");
+                if (data.status === 'success') {
+                    rawLogsCache = '';
+                    fetchLogs(true);
+                }
+            } catch (_) {
+                showToast("Failed to clear logs.", "error");
+            }
         }
 
         // --- CHAT & TOPIC SELECTOR MODAL LOGIC ---
