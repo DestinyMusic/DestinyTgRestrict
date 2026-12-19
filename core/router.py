@@ -9,6 +9,47 @@ def _set_task_result_reason(user_id, task_uuid, reason):
     if task_info is not None:
         task_info["last_result_reason"] = reason
 
+_FAILED_LOG_SENT = set()
+
+def _build_tg_msg_link(chatid, msgid, source_username=None):
+    mid = int(msgid)
+    if source_username:
+        uname = str(source_username).lstrip("@")
+        return f"https://t.me/{uname}/{mid}"
+    s = str(chatid)
+    if s.startswith("-100"):
+        return f"https://t.me/c/{s[4:]}/{mid}"
+    return None
+
+async def _notify_failed_msg_to_log_channel(user_id, task_uuid, chatid, msgid, safe_filename, reason, source_username=None):
+    dedupe_key = (str(task_uuid or "-"), str(chatid), int(msgid))
+    if dedupe_key in _FAILED_LOG_SENT:
+        return
+    _FAILED_LOG_SENT.add(dedupe_key)
+    if len(_FAILED_LOG_SENT) > 5000:
+        _FAILED_LOG_SENT.clear()
+
+    task_info = ACTIVE_PROCESSES.get(user_id, {}).get(task_uuid, {})
+    src_title = task_info.get("source_title") or str(chatid)
+    dest_title = task_info.get("dest_title_name") or "Dest"
+    link = _build_tg_msg_link(chatid, msgid, source_username=source_username)
+    link_line = f"🔗 **Link:** {link}\n" if link else f"🆔 **Source/Msg:** `{chatid}` / `{msgid}`\n"
+
+    text = (
+        f"⚠️ **Failed Message (Retry Later)**\n"
+        f"📌 **Task:** `{task_uuid or '-'}`\n"
+        f"👤 **User:** `{user_id}`\n"
+        f"📥 **Source:** `{src_title}`\n"
+        f"📤 **Dest:** `{dest_title}`\n"
+        f"📄 **File:** `{safe_filename}`\n"
+        f"{link_line}"
+        f"❌ **Reason:** `{str(reason)[:240]}`"
+    )
+    try:
+        if "send_log" in globals():
+            await send_log(text)
+    except Exception:
+        pass
 
 async def _fetch_and_validate_msg(client, acc, chatid, msgid, user_id, filter_thread_id, allowed_types, task_uuid, pre_fetched_msg=None):
     fetcher = acc if acc else client
@@ -953,7 +994,16 @@ async def _execute_restricted_download_upload(client, acc, chatid, msgid, dest_c
                                         if e.value > 300: raise e
                                         USER_FLOOD_LOCKS[user_id].set_lock(e.value + 5) 
                                         await asyncio.sleep(e.value + 5)
-                                    except Exception: break
+                                    except Exception as part_err:
+                                        last_error_reason = f"part upload failed ({Path(part).name}): {type(part_err).__name__}: {part_err}"
+                                        _set_task_result_reason(user_id, task_uuid, last_error_reason)
+                                        asyncio.create_task(
+                                            _notify_failed_msg_to_log_channel(
+                                                user_id, task_uuid, chatid, msgid, Path(part).name, last_error_reason,
+                                                source_username=source_username,
+                                            )
+                                        )
+                                        break
                                 try: 
                                     if os.path.exists(part): os.remove(part)
                                 except Exception: pass
@@ -1144,6 +1194,12 @@ async def _execute_restricted_download_upload(client, acc, chatid, msgid, dest_c
                             "FILE_UPLOAD_FAILED user_id=%s task_id=%s source_id=%s message_id=%s file=%r reason=%r",
                             user_id, task_uuid or "-", chatid, msgid, safe_filename, last_error_reason,
                             exc_info=True,
+                        )
+                        asyncio.create_task(
+                            _notify_failed_msg_to_log_channel(
+                                user_id, task_uuid, chatid, msgid, safe_filename, last_error_reason,
+                                source_username=source_username,
+                            )
                         )
                         break
         
