@@ -862,10 +862,10 @@ async def _execute_restricted_download_upload(client, acc, chatid, msgid, dest_c
                             if ph_path and os.path.exists(ph_path): kwargs["thumb"] = ph_path
                             p_args = ["up", task_uuid]
                             
-                            if "Document" == msg_type: sent_msg = await acc.send_document(document=file_path, progress=progress, progress_args=p_args, **kwargs)
-                            elif "Video" == msg_type: sent_msg = await acc.send_video(video=file_path, duration=v_dur, width=v_w, height=v_h, progress=progress, progress_args=p_args, **kwargs)
-                            elif "Audio" == msg_type: sent_msg = await acc.send_audio(audio=file_path, duration=a_dur, performer=a_perf, title=a_tit, progress=progress, progress_args=p_args, **kwargs)
-                            else: sent_msg = await acc.send_document(document=file_path, progress=progress, progress_args=p_args, **kwargs)
+                            if "Document" == msg_type: sent_msg = await safe_send(acc, user_id, log_chat_id, task_uuid, False, acc.send_document, document=file_path, progress=progress, progress_args=p_args, **kwargs)
+                            elif "Video" == msg_type: sent_msg = await safe_send(acc, user_id, log_chat_id, task_uuid, False, acc.send_video, video=file_path, duration=v_dur, width=v_w, height=v_h, progress=progress, progress_args=p_args, **kwargs)
+                            elif "Audio" == msg_type: sent_msg = await safe_send(acc, user_id, log_chat_id, task_uuid, False, acc.send_audio, audio=file_path, duration=a_dur, performer=a_perf, title=a_tit, progress=progress, progress_args=p_args, **kwargs)
+                            else: sent_msg = await safe_send(acc, user_id, log_chat_id, task_uuid, False, acc.send_document, document=file_path, progress=progress, progress_args=p_args, **kwargs)
                             
                             if sent_msg:
                                 try:
@@ -1003,6 +1003,8 @@ async def _execute_restricted_download_upload(client, acc, chatid, msgid, dest_c
                     "FILE_ATTEMPT scope=restricted user_id=%s task_id=%s source_id=%s message_id=%s file=%r attempt=%s/3 reason=%r",
                     user_id, task_uuid or "-", chatid, msgid, safe_filename, attempt + 1, last_error_reason,
                 )
+                if _is_tg_conn_error(e):
+                    await _reset_tg_client_session(fetcher)
                 await asyncio.sleep(5)
 
         if not download_success:
@@ -1095,19 +1097,22 @@ async def _execute_restricted_download_upload(client, acc, chatid, msgid, dest_c
                             upload_kwargs.pop("caption_entities", None)
                             upload_kwargs.pop("parse_mode", None)
 
+                        is_bot_uploader = (upload_client is not acc)
                         try:
-                            if msg_type == "Document": await safe_send(upload_client, user_id, dest_chat_id, task_uuid, True, upload_client.send_document, document=file_path, progress=p_func, progress_args=p_args, **upload_kwargs)
-                            elif msg_type == "Video": await safe_send(upload_client, user_id, dest_chat_id, task_uuid, True, upload_client.send_video, video=file_path, duration=v_dur, width=v_w, height=v_h, progress=p_func, progress_args=p_args, **upload_kwargs)
-                            elif msg_type == "Audio": await safe_send(upload_client, user_id, dest_chat_id, task_uuid, True, upload_client.send_audio, audio=file_path, duration=a_dur, performer=a_perf, title=a_tit, progress=p_func, progress_args=p_args, **upload_kwargs)
-                            elif msg_type == "Photo": await safe_send(upload_client, user_id, dest_chat_id, task_uuid, True, upload_client.send_photo, photo=file_path, **upload_kwargs)
-                            elif msg_type == "Voice": await safe_send(upload_client, user_id, dest_chat_id, task_uuid, True, upload_client.send_voice, voice=file_path, progress=p_func, progress_args=p_args, **upload_kwargs)
-                            elif msg_type == "Animation": await safe_send(upload_client, user_id, dest_chat_id, task_uuid, True, upload_client.send_animation, animation=file_path, **upload_kwargs)
-                            elif msg_type == "Sticker": await safe_send(upload_client, user_id, dest_chat_id, task_uuid, True, upload_client.send_sticker, chat_id=dest_chat_id, sticker=file_path, message_thread_id=dest_thread_id)
+                            if msg_type == "Document": await safe_send(upload_client, user_id, dest_chat_id, task_uuid, is_bot_uploader, upload_client.send_document, document=file_path, progress=p_func, progress_args=p_args, **upload_kwargs)
+                            elif msg_type == "Video": await safe_send(upload_client, user_id, dest_chat_id, task_uuid, is_bot_uploader, upload_client.send_video, video=file_path, duration=v_dur, width=v_w, height=v_h, progress=p_func, progress_args=p_args, **upload_kwargs)
+                            elif msg_type == "Audio": await safe_send(upload_client, user_id, dest_chat_id, task_uuid, is_bot_uploader, upload_client.send_audio, audio=file_path, duration=a_dur, performer=a_perf, title=a_tit, progress=p_func, progress_args=p_args, **upload_kwargs)
+                            elif msg_type == "Photo": await safe_send(upload_client, user_id, dest_chat_id, task_uuid, is_bot_uploader, upload_client.send_photo, photo=file_path, **upload_kwargs)
+                            elif msg_type == "Voice": await safe_send(upload_client, user_id, dest_chat_id, task_uuid, is_bot_uploader, upload_client.send_voice, voice=file_path, progress=p_func, progress_args=p_args, **upload_kwargs)
+                            elif msg_type == "Animation": await safe_send(upload_client, user_id, dest_chat_id, task_uuid, is_bot_uploader, upload_client.send_animation, animation=file_path, **upload_kwargs)
+                            elif msg_type == "Sticker": await safe_send(upload_client, user_id, dest_chat_id, task_uuid, is_bot_uploader, upload_client.send_sticker, chat_id=dest_chat_id, sticker=file_path, message_thread_id=dest_thread_id)
                             else:
                                 raise ValueError(f"Unsupported upload type: {msg_type}")
                             sent = True
-                        except Exception:
-                            if acc:
+                        except Exception as up_err:
+                            if isinstance(up_err, FloodWait) or "CANCELLED" in str(up_err).upper():
+                                raise up_err
+                            if acc and upload_client is not acc:
                                 if task_uuid and user_id in ACTIVE_PROCESSES and task_uuid in ACTIVE_PROCESSES[user_id]:
                                     ACTIVE_PROCESSES[user_id][task_uuid]["uploader"] = _get_client_label(acc)
                                     
@@ -1121,6 +1126,8 @@ async def _execute_restricted_download_upload(client, acc, chatid, msgid, dest_c
                                 else:
                                     raise ValueError(f"Unsupported upload type: {msg_type}")
                                 sent = True
+                            else:
+                                raise up_err
 
                         if sent:
                             upload_success = True
