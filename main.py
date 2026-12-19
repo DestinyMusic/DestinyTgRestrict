@@ -122,7 +122,8 @@ import aiohttp
 from urllib.parse import unquote, urlparse, quote
 import platform
 import socket
-import logging                          
+import logging
+from logging.handlers import RotatingFileHandler                          
 from telegraph import Telegraph
 from bson.objectid import ObjectId      # <-- REQUIRED FOR UNIQUE ROUTING
 import speedtest                        # <-- REQUIRED FOR SPEEDTEST
@@ -145,7 +146,7 @@ logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
     handlers=[
-        logging.FileHandler("bot.log", encoding="utf-8"), 
+        RotatingFileHandler("bot.log", maxBytes=5 * 1024 * 1024, backupCount=1, encoding="utf-8"), 
         logging.StreamHandler()                           
     ]
 )
