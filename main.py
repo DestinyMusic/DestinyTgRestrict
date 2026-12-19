@@ -395,8 +395,83 @@ async def wait_for_access(client_to_use, dest_chat_id, user_id, error_str, task_
         if notify: await notify.edit_text("✅ **User Session Access Restored! Resuming task...**")
     except: pass
 
+import builtins as _tg_builtins
+
+_TG_SESSION_RESET_LOCKS = {}
+
+def _is_tg_conn_error(exc) -> bool:
+    if isinstance(exc, (ConnectionError, TimeoutError, OSError)):
+        return True
+    msg = str(exc).lower()
+    return any(k in msg for k in (
+        "session is stopped",
+        "connection closed",
+        "connection reset",
+        "desynchronised",
+        "desynchronized",
+        "request timed out",
+        "broken pipe",
+        "not connected",
+        "client has not been started",
+    ))
+
+async def _reset_tg_client_session(client):
+    """
+    Evicts dead Pyrogram media_sessions and rebuilds main session in-place if stopped.
+    Never calls client.disconnect() so in_memory=True MemoryStorage is preserved.
+    """
+    if client is None:
+        return
+    lock = _TG_SESSION_RESET_LOCKS.setdefault(id(client), asyncio.Lock())
+    async with lock:
+        # 1. Evict all cached DC media_sessions so next upload/download opens a fresh one
+        ms = getattr(client, "media_sessions", None)
+        cleared = 0
+        if isinstance(ms, dict) and ms:
+            for dc_id, sess in list(ms.items()):
+                ms.pop(dc_id, None)
+                cleared += 1
+                try:
+                    await asyncio.wait_for(sess.stop(), timeout=3)
+                except Exception:
+                    pass
+        if cleared:
+            logger.info(f"🧹 [SessionGuard] Cleared {cleared} stale media_session(s) on {getattr(client, 'name', 'client')}.")
+
+        # 2. Rebuild main session in-place ONLY if it died (keeps MemoryStorage intact)
+        main_sess = getattr(client, "session", None)
+        main_dead = (
+            main_sess is None
+            or not getattr(main_sess, "is_started", True)
+            or not getattr(client, "is_connected", False)
+        )
+        if main_dead:
+            if main_sess is not None:
+                try:
+                    await asyncio.wait_for(main_sess.stop(), timeout=5)
+                except Exception:
+                    pass
+            await asyncio.sleep(1.5)
+            try:
+                from pyrogram.session import Session
+                dc_id = await client.storage.dc_id()
+                auth_key = await client.storage.auth_key()
+                test_mode = await client.storage.test_mode()
+                if dc_id and auth_key:
+                    new_sess = Session(client, dc_id, auth_key, test_mode)
+                    await asyncio.wait_for(new_sess.start(), timeout=15)
+                    client.session = new_sess
+                    client.is_connected = True
+                    logger.info(f"🔌 [SessionGuard] Rebuilt main session for {getattr(client, 'name', 'client')} (DC {dc_id}).")
+            except Exception as recon_err:
+                logger.warning(f"⚠️ [SessionGuard] Main session rebuild failed for {getattr(client, 'name', 'client')}: {recon_err}")
+
+_tg_builtins._is_tg_conn_error = _is_tg_conn_error
+_tg_builtins._reset_tg_client_session = _reset_tg_client_session
+
 async def safe_send(client_to_use, user_id, dest_chat_id, task_uuid, is_bot, coro_func, *args, **kwargs):
     """Wraps Pyrogram methods. Falls back to User Session if Bot fails. Pauses if User Session fails."""
+    conn_retries = 0
     while True:
         try:
             res = await coro_func(*args, **kwargs)
@@ -413,6 +488,19 @@ async def safe_send(client_to_use, user_id, dest_chat_id, task_uuid, is_bot, cor
         except Exception as e:
             if isinstance(e, FloodWait):
                 raise e # Let FloodWaits be handled safely by the outer loops
+
+            if "CANCELLED" in str(e).upper():
+                raise e
+
+            if _is_tg_conn_error(e) and conn_retries < 3:
+                conn_retries += 1
+                logger.warning(
+                    f"🔌 [SafeSend] Transient session error on {getattr(client_to_use, 'name', 'client')} "
+                    f"({type(e).__name__}: {e}) — resetting media_sessions & retrying ({conn_retries}/3)..."
+                )
+                await _reset_tg_client_session(client_to_use)
+                await asyncio.sleep(3 * conn_retries)
+                continue
                 
             err_str = str(e)
             has_dest_access = await check_dest_access(client_to_use, dest_chat_id)
